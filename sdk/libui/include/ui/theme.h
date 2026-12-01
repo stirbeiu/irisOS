@@ -13,28 +13,40 @@
 #include <stdint.h>
 
 /* ==============================================================================
- * Color Palette — Light Metro (ARGB 0xAARRGGBB)
+ * Color Palette — Bootswatch Cosmo Metro (MIT, ARGB 0xAARRGGBB)
+ * Sharp 0px radius, crisp 1px borders, clean light canvas + user accent color.
  * ============================================================================== */
 
 #define UI_COLOR_BG_CANVAS       0xFFFFFFFFu /* Primary window & document background */
-#define UI_COLOR_BG_SURFACE      0xFFF5F6F8u /* Secondary panels, taskbar, sidebars */
-#define UI_COLOR_BG_HOVER        0xFFE8EBEFu /* Hover state for flat rows & buttons */
-#define UI_COLOR_BG_ACTIVE       0xFFDCE2E8u /* Pressed / selected fill */
+#define UI_COLOR_BG_SURFACE      0xFFF8F9FAu /* Cosmo light surface (panels, sidebars) */
+#define UI_COLOR_BG_HOVER        0xFFE9ECEFu /* Hover state for flat rows & buttons */
+#define UI_COLOR_BG_ACTIVE       0xFFDEE2E6u /* Pressed / selected fill */
 
-#define UI_COLOR_BORDER          0xFFD4D9E0u /* Crisp 1px structural hairline */
-#define UI_COLOR_BORDER_FOCUS    0xFF0067C0u /* Focused window & input accent border */
+#define UI_COLOR_BORDER          0xFFDEE2E6u /* Crisp 1px Cosmo structural hairline */
+#define UI_COLOR_BORDER_FOCUS    0xFF2780E3u /* Default focused window & input border */
 
-#define UI_COLOR_TEXT_PRIMARY    0xFF111318u /* Primary copy, titles, active labels */
-#define UI_COLOR_TEXT_SECONDARY  0xFF525A66u /* Subtitles, metadata, inactive captions */
-#define UI_COLOR_TEXT_MUTED      0xFF8A93A0u /* Disabled labels, placeholders */
+#define UI_COLOR_TEXT_PRIMARY    0xFF222222u /* Primary copy, titles, active labels */
+#define UI_COLOR_TEXT_SECONDARY  0xFF55595Cu /* Subtitles, metadata, inactive captions */
+#define UI_COLOR_TEXT_MUTED      0xFF868E96u /* Disabled labels, placeholders */
 
-#define UI_COLOR_ACCENT          0xFF0067C0u /* Primary Metro Cobalt accent */
-#define UI_COLOR_ACCENT_HOVER    0xFF005A9Eu /* Accent hover state */
-#define UI_COLOR_ACCENT_TEXT     0xFFFFFFFFu /* Foreground on accent fill */
+/* Bootswatch Cosmo Metro Accent Swatches */
+#define UI_COSMO_BLUE            0xFF2780E3u /* Cosmo Primary Blue (default accent) */
+#define UI_COSMO_TEAL            0xFF008272u /* Metro Teal */
+#define UI_COSMO_GREEN           0xFF3FB618u /* Cosmo Success Green */
+#define UI_COSMO_PURPLE          0xFF9954BBu /* Cosmo Info Purple */
+#define UI_COSMO_ORANGE          0xFFFF7518u /* Cosmo Warning Orange */
+#define UI_COSMO_RED             0xFFFF0039u /* Cosmo Danger Crimson */
+#define UI_COSMO_SLATE           0xFF373A3Cu /* Cosmo Dark Slate */
 
-#define UI_COLOR_DANGER          0xFFC42B1Cu /* Force Quit, Delete, Panic accent */
-#define UI_COLOR_SUCCESS         0xFF0F7B0Fu /* Live connected / healthy status */
-#define UI_COLOR_WARNING         0xFFC86A00u /* Low memory & attention alerts */
+#define UI_COLOR_ACCENT          UI_COSMO_BLUE /* Default Cosmo Primary accent */
+#define UI_COLOR_ACCENT_HOVER    0xFF1D6BC2u   /* Default accent hover state */
+#define UI_COLOR_ACCENT_TEXT     0xFFFFFFFFu   /* Foreground on accent fill */
+
+#define UI_COLOR_DANGER          0xFFFF0039u /* Cosmo Danger (Force Quit, Delete, Shut down) */
+#define UI_COLOR_SUCCESS         0xFF3FB618u /* Cosmo Success (Connected / Healthy) */
+#define UI_COLOR_WARNING         0xFFFF7518u /* Cosmo Warning (Low memory & alerts) */
+#define UI_COLOR_INFO            0xFF9954BBu /* Cosmo Info */
+#define UI_COLOR_DARK            0xFF222222u /* Cosmo Dark bar / chrome */
 
 #define UI_COLOR_TERM_BG         0xFF121418u /* Dark canvas reserved for Terminal */
 #define UI_COLOR_TERM_FG         0xFFE8ECF2u /* Terminal primary text */

@@ -159,11 +159,8 @@ static uint32_t app_icon_for_path(const char* path) {
 }
 
 static uint32_t app_color_for_path(const char* path) {
-    if (!path) return UI_COLOR_ACCENT;
-    if (strstr(path, "terminal")) return 0xFF0078D7u;
-    if (strstr(path, "files"))    return 0xFF008272u;
-    if (strstr(path, "sysmon"))   return 0xFF5C2D91u;
-    return 0xFF4A5568u;
+    (void)path;
+    return ui_theme_get_accent();
 }
 
 static void draw_graph(ui_window_t* win, int32_t gx, int32_t gy, uint32_t gw, uint32_t gh,
@@ -283,7 +280,7 @@ static void on_draw(ui_window_t* win, void* user) {
             bool hov = (app->hover_id == id);
             if (sel)      ui_draw_rect(win, 0, ry, w, 36, UI_COLOR_BG_ACTIVE);
             else if (hov) ui_draw_rect(win, 0, ry, w, 36, UI_COLOR_BG_HOVER);
-            if (sel)      ui_draw_rect(win, 0, ry, 3, 36, UI_COLOR_ACCENT);
+            if (sel)      ui_draw_rect(win, 0, ry, 3, 36, ui_theme_get_accent());
 
             ui_draw_rect(win, 18, ry + 6, 24, 24, app_color_for_path(app->apps[i].path));
             ui_draw_icon(win, 22, ry + 10, 16, app_icon_for_path(app->apps[i].path), 0xFFFFFFFFu);
@@ -349,7 +346,7 @@ static void on_draw(ui_window_t* win, void* user) {
 
                 if (sel)      ui_draw_rect(win, 0, ry, w, 30, UI_COLOR_BG_ACTIVE);
                 else if (hov) ui_draw_rect(win, 0, ry, w, 30, UI_COLOR_BG_HOVER);
-                if (sel)      ui_draw_rect(win, 0, ry, 3, 30, UI_COLOR_ACCENT);
+                if (sel)      ui_draw_rect(win, 0, ry, 3, 30, ui_theme_get_accent());
 
                 ui_draw_rect(win, 14, ry + 5, 20, 20, app_color_for_path(app->apps[i].path));
                 ui_draw_icon(win, 17, ry + 8, 14, app_icon_for_path(app->apps[i].path), 0xFFFFFFFFu);
@@ -369,11 +366,14 @@ static void on_draw(ui_window_t* win, void* user) {
             ui_draw_rect(win, 202, 35, 1, h - 89, UI_COLOR_BORDER);
 
             /* CPU Sidebar Card */
+            uint32_t acc = ui_theme_get_accent();
+            uint32_t acc_fill_mini = 0x38000000u | (acc & 0x00FFFFFFu);
+            uint32_t acc_fill_main = 0x30000000u | (acc & 0x00FFFFFFu);
             bool c_sel = (app->perf_metric == 0);
             if (c_sel) ui_draw_rect(win, 12, 46, 178, 72, UI_COLOR_BG_ACTIVE);
             else if (app->hover_id == 20) ui_draw_rect(win, 12, 46, 178, 72, UI_COLOR_BG_HOVER);
-            if (c_sel) ui_draw_rect(win, 12, 46, 3, 72, UI_COLOR_ACCENT);
-            draw_graph(win, 22, 58, 56, 48, app->cpu_hist, UI_COLOR_ACCENT, 0x380067C0u);
+            if (c_sel) ui_draw_rect(win, 12, 46, 3, 72, acc);
+            draw_graph(win, 22, 58, 56, 48, app->cpu_hist, acc, acc_fill_mini);
             char c_sub[32];
             snprintf(c_sub, sizeof(c_sub), "%u%% (%u cores)", app->cpu_pct, app->cpu.num_cpus ? app->cpu.num_cpus : 1u);
             ui_draw_text(win, 86, 56, 14, UI_FONT_WEIGHT_REGULAR, false, false, "CPU", UI_COLOR_TEXT_PRIMARY);
@@ -400,7 +400,7 @@ static void on_draw(ui_window_t* win, void* user) {
             if (app->perf_metric == 0) {
                 ui_draw_text(win, rx, 44, 24, UI_FONT_WEIGHT_LIGHT, false, false, "CPU", UI_COLOR_TEXT_PRIMARY);
                 ui_draw_text(win, rx, 76, 12, UI_FONT_WEIGHT_LIGHT, false, false, "% Utilization (60 seconds)", UI_COLOR_TEXT_SECONDARY);
-                draw_graph(win, rx, 96, rw, 150, app->cpu_hist, UI_COLOR_ACCENT, 0x300067C0u);
+                draw_graph(win, rx, 96, rw, 150, app->cpu_hist, acc, acc_fill_main);
 
                 uint64_t up_s = app->cpu.monotonic_ns / 1000000000ULL;
                 char stat1[64], stat2[64];
@@ -500,6 +500,7 @@ static void on_pointer(ui_window_t* win, int32_t x, int32_t y, bool pressed, boo
 
 static void on_tick(ui_window_t* win, void* user) {
     taskmgr_app_t* app = (taskmgr_app_t*)user;
+    ui_theme_refresh();
     refresh_stats(app);
     ui_window_invalidate(win);
 }

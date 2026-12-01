@@ -9,6 +9,7 @@
 
 #include <ui/ui.h>
 #include <wayland-client.h>
+#include <iris/ipc.h>
 
 #include <ft2build.h>
 #include FT_FREETYPE_H
@@ -21,7 +22,10 @@
 #include <string.h>
 #include <sys/mman.h>
 #include <unistd.h>
+#include <zircon/types.h>
 #include <zircon/syscalls.h>
+
+extern zx_handle_t iris_get_fs_channel(void) __attribute__((weak));
 
 struct ui_window {
     wl_display_t* dpy;
@@ -368,6 +372,131 @@ void ui_draw_tooltip(ui_window_t* win, int32_t anchor_x, int32_t anchor_y, const
     ui_draw_rect(win, bx, by, (uint32_t)bw, (uint32_t)bh, 0xFF1F242Du);
     ui_draw_border(win, bx, by, (uint32_t)bw, (uint32_t)bh, 0xFF3E4654u);
     ui_draw_text(win, bx + 8, by + 5, 11, UI_FONT_WEIGHT_REGULAR, false, false, text, 0xFFFFFFFFu);
+}
+
+/* ==============================================================================
+ * Per-User Dynamic Cosmo Theme & Accent API (<home_dir>/.theme.conf)
+ * ============================================================================== */
+
+static uint32_t g_ui_accent       = UI_COLOR_ACCENT;
+static char     g_ui_home_dir[64] = "";
+static bool     g_ui_theme_init   = false;
+
+static void ui_ensure_home_dir(void) {
+    if (g_ui_home_dir[0] != '\0') return;
+    zx_handle_t fch = (iris_get_fs_channel != NULL) ? iris_get_fs_channel() : ZX_HANDLE_INVALID;
+    if (fch == ZX_HANDLE_INVALID) return;
+    static uint32_t s_tx = 6400u;
+    iris_msg_hdr_t req;
+    iris_msg_hdr_init(&req, IRIS_PROTO_FS, IRIS_FS_OP_GET_ACTIVE_USER, ++s_tx, 0);
+    if (zx_channel_write(fch, 0, &req, sizeof(req), NULL, 0) != ZX_OK) return;
+    zx_signals_t obs = 0;
+    if (zx_object_wait_one(fch, ZX_CHANNEL_READABLE, zx_deadline_after(500000000ULL), &obs) != ZX_OK) return;
+    uint8_t rb[sizeof(iris_msg_hdr_t) + sizeof(iris_user_profile_info_t)] __attribute__((aligned(8)));
+    uint32_t ab = 0, ah = 0;
+    if (zx_channel_read(fch, 0, rb, NULL, sizeof(rb), 0, &ab, &ah) == ZX_OK && ab >= sizeof(rb)) {
+        const iris_msg_hdr_t* rep = (const iris_msg_hdr_t*)rb;
+        if (rep->status == ZX_OK) {
+            const iris_user_profile_info_t* p = (const iris_user_profile_info_t*)(rb + sizeof(iris_msg_hdr_t));
+            snprintf(g_ui_home_dir, sizeof(g_ui_home_dir), "%s", p->home_dir);
+        }
+    }
+}
+
+uint32_t ui_theme_darken(uint32_t argb, uint32_t pct) {
+    if (pct > 100u) pct = 100u;
+    uint32_t scale = 100u - pct;
+    uint32_t a = (argb >> 24) & 0xFFu;
+    uint32_t r = (((argb >> 16) & 0xFFu) * scale) / 100u;
+    uint32_t g = (((argb >> 8)  & 0xFFu) * scale) / 100u;
+    uint32_t b = ((argb & 0xFFu) * scale) / 100u;
+    return (a << 24) | (r << 16) | (g << 8) | b;
+}
+
+bool ui_theme_refresh(void) {
+    ui_ensure_home_dir();
+    g_ui_theme_init = true;
+    uint32_t prev = g_ui_accent;
+    if (g_ui_home_dir[0] == '\0') return false;
+    char path[128];
+    snprintf(path, sizeof(path), "%s/.theme.conf", g_ui_home_dir);
+    FILE* f = fopen(path, "r");
+    if (!f) return false;
+    char line[64];
+    while (fgets(line, sizeof(line), f)) {
+        if (strncmp(line, "accent=", 7) == 0) {
+            unsigned long v = strtoul(line + 7, NULL, 16);
+            if (v != 0) g_ui_accent = 0xFF000000u | (uint32_t)(v & 0x00FFFFFFu);
+        }
+    }
+    fclose(f);
+    return g_ui_accent != prev;
+}
+
+uint32_t ui_theme_get_accent(void) {
+    if (!g_ui_theme_init) ui_theme_refresh();
+    return g_ui_accent;
+}
+
+uint32_t ui_theme_get_accent_hover(void) {
+    return ui_theme_darken(ui_theme_get_accent(), 14u);
+}
+
+uint32_t ui_theme_get_accent_active(void) {
+    return ui_theme_darken(ui_theme_get_accent(), 26u);
+}
+
+bool ui_theme_set_accent(uint32_t argb) {
+    ui_ensure_home_dir();
+    g_ui_accent = 0xFF000000u | (argb & 0x00FFFFFFu);
+    g_ui_theme_init = true;
+    if (g_ui_home_dir[0] == '\0') return false;
+    char path[128];
+    snprintf(path, sizeof(path), "%s/.theme.conf", g_ui_home_dir);
+    FILE* f = fopen(path, "w");
+    if (!f) return false;
+    fprintf(f, "accent=%08X\n", (unsigned int)g_ui_accent);
+    fclose(f);
+    return true;
+}
+
+const char* ui_theme_user_home(void) {
+    ui_ensure_home_dir();
+    return g_ui_home_dir;
+}
+
+/* ==============================================================================
+ * Bootswatch Cosmo Metro Widgets (0px Sharp Corners)
+ * ============================================================================== */
+
+void ui_draw_button(ui_window_t* win, int32_t x, int32_t y, uint32_t w, uint32_t h,
+                    const char* label, uint32_t bg, uint32_t fg, bool hovered, bool pressed) {
+    if (!win || w == 0 || h == 0) return;
+    uint32_t fill = pressed ? ui_theme_darken(bg, 22u) : (hovered ? ui_theme_darken(bg, 12u) : bg);
+    ui_draw_rect(win, x, y, w, h, fill);
+    if (label && label[0] != '\0') {
+        int32_t tw = ui_measure_text(win, 13, UI_FONT_WEIGHT_REGULAR, false, false, label);
+        int32_t tx = x + ((int32_t)w - tw) / 2;
+        int32_t ty = y + ((int32_t)h - 14) / 2 + (pressed ? 1 : 0);
+        ui_draw_text(win, tx, ty, 13, UI_FONT_WEIGHT_REGULAR, false, false, label, fg);
+    }
+}
+
+void ui_draw_progress_bar(ui_window_t* win, int32_t x, int32_t y, uint32_t w, uint32_t h,
+                          uint32_t pct, uint32_t fill_col) {
+    if (!win || w == 0 || h == 0) return;
+    if (pct > 100u) pct = 100u;
+    ui_draw_rect(win, x, y, w, h, UI_COLOR_BG_HOVER);
+    uint32_t fw = (w * pct) / 100u;
+    if (fw > 0) ui_draw_rect(win, x, y, fw, h, fill_col);
+}
+
+void ui_draw_badge(ui_window_t* win, int32_t x, int32_t y, const char* text,
+                   uint32_t bg, uint32_t fg) {
+    if (!win || !text || text[0] == '\0') return;
+    int32_t tw = ui_measure_text(win, 11, UI_FONT_WEIGHT_SEMIBOLD, false, false, text);
+    ui_draw_rect(win, x, y, (uint32_t)(tw + 14), 20u, bg);
+    ui_draw_text(win, x + 7, y + 4, 11, UI_FONT_WEIGHT_SEMIBOLD, false, false, text, fg);
 }
 
 void ui_draw_image(ui_window_t* win, int32_t x, int32_t y, const ui_image_t* img) {

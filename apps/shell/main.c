@@ -49,14 +49,12 @@ extern zx_handle_t iris_get_fs_channel(void) __attribute__((weak));
 #define ICON_RESTART    0xE5D5u
 #define ICON_LOGOUT     0xE9BAu
 #define ICON_USER       0xE7FDu
+#define ICON_SETTINGS   0xE8B8u
 
 #define METRO_BAR_BG      0xFF101216u
 #define METRO_BAR_HOVER   0xFF232832u
 #define METRO_MENU_BG     0xFF171B22u
 #define METRO_MENU_BORDER 0xFF2B313Cu
-#define METRO_TILE_COBALT 0xFF0078D7u
-#define METRO_TILE_TEAL   0xFF008272u
-#define METRO_TILE_PURPLE 0xFF5C2D91u
 
 typedef struct shm_surface {
     uint32_t  surface_id;
@@ -122,9 +120,36 @@ static uint32_t      g_tip_alpha            = 0; /* 0..255 */
 static bool          g_tip_want_visible     = false;
 static uint32_t*     g_tip_src_buf          = NULL;
 
-/* Active user profile & behavioral policy queried from fsd (IRIS_FS_OP_GET_ACTIVE_USER) */
+/* Active user profile & dynamic per-user Cosmo accent color */
 static iris_user_profile_info_t g_profile;
 static bool                     g_has_profile = false;
+static uint32_t                 g_user_accent = UI_COLOR_ACCENT;
+
+static uint32_t darken_color(uint32_t argb, uint32_t pct) {
+    uint32_t scale = (pct < 100u) ? (100u - pct) : 0u;
+    uint32_t r = (((argb >> 16) & 0xFFu) * scale) / 100u;
+    uint32_t g = (((argb >> 8)  & 0xFFu) * scale) / 100u;
+    uint32_t b = ((argb & 0xFFu) * scale) / 100u;
+    return 0xFF000000u | (r << 16) | (g << 8) | b;
+}
+
+static bool refresh_user_accent(void) {
+    uint32_t prev = g_user_accent;
+    if (!g_has_profile || g_profile.home_dir[0] == '\0') return false;
+    char path[128];
+    snprintf(path, sizeof(path), "%s/.theme.conf", g_profile.home_dir);
+    FILE* f = fopen(path, "r");
+    if (!f) return false;
+    char line[64];
+    while (fgets(line, sizeof(line), f)) {
+        if (strncmp(line, "accent=", 7) == 0) {
+            unsigned long v = strtoul(line + 7, NULL, 16);
+            if (v != 0) g_user_accent = 0xFF000000u | (uint32_t)(v & 0x00FFFFFFu);
+        }
+    }
+    fclose(f);
+    return g_user_accent != prev;
+}
 
 static bool          g_net_online  = false;
 static char          g_time_str[16] = "00:00";
@@ -358,19 +383,25 @@ static void add_known_pinned_app(const char* app_id) {
         snprintf(it->app_id, sizeof(it->app_id), "terminal");
         snprintf(it->name, sizeof(it->name), "Terminal");
         snprintf(it->bin_path, sizeof(it->bin_path), "/System/Bin/terminal");
-        it->icon = ICON_TERMINAL; it->accent = METRO_TILE_COBALT; it->pinned = true;
+        it->icon = ICON_TERMINAL; it->pinned = true;
         g_tb_count++;
     } else if (strcmp(app_id, "files") == 0) {
         snprintf(it->app_id, sizeof(it->app_id), "files");
         snprintf(it->name, sizeof(it->name), "Files");
         snprintf(it->bin_path, sizeof(it->bin_path), "/System/Bin/files");
-        it->icon = ICON_FOLDER; it->accent = METRO_TILE_TEAL; it->pinned = true;
+        it->icon = ICON_FOLDER; it->pinned = true;
         g_tb_count++;
     } else if (strcmp(app_id, "sysmon") == 0) {
         snprintf(it->app_id, sizeof(it->app_id), "sysmon");
         snprintf(it->name, sizeof(it->name), "Task Manager");
         snprintf(it->bin_path, sizeof(it->bin_path), "/System/Bin/sysmon");
-        it->icon = ICON_MONITOR; it->accent = METRO_TILE_PURPLE; it->pinned = true;
+        it->icon = ICON_MONITOR; it->pinned = true;
+        g_tb_count++;
+    } else if (strcmp(app_id, "settings") == 0) {
+        snprintf(it->app_id, sizeof(it->app_id), "settings");
+        snprintf(it->name, sizeof(it->name), "Settings");
+        snprintf(it->bin_path, sizeof(it->bin_path), "/System/Bin/settings");
+        it->icon = ICON_SETTINGS; it->pinned = true;
         g_tb_count++;
     }
 }
@@ -486,19 +517,23 @@ static bool sync_running_apps(void) {
             if (strstr(list[a].path, "sysmon")) {
                 snprintf(ni->app_id, sizeof(ni->app_id), "sysmon");
                 snprintf(ni->name, sizeof(ni->name), "Task Manager");
-                ni->icon = ICON_MONITOR; ni->accent = METRO_TILE_PURPLE;
+                ni->icon = ICON_MONITOR;
+            } else if (strstr(list[a].path, "settings")) {
+                snprintf(ni->app_id, sizeof(ni->app_id), "settings");
+                snprintf(ni->name, sizeof(ni->name), "Settings");
+                ni->icon = ICON_SETTINGS;
             } else if (strstr(list[a].path, "terminal")) {
                 snprintf(ni->app_id, sizeof(ni->app_id), "terminal");
                 snprintf(ni->name, sizeof(ni->name), "Terminal");
-                ni->icon = ICON_TERMINAL; ni->accent = METRO_TILE_COBALT;
+                ni->icon = ICON_TERMINAL;
             } else if (strstr(list[a].path, "files")) {
                 snprintf(ni->app_id, sizeof(ni->app_id), "files");
                 snprintf(ni->name, sizeof(ni->name), "Files");
-                ni->icon = ICON_FOLDER; ni->accent = METRO_TILE_TEAL;
+                ni->icon = ICON_FOLDER;
             } else {
                 snprintf(ni->app_id, sizeof(ni->app_id), "%s", list[a].name);
                 snprintf(ni->name, sizeof(ni->name), "%s", list[a].name);
-                ni->icon = ICON_APPS; ni->accent = METRO_TILE_COBALT;
+                ni->icon = ICON_APPS;
             }
             ni->pinned = false;
             ni->running = true;
@@ -816,12 +851,12 @@ static void render_bar(void) {
     bool hover_start = (g_bar_hover == 1);
     bool act_start   = (g_bar_pressed == 1 && hover_start);
     if (g_launcher_open || hover_start) {
-        uint32_t bg = act_start ? 0xFF005A9Eu : (g_launcher_open ? METRO_TILE_COBALT : METRO_BAR_HOVER);
+        uint32_t bg = act_start ? darken_color(g_user_accent, 22u) : (g_launcher_open ? g_user_accent : METRO_BAR_HOVER);
         fill_rect(buf, w, h, 0, 0, 48, h, bg);
     }
     draw_icon(buf, w, h, ICON_APPS, 20, 14, act_start ? 13 : 12, 0xFFFFFFFFu);
 
-    /* Dynamic taskbar items (pinned + running, with running underline ONLY when open!) */
+    /* Dynamic taskbar items (unified Cosmo user accent underline — no rainbow!) */
     for (size_t i = 0; i < g_tb_count; ++i) {
         int32_t ix = 52 + (int32_t)(i * 50u);
         int id = 10 + (int)i;
@@ -833,7 +868,7 @@ static void render_bar(void) {
 
         draw_icon(buf, w, h, g_tb_items[i].icon, 20, ix + 14, act ? 13 : 12, 0xFFFFFFFFu);
         if (g_tb_items[i].running) {
-            fill_rect(buf, w, h, ix + 4, (int32_t)h - 2, 40, 2, g_tb_items[i].accent);
+            fill_rect(buf, w, h, ix + 4, (int32_t)h - 2, 40, 2, g_user_accent);
         }
     }
 
@@ -926,21 +961,29 @@ static void render_launcher_item(uint32_t* buf, uint32_t w, uint32_t h, int id) 
     bool act = (g_menu_pressed_id == id && hov);
     uint32_t row_bg = act ? 0xFF303846u : (hov ? METRO_BAR_HOVER : METRO_MENU_BG);
 
+    uint32_t acc = g_user_accent;
+    uint32_t acc_press = darken_color(acc, 22u);
+
     if (id == 6) {
         fill_rect(buf, w, h, 0, 42, 210, 40, row_bg);
-        fill_rect(buf, w, h, 16, 48, 28, 28, METRO_TILE_TEAL);
+        fill_rect(buf, w, h, 16, 48, 28, 28, acc);
         draw_icon(buf, w, h, ICON_FOLDER, 16, 22, 54, 0xFFFFFFFFu);
         draw_text(buf, w, h, g_face_sans, UI_FONT_SIZE_BODY, 54, 55, "Files", 0xFFFFFFFFu);
-    } else if (id == 7) {
+    } else if (id == 11) {
         fill_rect(buf, w, h, 0, 82, 210, 40, row_bg);
-        fill_rect(buf, w, h, 16, 88, 28, 28, METRO_TILE_PURPLE);
-        draw_icon(buf, w, h, ICON_MONITOR, 16, 22, 94, 0xFFFFFFFFu);
-        draw_text(buf, w, h, g_face_sans, UI_FONT_SIZE_BODY, 54, 95, "Task Manager", 0xFFFFFFFFu);
-    } else if (id == 1) {
+        fill_rect(buf, w, h, 16, 88, 28, 28, acc);
+        draw_icon(buf, w, h, ICON_SETTINGS, 16, 22, 94, 0xFFFFFFFFu);
+        draw_text(buf, w, h, g_face_sans, UI_FONT_SIZE_BODY, 54, 95, "Settings", 0xFFFFFFFFu);
+    } else if (id == 7) {
         fill_rect(buf, w, h, 0, 122, 210, 40, row_bg);
-        fill_rect(buf, w, h, 16, 128, 28, 28, METRO_TILE_COBALT);
-        draw_icon(buf, w, h, ICON_TERMINAL, 16, 22, 134, 0xFFFFFFFFu);
-        draw_text(buf, w, h, g_face_sans, UI_FONT_SIZE_BODY, 54, 135, "Terminal", 0xFFFFFFFFu);
+        fill_rect(buf, w, h, 16, 128, 28, 28, acc);
+        draw_icon(buf, w, h, ICON_MONITOR, 16, 22, 134, 0xFFFFFFFFu);
+        draw_text(buf, w, h, g_face_sans, UI_FONT_SIZE_BODY, 54, 135, "Task Manager", 0xFFFFFFFFu);
+    } else if (id == 1) {
+        fill_rect(buf, w, h, 0, 162, 210, 40, row_bg);
+        fill_rect(buf, w, h, 16, 168, 28, 28, acc);
+        draw_icon(buf, w, h, ICON_TERMINAL, 16, 22, 174, 0xFFFFFFFFu);
+        draw_text(buf, w, h, g_face_sans, UI_FONT_SIZE_BODY, 54, 175, "Terminal", 0xFFFFFFFFu);
     } else if (id == 10) {
         fill_rect(buf, w, h, 0, (int32_t)h - 152, 210, 36, row_bg);
         draw_icon(buf, w, h, ICON_USER, 18, 16, (int32_t)h - 144, 0xFFFFFFFFu);
@@ -960,13 +1003,16 @@ static void render_launcher_item(uint32_t* buf, uint32_t w, uint32_t h, int id) 
         draw_text(buf, w, h, g_face_sans, UI_FONT_SIZE_BODY, 46, (int32_t)h - 34, "Shut down", 0xFFFFFFFFu);
     } else if (id == 8) {
         fill_rect(buf, w, h, 224, 44, 108, 108, METRO_MENU_BG);
-        render_metro_tile(buf, w, h, 228, 48, METRO_TILE_TEAL,   0xFF006155u, ICON_FOLDER,   "Files",        8);
-    } else if (id == 9) {
+        render_metro_tile(buf, w, h, 228, 48, acc, acc_press, ICON_FOLDER,   "Files",        8);
+    } else if (id == 12) {
         fill_rect(buf, w, h, 332, 44, 108, 108, METRO_MENU_BG);
-        render_metro_tile(buf, w, h, 336, 48, METRO_TILE_PURPLE, 0xFF421F69u, ICON_MONITOR,  "Task Manager", 9);
-    } else if (id == 2) {
+        render_metro_tile(buf, w, h, 336, 48, acc, acc_press, ICON_SETTINGS, "Settings",     12);
+    } else if (id == 9) {
         fill_rect(buf, w, h, 440, 44, 108, 108, METRO_MENU_BG);
-        render_metro_tile(buf, w, h, 444, 48, METRO_TILE_COBALT, 0xFF005A9Eu, ICON_TERMINAL, "Terminal",     2);
+        render_metro_tile(buf, w, h, 444, 48, acc, acc_press, ICON_MONITOR,  "Task Manager", 9);
+    } else if (id == 2) {
+        fill_rect(buf, w, h, 224, 152, 108, 108, METRO_MENU_BG);
+        render_metro_tile(buf, w, h, 228, 156, acc, acc_press, ICON_TERMINAL, "Terminal",    2);
     }
 }
 
@@ -989,6 +1035,7 @@ static void build_launcher_base(void) {
 
     draw_text(g_launcher_base, w, h, g_face_sans, 12, 16, 18, "All apps", 0xFF9AA3B2u);
     render_launcher_item(g_launcher_base, w, h, 6);
+    render_launcher_item(g_launcher_base, w, h, 11);
     render_launcher_item(g_launcher_base, w, h, 7);
     render_launcher_item(g_launcher_base, w, h, 1);
 
@@ -1002,6 +1049,7 @@ static void build_launcher_base(void) {
 
     draw_text(g_launcher_base, w, h, g_face_sans, 13, 228, 18, "Pinned", 0xFFFFFFFFu);
     render_launcher_item(g_launcher_base, w, h, 8);
+    render_launcher_item(g_launcher_base, w, h, 12);
     render_launcher_item(g_launcher_base, w, h, 9);
     render_launcher_item(g_launcher_base, w, h, 2);
 
@@ -1080,8 +1128,9 @@ static int menu_hit_test(int32_t x, int32_t y) {
     int32_t h = (int32_t)g_launcher.h;
     if (x < 210) {
         if (y >= 42  && y < 82)  return 6;  /* Files */
-        if (y >= 82  && y < 122) return 7;  /* Task Manager */
-        if (y >= 122 && y < 162) return 1;  /* Terminal */
+        if (y >= 82  && y < 122) return 11; /* Settings */
+        if (y >= 122 && y < 162) return 7;  /* Task Manager */
+        if (y >= 162 && y < 202) return 1;  /* Terminal */
         if (y >= h - 152 && y < h - 116) return 10; /* Switch user */
         if (y >= h - 116 && y < h - 80)  return 3;  /* Log off */
         if (user_can_power_ctrl()) {
@@ -1090,8 +1139,10 @@ static int menu_hit_test(int32_t x, int32_t y) {
         }
     } else if (y >= 48 && y < 148) {
         if (x >= 228 && x < 328) return 8;  /* Files tile */
-        if (x >= 336 && x < 436) return 9;  /* Task Manager tile */
-        if (x >= 444 && x < 544) return 2;  /* Terminal tile */
+        if (x >= 336 && x < 436) return 12; /* Settings tile */
+        if (x >= 444 && x < 544) return 9;  /* Task Manager tile */
+    } else if (y >= 156 && y < 256) {
+        if (x >= 228 && x < 328) return 2;  /* Terminal tile */
     }
     return 0;
 }
@@ -1266,6 +1317,9 @@ static void on_pointer_button(void* user, uint32_t sid, uint32_t button, uint32_
                 } else if (hit == 6 || hit == 8) {
                     toggle_launcher();
                     request_spawn_app("files", "/System/Bin/files");
+                } else if (hit == 11 || hit == 12) {
+                    toggle_launcher();
+                    request_spawn_app("settings", "/System/Bin/settings");
                 } else if (hit == 7 || hit == 9) {
                     toggle_launcher();
                     request_spawn_app("sysmon", "/System/Bin/sysmon");
@@ -1310,6 +1364,7 @@ int main(void) {
 
     init_fonts();
     query_active_user_profile();
+    refresh_user_accent();
     init_default_taskbar_items();
     update_clock_and_net();
 
@@ -1345,7 +1400,12 @@ int main(void) {
         uint64_t now_ns = zx_clock_get_monotonic();
         if (now_ns >= next_sync_ns) {
             next_sync_ns = now_ns + 300000000ULL;
-            if (update_clock_and_net()) {
+            bool theme_changed = refresh_user_accent();
+            if (theme_changed && g_launcher_open) {
+                build_launcher_base();
+                render_launcher();
+            }
+            if (theme_changed || update_clock_and_net()) {
                 render_bar();
             }
         }

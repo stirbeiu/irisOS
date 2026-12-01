@@ -67,6 +67,23 @@ void ui_draw_icon(ui_window_t* win, int32_t x, int32_t y, uint32_t px_size,
 void ui_draw_image(ui_window_t* win, int32_t x, int32_t y, const ui_image_t* img);
 void ui_draw_tooltip(ui_window_t* win, int32_t anchor_x, int32_t anchor_y, const char* text);
 
+/* Bootswatch Cosmo Metro Widgets */
+void ui_draw_button(ui_window_t* win, int32_t x, int32_t y, uint32_t w, uint32_t h,
+                    const char* label, uint32_t bg, uint32_t fg, bool hovered, bool pressed);
+void ui_draw_progress_bar(ui_window_t* win, int32_t x, int32_t y, uint32_t w, uint32_t h,
+                          uint32_t pct, uint32_t fill_col);
+void ui_draw_badge(ui_window_t* win, int32_t x, int32_t y, const char* text,
+                   uint32_t bg, uint32_t fg);
+
+/* Per-User Dynamic Theme & Accent API (stored in <user.home_dir>/.theme.conf) */
+uint32_t ui_theme_darken(uint32_t argb, uint32_t pct);
+uint32_t ui_theme_get_accent(void);
+uint32_t ui_theme_get_accent_hover(void);
+uint32_t ui_theme_get_accent_active(void);
+bool     ui_theme_refresh(void);
+bool     ui_theme_set_accent(uint32_t argb);
+const char* ui_theme_user_home(void);
+
 /**
  * @brief Run the blocking Wayland poll() event loop until ui_window_quit() or disconnect.
  */

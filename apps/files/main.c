@@ -160,8 +160,9 @@ static void on_draw(ui_window_t* win, void* user) {
         bool act = (app->pressed_id == id && hov);
         if (act)       ui_draw_rect(win, 0, ry, 160, 36, UI_COLOR_BG_ACTIVE);
         else if (hov)  ui_draw_rect(win, 0, ry, 160, 36, UI_COLOR_BG_HOVER);
-        if (active_dir) ui_draw_rect(win, 0, ry, 3, 36, UI_COLOR_ACCENT);
-        ui_draw_icon(win, 16, ry + 9, 18, k_places[i].icon, active_dir ? UI_COLOR_ACCENT : UI_COLOR_TEXT_SECONDARY);
+        uint32_t acc = ui_theme_get_accent();
+        if (active_dir) ui_draw_rect(win, 0, ry, 3, 36, acc);
+        ui_draw_icon(win, 16, ry + 9, 18, k_places[i].icon, active_dir ? acc : UI_COLOR_TEXT_SECONDARY);
         ui_draw_text(win, 42, ry + 10, 13, active_dir ? UI_FONT_WEIGHT_SEMIBOLD : UI_FONT_WEIGHT_LIGHT,
                      false, false, k_places[i].label, UI_COLOR_TEXT_PRIMARY);
     }
@@ -182,7 +183,7 @@ static void on_draw(ui_window_t* win, void* user) {
 
             const fs_entry_t* e = &app->entries[i];
             ui_draw_icon(win, 176, ry + 7, 18, e->is_dir ? ICON_FOLDER : ICON_FILE,
-                         e->is_dir ? UI_COLOR_ACCENT : UI_COLOR_TEXT_SECONDARY);
+                         e->is_dir ? ui_theme_get_accent() : UI_COLOR_TEXT_SECONDARY);
             ui_draw_text(win, 204, ry + 8, 13, e->is_dir ? UI_FONT_WEIGHT_REGULAR : UI_FONT_WEIGHT_LIGHT,
                          false, false, e->name, UI_COLOR_TEXT_PRIMARY);
 

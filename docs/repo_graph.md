@@ -45,6 +45,7 @@ flowchart LR
 | `mlibc` | library | — |
 | `passphrase` | userland_exec | `mlibc`, `iris_static` |
 | `pixman` | library | `iris_userland_common` |
+| `settings` | userland_exec | `mlibc`, `iris_static`, `ui_static`, `wayland_client_static`, `pixman`, `freetype` |
 | `shell` | userland_exec | `mlibc`, `iris_static`, `wayland_client_static`, `pixman`, `freetype` |
 | `sysmon` | userland_exec | `mlibc`, `iris_static`, `ui_static`, `wayland_client_static`, `pixman`, `freetype` |
 | `terminal` | userland_exec | `mlibc`, `iris_static`, `wayland_client_static`, `pixman`, `freetype` |
@@ -69,14 +70,14 @@ flowchart LR
 | `IRIS_SYS_OP_GET_VERSION` | `ipc.h:137` | — | `servers/init/src/main.c:2584` |
 | `IRIS_SYS_OP_HEARTBEAT` | `ipc.h:138` | — | — |
 | `IRIS_SYS_OP_SESSION_LOGIN` | `ipc.h:139` | — | `servers/displayd/src/login.c:264`, `servers/init/src/main.c:2195` |
-| `IRIS_SYS_OP_SESSION_LOGOUT` | `ipc.h:140` | — | `servers/displayd/src/login.c:341`, `servers/init/src/main.c:2548`, `apps/shell/main.c:1281` |
-| `IRIS_SYS_OP_SPAWN_APP` | `ipc.h:141` | — | `servers/displayd/src/login.c:359`, `servers/init/src/main.c:2303`, `apps/shell/main.c:569` |
-| `IRIS_SYS_OP_LIST_APPS` | `ipc.h:142` | — | `servers/displayd/src/login.c:367`, `servers/init/src/main.c:2389`, `apps/shell/main.c:447`, `apps/sysmon/main.c:118` |
-| `IRIS_SYS_OP_KILL_APP` | `ipc.h:143` | — | `servers/displayd/src/login.c:394`, `servers/init/src/main.c:2413`, `apps/shell/main.c:580`, `apps/sysmon/main.c:147` |
+| `IRIS_SYS_OP_SESSION_LOGOUT` | `ipc.h:140` | — | `servers/displayd/src/login.c:341`, `servers/init/src/main.c:2548`, `apps/shell/main.c:1335` |
+| `IRIS_SYS_OP_SPAWN_APP` | `ipc.h:141` | — | `servers/displayd/src/login.c:359`, `servers/init/src/main.c:2303`, `apps/shell/main.c:604` |
+| `IRIS_SYS_OP_LIST_APPS` | `ipc.h:142` | — | `servers/displayd/src/login.c:367`, `servers/init/src/main.c:2389`, `apps/shell/main.c:478`, `apps/sysmon/main.c:118` |
+| `IRIS_SYS_OP_KILL_APP` | `ipc.h:143` | — | `servers/displayd/src/login.c:394`, `servers/init/src/main.c:2413`, `apps/shell/main.c:615`, `apps/sysmon/main.c:147` |
 | `IRIS_SYS_OP_GET_MEM_STATS` | `ipc.h:144` | — | `servers/init/src/main.c:2453`, `apps/sysmon/main.c:71` |
 | `IRIS_SYS_OP_LOG` | `ipc.h:145` | — | `servers/init/src/main.c:2433` |
 | `IRIS_SYS_OP_GET_CPU_STATS` | `ipc.h:146` | — | `servers/init/src/main.c:2467`, `apps/sysmon/main.c:90` |
-| `IRIS_SYS_OP_SWITCH_USER` | `ipc.h:147` | — | `servers/init/src/main.c:2530`, `apps/shell/main.c:1277` |
+| `IRIS_SYS_OP_SWITCH_USER` | `ipc.h:147` | — | `servers/init/src/main.c:2530`, `apps/shell/main.c:1331` |
 | `IRIS_SYS_OP_LIST_SESSIONS` | `ipc.h:148` | — | `servers/displayd/src/login.c:157`, `servers/init/src/main.c:2507` |
 | `IRIS_FS_OP_OPEN` | `ipc.h:278` | `servers/fsd/src/main.c:2877` | `sdk/libsys/tests/test_libiris.c:44`, `sdk/libsys/tests/test_libiris.c:48`, `sdk/libsys/tests/test_libiris.c:61`, `sdk/mlibc-sysdeps/iris/generic/generic.cpp:2093` (+2) |
 | `IRIS_FS_OP_CLOSE` | `ipc.h:279` | `servers/fsd/src/main.c:2880` | `sdk/mlibc-sysdeps/iris/generic/generic.cpp:2101`, `sdk/mlibc-sysdeps/iris/generic/generic.cpp:2139`, `servers/init/src/main.c:899`, `servers/init/src/main.c:997` |
@@ -100,7 +101,7 @@ flowchart LR
 | `IRIS_FS_OP_UNIX_BIND` | `ipc.h:297` | `servers/fsd/src/main.c:3011` | `sdk/mlibc-sysdeps/iris/generic/generic.cpp:3914` |
 | `IRIS_FS_OP_UNIX_CONNECT` | `ipc.h:298` | `servers/fsd/src/main.c:3019` | `sdk/mlibc-sysdeps/iris/generic/generic.cpp:4049` |
 | `IRIS_FS_OP_UNIX_UNLINK` | `ipc.h:299` | `servers/fsd/src/main.c:3027` | — |
-| `IRIS_FS_OP_GET_ACTIVE_USER` | `ipc.h:300` | `servers/fsd/src/main.c:2958` | `apps/shell/main.c:385` |
+| `IRIS_FS_OP_GET_ACTIVE_USER` | `ipc.h:300` | `servers/fsd/src/main.c:2958` | `sdk/libui/src/ui_kit.c:391`, `apps/settings/main.c:63`, `apps/shell/main.c:416` |
 | `IRIS_CRYPT_OP_STATUS` | `ipc.h:538` | `servers/cryptd/src/main.c:792` | — |
 | `IRIS_CRYPT_OP_UNLOCK` | `ipc.h:539` | `servers/cryptd/src/main.c:801` | `servers/cryptd/src/main.c:1337`, `apps/sysutils/passphrase/main.c:60` |
 | `IRIS_CRYPT_OP_LOCK` | `ipc.h:540` | `servers/cryptd/src/main.c:819` | `servers/init/src/main.c:1367` |
@@ -142,7 +143,7 @@ flowchart LR
 | `IRIS_NET_DRV_OP_GET_INFO` | `ipc.h:820` | `servers/drivers/virtio_net/src/main.c:575` | `servers/netd/src/main.c:158` |
 | `IRIS_NET_DRV_OP_TX` | `ipc.h:821` | `servers/drivers/virtio_net/src/main.c:592` | `servers/netd/src/main.c:107` |
 | `IRIS_NET_OP_OPEN_CLIENT` | `ipc.h:827` | `servers/netd/src/main.c:756` | `sdk/mlibc-sysdeps/iris/generic/generic.cpp:1507`, `servers/init/src/main.c:1142` |
-| `IRIS_NET_OP_GET_INFO` | `ipc.h:828` | `servers/netd/src/main.c:780` | `servers/displayd/src/taskbar.c:96`, `apps/shell/main.c:543`, `apps/sysutils/net/main.c:85` |
+| `IRIS_NET_OP_GET_INFO` | `ipc.h:828` | `servers/netd/src/main.c:780` | `servers/displayd/src/taskbar.c:96`, `apps/shell/main.c:578`, `apps/sysutils/net/main.c:85` |
 | `IRIS_NET_OP_SOCKET` | `ipc.h:829` | `servers/netd/src/main.c:802` | `sdk/mlibc-sysdeps/iris/generic/generic.cpp:3835` |
 | `IRIS_NET_OP_CLOSE` | `ipc.h:830` | `servers/netd/src/main.c:848` | `sdk/mlibc-sysdeps/iris/generic/generic.cpp:2166`, `sdk/mlibc-sysdeps/iris/generic/generic.cpp:3849`, `sdk/mlibc-sysdeps/iris/generic/generic.cpp:4010` |
 | `IRIS_NET_OP_BIND` | `ipc.h:831` | `servers/netd/src/main.c:864` | `sdk/mlibc-sysdeps/iris/generic/generic.cpp:3930` |
@@ -159,14 +160,17 @@ flowchart LR
 ## 4. Large-File Function Maps (Files > 250 LOC)
 Use these exact `Lstart-Lend` ranges with `read_file` instead of reading whole files.
 
-### `apps/files/main.c` (263 LOC)
-`cmp_entries` (L40-L45), `load_directory` (L47-L88), `navigate_up` (L90-L101), `hit_test` (L103-L114), `on_draw` (L116-L203), `on_pointer` (L205-L244), `main` (L246-L263)
+### `apps/files/main.c` (264 LOC)
+`cmp_entries` (L40-L45), `load_directory` (L47-L88), `navigate_up` (L90-L101), `hit_test` (L103-L114), `on_draw` (L116-L204), `on_pointer` (L206-L245), `main` (L247-L264)
 
-### `apps/shell/main.c` (1361 LOC)
-`set_var_weight` (L145-L166), `set_px_size` (L168-L174), `init_fonts` (L176-L181), `fill_rect` (L183-L194), `blend_glyph` (L196-L223), `draw_text_w` (L225-L239), `draw_text` (L241-L245), `measure_text` (L247-L258), `draw_icon` (L260-L267), `shm_surface_create` (L273-L306), `shm_surface_destroy` (L308-L318), `shm_surface_commit_rect` (L320-L334), `shm_surface_commit` (L336-L344), `add_known_pinned_app` (L350-L376), `query_active_user_profile` (L378-L400), `save_taskbar_config` (L402-L416), `init_default_taskbar_items` (L418-L439), `sync_running_apps` (L441-L522), `update_clock_and_net` (L524-L559), `request_spawn_app` (L561-L571), `request_kill_pid` (L573-L582), `draw_aa_dot` (L584-L614), `draw_win_spinner` (L616-L633), `destroy_tooltip_surface` (L635-L640), `close_tooltip` (L642-L647), `commit_tooltip_with_alpha` (L649-L660), `create_tooltip_surface` (L662-L683), `schedule_tooltip` (L685-L700), `tick_tooltip_animation` (L702-L725), `tooltip_needs_fast_tick` (L727-L732), `close_ctx_menu` (L734-L742), `show_transition_screen_and_send` (L744-L801), `render_bar` (L807-L854), `render_ctx_menu` (L856-L879), `open_ctx_menu` (L881-L899), `render_metro_tile` (L901-L912), `user_can_power_ctrl` (L914-L916), `account_type_label` (L918-L922), `render_launcher_item` (L924-L971), `build_launcher_base` (L973-L1016), `render_launcher` (L1018-L1032), `toggle_launcher` (L1034-L1054), `on_output_mode` (L1060-L1063), `bar_hit_test` (L1065-L1076), `menu_hit_test` (L1078-L1097), `update_bar_tooltip` (L1099-L1116), `on_pointer_motion` (L1118-L1171), `on_pointer_button` (L1173-L1290), `main` (L1292-L1361)
+### `apps/settings/main.c` (271 LOC)
+`fetch_profile` (L57-L76), `hit_test` (L78-L99), `on_draw` (L101-L220), `on_pointer` (L222-L252), `main` (L254-L271)
 
-### `apps/sysmon/main.c` (526 LOC)
-`push_sample` (L58-L62), `refresh_stats` (L64-L137), `kill_selected_app` (L139-L151), `app_icon_for_path` (L153-L159), `app_color_for_path` (L161-L167), `draw_graph` (L169-L229), `hit_test` (L231-L267), `on_draw` (L269-L463), `on_pointer` (L465-L499), `on_tick` (L501-L505), `main` (L507-L526)
+### `apps/shell/main.c` (1421 LOC)
+`darken_color` (L128-L134), `refresh_user_accent` (L136-L152), `set_var_weight` (L170-L191), `set_px_size` (L193-L199), `init_fonts` (L201-L206), `fill_rect` (L208-L219), `blend_glyph` (L221-L248), `draw_text_w` (L250-L264), `draw_text` (L266-L270), `measure_text` (L272-L283), `draw_icon` (L285-L292), `shm_surface_create` (L298-L331), `shm_surface_destroy` (L333-L343), `shm_surface_commit_rect` (L345-L359), `shm_surface_commit` (L361-L369), `add_known_pinned_app` (L375-L407), `query_active_user_profile` (L409-L431), `save_taskbar_config` (L433-L447), `init_default_taskbar_items` (L449-L470), `sync_running_apps` (L472-L557), `update_clock_and_net` (L559-L594), `request_spawn_app` (L596-L606), `request_kill_pid` (L608-L617), `draw_aa_dot` (L619-L649), `draw_win_spinner` (L651-L668), `destroy_tooltip_surface` (L670-L675), `close_tooltip` (L677-L682), `commit_tooltip_with_alpha` (L684-L695), `create_tooltip_surface` (L697-L718), `schedule_tooltip` (L720-L735), `tick_tooltip_animation` (L737-L760), `tooltip_needs_fast_tick` (L762-L767), `close_ctx_menu` (L769-L777), `show_transition_screen_and_send` (L779-L836), `render_bar` (L842-L889), `render_ctx_menu` (L891-L914), `open_ctx_menu` (L916-L934), `render_metro_tile` (L936-L947), `user_can_power_ctrl` (L949-L951), `account_type_label` (L953-L957), `render_launcher_item` (L959-L1017), `build_launcher_base` (L1019-L1064), `render_launcher` (L1066-L1080), `toggle_launcher` (L1082-L1102), `on_output_mode` (L1108-L1111), `bar_hit_test` (L1113-L1124), `menu_hit_test` (L1126-L1148), `update_bar_tooltip` (L1150-L1167), `on_pointer_motion` (L1169-L1222), `on_pointer_button` (L1224-L1344), `main` (L1346-L1421)
+
+### `apps/sysmon/main.c` (527 LOC)
+`push_sample` (L58-L62), `refresh_stats` (L64-L137), `kill_selected_app` (L139-L151), `app_icon_for_path` (L153-L159), `app_color_for_path` (L161-L164), `draw_graph` (L166-L226), `hit_test` (L228-L264), `on_draw` (L266-L463), `on_pointer` (L465-L499), `on_tick` (L501-L506), `main` (L508-L527)
 
 ### `apps/sysutils/net/main.c` (318 LOC)
 `fmt_ipv4` (L32-L35), `parse_ipv4` (L37-L43), `net_rpc` (L45-L80), `cmd_info` (L82-L107), `cmd_ping` (L109-L142), `cmd_resolve` (L144-L158), `loopback_server_thread` (L165-L196), `cmd_loopback` (L198-L246), `cmd_http` (L248-L298), `main` (L300-L318)
@@ -180,8 +184,8 @@ Use these exact `Lstart-Lend` ranges with `read_file` instead of reading whole f
 ### `sdk/libsys/src/spawn.c` (592 LOC)
 `iris_strlen` (L71-L78), `iris_memcpy` (L80-L87), `iris_memset` (L89-L95), `iris_elf_load_segments` (L106-L267), `iris_spawn` (L269-L541), `iris_spawn_elf` (L543-L569), `iris_spawn_simple` (L571-L592)
 
-### `sdk/libui/src/ui_kit.c` (449 LOC)
-`set_var_weight` (L59-L80), `set_px_size` (L82-L88), `select_face` (L90-L97), `blend_glyph` (L99-L126), `on_wl_pointer_motion` (L128-L132), `on_wl_pointer_button` (L134-L142), `on_wl_key` (L144-L148), `ui_window_create` (L150-L217), `ui_window_destroy` (L219-L237), `ui_window_quit` (L239-L241), `ui_window_invalidate` (L243-L245), `ui_window_width` (L247-L247), `ui_window_height` (L248-L248), `ui_draw_rect` (L250-L260), `ui_draw_rect_alpha` (L262-L285), `ui_draw_border` (L287-L293), `ui_draw_line` (L295-L311), `ui_draw_text` (L313-L329), `ui_measure_text` (L331-L345), `ui_draw_icon` (L347-L355), `ui_draw_tooltip` (L357-L371), `ui_draw_image` (L373-L398), `ui_window_present` (L400-L406), `ui_window_run` (L408-L449)
+### `sdk/libui/src/ui_kit.c` (578 LOC)
+`set_var_weight` (L63-L84), `set_px_size` (L86-L92), `select_face` (L94-L101), `blend_glyph` (L103-L130), `on_wl_pointer_motion` (L132-L136), `on_wl_pointer_button` (L138-L146), `on_wl_key` (L148-L152), `ui_window_create` (L154-L221), `ui_window_destroy` (L223-L241), `ui_window_quit` (L243-L245), `ui_window_invalidate` (L247-L249), `ui_window_width` (L251-L251), `ui_window_height` (L252-L252), `ui_draw_rect` (L254-L264), `ui_draw_rect_alpha` (L266-L289), `ui_draw_border` (L291-L297), `ui_draw_line` (L299-L315), `ui_draw_text` (L317-L333), `ui_measure_text` (L335-L349), `ui_draw_icon` (L351-L359), `ui_draw_tooltip` (L361-L375), `ui_ensure_home_dir` (L385-L404), `ui_theme_darken` (L406-L414), `ui_theme_refresh` (L416-L434), `ui_theme_get_accent` (L436-L439), `ui_theme_get_accent_hover` (L441-L443), `ui_theme_get_accent_active` (L445-L447), `ui_theme_set_accent` (L449-L461), `ui_theme_user_home` (L463-L466), `ui_draw_button` (L472-L483), `ui_draw_progress_bar` (L485-L492), `ui_draw_badge` (L494-L500), `ui_draw_image` (L502-L527), `ui_window_present` (L529-L535), `ui_window_run` (L537-L578)
 
 ### `sdk/libwayland/src/wayland-client.c` (259 LOC)
 `wl_display_connect` (L28-L60), `wl_display_disconnect` (L62-L66), `wl_display_get_fd` (L68-L70), `wl_display_set_callbacks` (L72-L77), `wl_display_alloc_id` (L79-L82), `dispatch_one_event` (L84-L131), `wl_display_dispatch_nonblock` (L133-L150), `wl_display_dispatch` (L152-L164), `wl_display_roundtrip` (L166-L178), `wl_display_bind_global` (L180-L186), `wl_compositor_create_surface` (L188-L192), `wl_shm_create_pool` (L194-L199), `wl_shm_pool_create_buffer` (L201-L208), `wl_shm_pool_destroy` (L210-L212), `wl_buffer_destroy` (L214-L216), `wl_surface_attach` (L218-L221), `wl_surface_damage` (L223-L226), `wl_surface_commit` (L228-L230), `wl_surface_destroy` (L232-L234), `xdg_wm_base_create_toplevel` (L236-L245), `zwlr_layer_shell_create_surface` (L247-L259)

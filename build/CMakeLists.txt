@@ -1244,6 +1244,16 @@ iris_add_userland_executable(sysmon
         "${IRIS_ROOT}/sdk/libwayland/include"
 )
 
+# 5f. Native Modern UI Settings App (/System/Bin/settings)
+iris_add_userland_executable(settings
+    SOURCES
+        "${IRIS_ROOT}/apps/settings/main.c"
+    LIBRARIES ui_static wayland_client_static pixman freetype
+    INCLUDES
+        "${IRIS_ROOT}/sdk/libui/include"
+        "${IRIS_ROOT}/sdk/libwayland/include"
+)
+
 # 6. Toybox Multicall Userland Binary
 add_custom_command(
     OUTPUT "${CMAKE_BINARY_DIR}/bin/toybox"

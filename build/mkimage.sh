@@ -179,6 +179,7 @@ SYS_LIBS=(
     "${BUILD_DIR}/bin/shell"
     "${BUILD_DIR}/bin/files"
     "${BUILD_DIR}/bin/sysmon"
+    "${BUILD_DIR}/bin/settings"
     "${BUILD_DIR}/bin/terminal"
     "${BUILD_DIR}/bin/iris_net"
     "${OPEN_SANS_VAR}"
