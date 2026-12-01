@@ -2346,8 +2346,21 @@ int sys_seek(int fd, off_t offset, int whence, off_t *new_offset) {
         return EBADF;
     }
     if (entry->type == IRIS_FD_DEBUGLOG || entry->type == IRIS_FD_PTY ||
-        entry->type == IRIS_FD_SOCKET) {
+        entry->type == IRIS_FD_SOCKET || entry->type == IRIS_FD_UNIX_SOCK ||
+        entry->type == IRIS_FD_NET_SOCKET) {
         return ESPIPE;
+    }
+    if (entry->type == IRIS_FD_SHM) {
+        int64_t base = 0;
+        if (whence == SEEK_SET)      base = 0;
+        else if (whence == SEEK_CUR) base = static_cast<int64_t>(entry->offset);
+        else if (whence == SEEK_END) base = static_cast<int64_t>(entry->shm_size);
+        else return EINVAL;
+        int64_t target = base + static_cast<int64_t>(offset);
+        if (target < 0) return EINVAL;
+        entry->offset = static_cast<off_t>(target);
+        if (new_offset) *new_offset = entry->offset;
+        return 0;
     }
     if (entry->type == IRIS_FD_VFS) {
         iris_fs_seek_req_t req = {};
@@ -3310,7 +3323,6 @@ int sys_dup(int fd, int flags, int *newfd) {
 }
 
 int sys_dup2(int fd, int flags, int newfd) {
-    (void)flags;
     if (newfd < 0 || newfd >= IRIS_MAX_FD) {
         return EBADF;
     }
@@ -3324,9 +3336,10 @@ int sys_dup2(int fd, int flags, int newfd) {
     // Cleanly close newfd if open (invoking VFS close / channel close if needed)
     sys_close(newfd);
 
+    bool dup_owned = (src->type == IRIS_FD_CHANNEL || src->type == IRIS_FD_SOCKET || src->type == IRIS_FD_SHM);
     zx_handle_t new_h = ZX_HANDLE_INVALID;
     if (src->handle != ZX_HANDLE_INVALID) {
-        if (src->type == IRIS_FD_CHANNEL || src->type == IRIS_FD_SOCKET) {
+        if (dup_owned) {
             zx_status_t status = zx_handle_duplicate(src->handle, ZX_RIGHT_SAME_RIGHTS, &new_h);
             if (status != ZX_OK) {
                 return EIO;
@@ -3336,7 +3349,7 @@ int sys_dup2(int fd, int flags, int newfd) {
         }
     }
     if (iris_fd_bind(newfd, new_h, src->type, src->flags) != 0) {
-        if (new_h != ZX_HANDLE_INVALID && (src->type == IRIS_FD_CHANNEL || src->type == IRIS_FD_SOCKET)) {
+        if (new_h != ZX_HANDLE_INVALID && dup_owned) {
             zx_handle_close(new_h);
         }
         return EIO;
@@ -3344,10 +3357,12 @@ int sys_dup2(int fd, int flags, int newfd) {
     iris_fd_entry_t *dst = iris_fd_get(newfd);
     if (dst) {
         dst->vfs_handle = src->vfs_handle;
-        dst->offset = src->offset;
-        dst->flags = src->flags;
-        dst->type = src->type;
-        dst->handle = new_h;
+        dst->offset     = src->offset;
+        dst->shm_size   = src->shm_size;
+        dst->flags      = src->flags;
+        dst->fd_flags   = (flags & O_CLOEXEC) ? FD_CLOEXEC : 0;
+        dst->type       = src->type;
+        dst->handle     = new_h;
     }
     return 0;
 }
