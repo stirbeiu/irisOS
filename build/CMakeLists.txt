@@ -859,9 +859,17 @@ endif()
 # ==============================================================================
 # Target: libiris_gui (Client Windowing Library - Zone 1 Permissive MIT)
 # ==============================================================================
-file(MAKE_DIRECTORY "${SYSROOT_INC_DIR}/iris")
+file(MAKE_DIRECTORY "${SYSROOT_INC_DIR}/iris" "${SYSROOT_INC_DIR}/ui")
 file(COPY_FILE "${IRIS_ROOT}/sdk/libui/include/iris/gui.h"
                "${SYSROOT_INC_DIR}/iris/gui.h" ONLY_IF_DIFFERENT)
+file(COPY_FILE "${IRIS_ROOT}/sdk/libui/include/ui/theme.h"
+               "${SYSROOT_INC_DIR}/ui/theme.h" ONLY_IF_DIFFERENT)
+file(COPY_FILE "${IRIS_ROOT}/sdk/libwayland/include/wayland-wire.h"
+               "${SYSROOT_INC_DIR}/wayland-wire.h" ONLY_IF_DIFFERENT)
+file(COPY_FILE "${IRIS_ROOT}/sdk/libwayland/include/wayland-client.h"
+               "${SYSROOT_INC_DIR}/wayland-client.h" ONLY_IF_DIFFERENT)
+file(COPY_FILE "${IRIS_ROOT}/sdk/libwayland/include/wayland-server.h"
+               "${SYSROOT_INC_DIR}/wayland-server.h" ONLY_IF_DIFFERENT)
 
 set(LIBIRIS_GUI_SRCS
     "${IRIS_ROOT}/sdk/libui/src/gui.c"
@@ -921,6 +929,70 @@ add_custom_command(
 )
 
 add_custom_target(iris_gui_shared ALL DEPENDS "${CMAKE_BINARY_DIR}/lib/libiris_gui.so")
+
+# ==============================================================================
+# Targets: libwayland-client & libwayland-server (Zone 1 Permissive MIT)
+# ==============================================================================
+add_library(wayland_client_static STATIC
+    "${IRIS_ROOT}/sdk/libwayland/src/wayland-wire.c"
+    "${IRIS_ROOT}/sdk/libwayland/src/wayland-client.c"
+)
+add_dependencies(wayland_client_static zircon_syscall_headers mlibc_target)
+target_link_libraries(wayland_client_static PRIVATE iris_userland_common)
+target_include_directories(wayland_client_static PUBLIC
+    "${IRIS_ROOT}/sdk/libwayland/include"
+    "${SYSROOT_INC_DIR}"
+)
+target_compile_options(wayland_client_static PRIVATE -fPIC -O2 -Wall -Wextra -Wno-unused-parameter)
+set_target_properties(wayland_client_static PROPERTIES
+    OUTPUT_NAME "wayland-client"
+    ARCHIVE_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/lib"
+)
+
+add_library(wayland_server_static STATIC
+    "${IRIS_ROOT}/sdk/libwayland/src/wayland-wire.c"
+    "${IRIS_ROOT}/sdk/libwayland/src/wayland-server.c"
+)
+add_dependencies(wayland_server_static zircon_syscall_headers mlibc_target)
+target_link_libraries(wayland_server_static PRIVATE iris_userland_common)
+target_include_directories(wayland_server_static PUBLIC
+    "${IRIS_ROOT}/sdk/libwayland/include"
+    "${SYSROOT_INC_DIR}"
+)
+target_compile_options(wayland_server_static PRIVATE -fPIC -O2 -Wall -Wextra -Wno-unused-parameter)
+set_target_properties(wayland_server_static PROPERTIES
+    OUTPUT_NAME "wayland-server"
+    ARCHIVE_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/lib"
+)
+
+add_custom_command(
+    OUTPUT "${CMAKE_BINARY_DIR}/lib/libwayland-client.so"
+    COMMAND ${CMAKE_COMMAND} -E make_directory "${CMAKE_BINARY_DIR}/lib" "${SYSROOT_LIB_DIR}"
+    COMMAND "${CMAKE_C_COMPILER}"
+        "--target=${CMAKE_C_COMPILER_TARGET}"
+        "-Wl,-shared"
+        "-nostdlib"
+        "-fuse-ld=${CMAKE_LINKER}"
+        "-Wl,-soname,libwayland-client.so"
+        "-Wl,--allow-shlib-undefined"
+        $<TARGET_OBJECTS:wayland_client_static>
+        "-L${CMAKE_BINARY_DIR}/lib"
+        "-Wl,-Bdynamic"
+        "-lzircon"
+        "${BUILTINS_LIB}"
+        "-o" "${CMAKE_BINARY_DIR}/lib/libwayland-client.so"
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different
+        "${CMAKE_BINARY_DIR}/lib/libwayland-client.a"
+        "${SYSROOT_LIB_DIR}/libwayland-client.a"
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different
+        "${CMAKE_BINARY_DIR}/lib/libwayland-client.so"
+        "${SYSROOT_LIB_DIR}/libwayland-client.so"
+    DEPENDS wayland_client_static zircon_shared compiler_rt_target
+    COMMENT "Linking dynamic shared library (libwayland-client.so) and installing into sysroot"
+    COMMAND_EXPAND_LISTS
+    VERBATIM
+)
+add_custom_target(wayland_client_shared ALL DEPENDS "${CMAKE_BINARY_DIR}/lib/libwayland-client.so")
 
 function(iris_add_userland_executable TARGET_NAME)
     cmake_parse_arguments(USERLAND "" "" "SOURCES;LIBRARIES;INCLUDES;DEFINITIONS;OPTIONS" ${ARGN})
@@ -1120,7 +1192,7 @@ iris_add_userland_executable(iris_pty
         "${IRIS_ROOT}/servers/drivers/virtio_input/include"
 )
 
-# 5b. Zero-Copy Window Compositor Daemon (Step 6.3)
+# 5b. Zero-Copy Window & Wayland Compositor Daemon (displayd)
 iris_add_userland_executable(iris_compositor
     SOURCES
         "${IRIS_ROOT}/servers/displayd/src/main.c"
@@ -1130,10 +1202,22 @@ iris_add_userland_executable(iris_compositor
         "${IRIS_ROOT}/servers/displayd/src/taskbar.c"
         "${IRIS_ROOT}/servers/displayd/src/login.c"
         "${IRIS_ROOT}/servers/drivers/virtio_input/src/virtio_input.c"
-    LIBRARIES pixman freetype
+    LIBRARIES pixman freetype wayland_server_static
     INCLUDES
         "${IRIS_ROOT}/servers/displayd/include"
         "${IRIS_ROOT}/servers/drivers/virtio_input/include"
+        "${IRIS_ROOT}/sdk/libwayland/include"
+        "${IRIS_ROOT}/sdk/libui/include"
+)
+
+# 5c. Standalone Restartable Desktop Shell App (/System/Bin/shell — Wayland Layer-Shell Client)
+iris_add_userland_executable(shell
+    SOURCES
+        "${IRIS_ROOT}/apps/shell/main.c"
+    LIBRARIES wayland_client_static pixman freetype
+    INCLUDES
+        "${IRIS_ROOT}/sdk/libwayland/include"
+        "${IRIS_ROOT}/sdk/libui/include"
 )
 
 # 6. Toybox Multicall Userland Binary

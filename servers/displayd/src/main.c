@@ -159,6 +159,196 @@ size_t            g_windows_cap       = 0;
 size_t            g_num_windows       = 0;
 uint32_t          g_next_window_id    = 1u;
 
+/* Wayland Server & Layer-Shell State */
+wl_server_t*      g_wl_server         = NULL;
+wl_layer_entry_t* g_wl_layers         = NULL;
+size_t            g_wl_layers_cap     = 0;
+size_t            g_num_wl_layers     = 0;
+
+static void on_wl_surface_commit(void* user, const wl_srv_surface_info_t* surf,
+                                 int32_t dmg_x, int32_t dmg_y, int32_t dmg_w, int32_t dmg_h) {
+    (void)user;
+    if (!surf || !surf->pixels || surf->width == 0 || surf->height == 0) return;
+
+    if (surf->is_layer_surface) {
+        wl_layer_entry_t* le = NULL;
+        for (size_t i = 0; i < g_num_wl_layers; ++i) {
+            if (g_wl_layers[i].client_fd == surf->client_fd &&
+                g_wl_layers[i].surface_id == surf->surface_id) {
+                le = &g_wl_layers[i];
+                break;
+            }
+        }
+        if (!le) {
+            if (g_num_wl_layers >= g_wl_layers_cap) {
+                size_t nc = (g_wl_layers_cap == 0) ? 4u : g_wl_layers_cap * 2u;
+                wl_layer_entry_t* grown = (wl_layer_entry_t*)realloc(g_wl_layers, nc * sizeof(wl_layer_entry_t));
+                if (!grown) return;
+                g_wl_layers = grown;
+                g_wl_layers_cap = nc;
+            }
+            le = &g_wl_layers[g_num_wl_layers++];
+            memset(le, 0, sizeof(*le));
+            le->client_fd  = surf->client_fd;
+            le->surface_id = surf->surface_id;
+        }
+        if (le->surface) {
+            pixman_image_unref(le->surface);
+            le->surface = NULL;
+        }
+        le->w              = surf->width;
+        le->h              = surf->height;
+        le->layer          = surf->layer;
+        le->anchor         = surf->anchor;
+        le->exclusive_zone = surf->exclusive_zone;
+        le->x = (surf->anchor & ZWLR_ANCHOR_LEFT) ? 0 : (int32_t)(g_fb_width - surf->width) / 2;
+        if (surf->anchor & ZWLR_ANCHOR_BOTTOM) {
+            le->y = (int32_t)g_fb_height - (int32_t)surf->height;
+        } else if (surf->anchor & ZWLR_ANCHOR_TOP) {
+            le->y = 0;
+        } else {
+            le->y = (int32_t)(g_fb_height - surf->height) / 2;
+        }
+        le->surface = pixman_image_create_bits(PIXMAN_a8r8g8b8, (int)surf->width, (int)surf->height,
+                                               surf->pixels, (int)surf->stride);
+        dirty_rect_union(le->x + dmg_x, le->y + dmg_y,
+                         (dmg_w > 0) ? (uint32_t)dmg_w : le->w,
+                         (dmg_h > 0) ? (uint32_t)dmg_h : le->h);
+        return;
+    }
+
+    /* Standard xdg_toplevel Wayland window */
+    comp_window_t* win = NULL;
+    for (size_t i = 0; i < g_num_windows; ++i) {
+        if (g_windows[i].is_wayland &&
+            g_windows[i].wl_client_fd == surf->client_fd &&
+            g_windows[i].wl_surface_id == surf->surface_id) {
+            win = &g_windows[i];
+            break;
+        }
+    }
+    if (!win) {
+        if (g_num_windows >= g_windows_cap) {
+            size_t nc = (g_windows_cap == 0) ? 16u : g_windows_cap * 2u;
+            comp_window_t* grown = (comp_window_t*)realloc(g_windows, nc * sizeof(comp_window_t));
+            if (!grown) return;
+            g_windows = grown;
+            g_windows_cap = nc;
+        }
+        win = &g_windows[g_num_windows++];
+        memset(win, 0, sizeof(*win));
+        win->window_id     = g_next_window_id++;
+        win->owner_client  = -1;
+        win->is_wayland    = true;
+        win->wl_client_fd  = surf->client_fd;
+        win->wl_surface_id = surf->surface_id;
+        win->x             = 80 + (int32_t)((g_num_windows % 6u) * 28u);
+        win->y             = 64 + (int32_t)((g_num_windows % 6u) * 24u);
+    }
+    if (win->client_surface) {
+        pixman_image_unref(win->client_surface);
+        win->client_surface = NULL;
+    }
+    win->client_w = surf->width;
+    win->client_h = surf->height;
+    if (surf->title[0] != '\0') {
+        snprintf(win->title, sizeof(win->title), "%s", surf->title);
+    }
+    win->client_surface = pixman_image_create_bits(PIXMAN_a8r8g8b8, (int)surf->width, (int)surf->height,
+                                                   surf->pixels, (int)surf->stride);
+    dirty_rect_union_window(win);
+}
+
+static void on_wl_surface_destroy(void* user, int client_fd, uint32_t surface_id) {
+    (void)user;
+    for (size_t i = 0; i < g_num_wl_layers; ++i) {
+        if (g_wl_layers[i].client_fd == client_fd && g_wl_layers[i].surface_id == surface_id) {
+            if (g_wl_layers[i].surface) pixman_image_unref(g_wl_layers[i].surface);
+            g_wl_layers[i] = g_wl_layers[g_num_wl_layers - 1];
+            g_num_wl_layers--;
+            dirty_rect_union(0, 0, g_fb_width, g_fb_height);
+            return;
+        }
+    }
+    for (size_t i = 0; i < g_num_windows; ++i) {
+        if (g_windows[i].is_wayland && g_windows[i].wl_client_fd == client_fd &&
+            g_windows[i].wl_surface_id == surface_id) {
+            if (g_windows[i].client_surface) pixman_image_unref(g_windows[i].client_surface);
+            for (size_t j = i; j + 1 < g_num_windows; ++j) g_windows[j] = g_windows[j + 1];
+            g_num_windows--;
+            dirty_rect_union(0, 0, g_fb_width, g_fb_height);
+            return;
+        }
+    }
+}
+
+static void on_wl_client_disconnect(void* user, int client_fd) {
+    (void)user;
+    bool changed = false;
+    for (size_t i = 0; i < g_num_wl_layers; ) {
+        if (g_wl_layers[i].client_fd == client_fd) {
+            if (g_wl_layers[i].surface) pixman_image_unref(g_wl_layers[i].surface);
+            g_wl_layers[i] = g_wl_layers[g_num_wl_layers - 1];
+            g_num_wl_layers--;
+            changed = true;
+        } else {
+            ++i;
+        }
+    }
+    for (size_t i = 0; i < g_num_windows; ) {
+        if (g_windows[i].is_wayland && g_windows[i].wl_client_fd == client_fd) {
+            if (g_windows[i].client_surface) pixman_image_unref(g_windows[i].client_surface);
+            for (size_t j = i; j + 1 < g_num_windows; ++j) g_windows[j] = g_windows[j + 1];
+            g_num_windows--;
+            changed = true;
+        } else {
+            ++i;
+        }
+    }
+    if (changed) dirty_rect_union(0, 0, g_fb_width, g_fb_height);
+}
+
+void wl_compositor_try_init(void) {
+    if (g_wl_server != NULL) return;
+    wl_server_callbacks_t cb;
+    memset(&cb, 0, sizeof(cb));
+    cb.on_surface_commit    = on_wl_surface_commit;
+    cb.on_surface_destroy   = on_wl_surface_destroy;
+    cb.on_client_disconnect = on_wl_client_disconnect;
+    g_wl_server = wl_server_create(g_fb_width, g_fb_height, &cb, NULL);
+    if (g_wl_server && wl_server_add_socket(g_wl_server, "wayland-0") == 0) {
+        log_status(STATUS_OKAY, "displayd", "Wayland server listening on /tmp/wayland-0 (xdg_shell + wlr_layer_shell).");
+    } else if (g_wl_server) {
+        wl_server_destroy(g_wl_server);
+        g_wl_server = NULL;
+    }
+}
+
+bool wl_compositor_handle_pointer(int32_t mx, int32_t my, bool is_click, bool pressed) {
+    if (!g_wl_server) return false;
+    for (size_t i = g_num_wl_layers; i > 0; --i) {
+        wl_layer_entry_t* le = &g_wl_layers[i - 1];
+        if (mx >= le->x && mx < le->x + (int32_t)le->w &&
+            my >= le->y && my < le->y + (int32_t)le->h) {
+            int32_t lx = mx - le->x;
+            int32_t ly = my - le->y;
+            if (is_click) {
+                wl_server_send_pointer_button(g_wl_server, le->client_fd, le->surface_id,
+                                              0x110u /* BTN_LEFT */, pressed ? 1u : 0u, lx, ly);
+            } else {
+                wl_server_send_pointer_motion(g_wl_server, le->client_fd, le->surface_id, lx, ly);
+            }
+            return true;
+        }
+    }
+    return false;
+}
+
+void wl_compositor_send_key(comp_window_t* win, char ch) {
+    if (!g_wl_server || !win || !win->is_wayland) return;
+    wl_server_send_keyboard_key(g_wl_server, win->wl_client_fd, win->wl_surface_id, (uint32_t)(uint8_t)ch, 1u);
+}
+
 /* Dirty Damage Tracking */
 comp_dirty_rect_t g_dirty_rect        = {0, 0, 0, 0};
 bool              g_dirty_active      = false;
@@ -542,9 +732,12 @@ static void run_compositor_loop(void) {
     zx_time_t next_frame_deadline = zx_clock_get_monotonic() + FRAME_PERIOD_NS;
 
     while (g_active_comp_clients > 0) {
-        /* 1. Poll input devices non-blocking */
+        /* 1. Poll input devices & Wayland clients non-blocking */
         if (has_input_polling) {
             poll_input_devices();
+        }
+        if (g_wl_server != NULL) {
+            wl_server_poll_nonblock(g_wl_server);
         }
 
         /* 2. Drain all pending IPC messages non-blocking across all active client channels */
@@ -754,6 +947,7 @@ static void run_compositor_loop(void) {
                             iris_set_fshost_channel(opt_h);
                             login_set_fs_channel(opt_h);
                             init_font_subsystem();
+                            wl_compositor_try_init();
                         }
                         /* 60 FPS frame-paced icon fade-in & input polling during boot stage */
                         const zx_duration_t stage_dur = (stage >= 5u) ? 350000000ULL : 260000000ULL;
@@ -1004,6 +1198,11 @@ int main(int argc, char* argv[]) {
     if (g_backbuf_surface)    pixman_image_unref(g_backbuf_surface);
     if (g_backbuf_pixels)     free(g_backbuf_pixels);
     if (g_scanout_surface)    pixman_image_unref(g_scanout_surface);
+    if (g_wl_server) {
+        wl_server_destroy(g_wl_server);
+        g_wl_server = NULL;
+    }
+    free(g_wl_layers);
     if (g_comp_port != ZX_HANDLE_INVALID) zx_handle_close(g_comp_port);
     if (g_net_channel != ZX_HANDLE_INVALID) zx_handle_close(g_net_channel);
     free(g_windows);

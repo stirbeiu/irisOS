@@ -2442,15 +2442,25 @@ void composite_and_flush(int32_t dmg_x, int32_t dmg_y, uint32_t dmg_w, uint32_t 
             composite_window(&g_windows[i], is_top);
         }
 
-        /* 2b. Render dynamic 46px taskbar layered above standard desktop windows */
-        int32_t tb_top = (int32_t)(g_fb_height - IRIS_TASKBAR_H);
-        if (dmg_y + (int32_t)dmg_h > tb_top) {
-            taskbar_render(g_backbuf_pixels, g_backbuf_surface);
-        }
-
-        /* 2c. Render active taskbar flyout, drag ghost, or sleep overlay */
-        if (taskbar_has_active_overlay()) {
-            taskbar_render_flyout(g_backbuf_pixels, g_backbuf_surface);
+        /* 2b. Render standalone Wayland shell layers (zwlr_layer_shell_v1) if connected,
+         * otherwise fall back to built-in taskbar until /System/Bin/shell connects. */
+        if (g_num_wl_layers > 0) {
+            for (size_t li = 0; li < g_num_wl_layers; ++li) {
+                if (g_wl_layers[li].surface != NULL) {
+                    blit_surface_clamped(g_wl_layers[li].surface,
+                                         (int32_t)g_wl_layers[li].w, (int32_t)g_wl_layers[li].h,
+                                         g_backbuf_surface, (int32_t)g_fb_width, (int32_t)g_fb_height,
+                                         g_wl_layers[li].x, g_wl_layers[li].y, PIXMAN_OP_OVER);
+                }
+            }
+        } else {
+            int32_t tb_top = (int32_t)(g_fb_height - IRIS_TASKBAR_H);
+            if (dmg_y + (int32_t)dmg_h > tb_top) {
+                taskbar_render(g_backbuf_pixels, g_backbuf_surface);
+            }
+            if (taskbar_has_active_overlay()) {
+                taskbar_render_flyout(g_backbuf_pixels, g_backbuf_surface);
+            }
         }
     }
 

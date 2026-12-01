@@ -125,7 +125,11 @@ void route_key_to_focused_window(char ch) {
 
     if (g_num_windows > 0) {
         comp_window_t* focused = &g_windows[g_num_windows - 1];
-        window_push_key(focused, ch);
+        if (focused->is_wayland) {
+            wl_compositor_send_key(focused, ch);
+        } else {
+            window_push_key(focused, ch);
+        }
     }
 }
 
@@ -192,8 +196,12 @@ void handle_mouse_button(bool pressed) {
         return;
     }
 
-    /* Check taskbar, dock drag/click, tray, and active flyout */
-    if (taskbar_handle_mouse_down(g_cursor_x, g_cursor_y)) {
+    /* Check standalone Wayland shell layers first, then legacy taskbar */
+    if (g_num_wl_layers > 0) {
+        if (wl_compositor_handle_pointer(g_cursor_x, g_cursor_y, true, true)) {
+            return;
+        }
+    } else if (taskbar_handle_mouse_down(g_cursor_x, g_cursor_y)) {
         return;
     }
 
@@ -419,8 +427,12 @@ void poll_input_devices(void) {
                 dirty_rect_union_window(win);
             }
         } else if (!login_is_active()) {
-            /* 1. Taskbar hover highlight state (only dirties individual button rect when hover ID changes) */
-            taskbar_update_hover(g_cursor_x, g_cursor_y);
+            if (g_num_wl_layers > 0) {
+                wl_compositor_handle_pointer(g_cursor_x, g_cursor_y, false, false);
+            } else {
+                /* 1. Taskbar hover highlight state (only dirties individual button rect when hover ID changes) */
+                taskbar_update_hover(g_cursor_x, g_cursor_y);
+            }
 
             /* 2. Focused window caption button hover state (only dirties 96x30 strip when hovered button changes) */
             static int     s_prev_cap_btn = -1;

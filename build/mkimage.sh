@@ -151,12 +151,11 @@ dd if=/dev/zero of="${PART1_ESP}" bs=512 count=65536 status=none
 # 7. Construct Partition 2 (System_A) & Partition 3 (System_B): 32 MB UFS2 each (65536 sectors)
 SYS_A_IMG="${IMAGES_DIR}/system_a_${ARCH_NAME}.ufs2"
 SYS_B_IMG="${IMAGES_DIR}/system_b_${ARCH_NAME}.ufs2"
-INTER_VAR="${ROOT_DIR}/resources/fonts/Inter-Variable.ttf"
-INTER_IT_VAR="${ROOT_DIR}/resources/fonts/Inter-Italic-Variable.ttf"
-INTER_TIGHT_VAR="${ROOT_DIR}/resources/fonts/InterTight-Variable.ttf"
-INTER_TIGHT_IT_VAR="${ROOT_DIR}/resources/fonts/InterTight-Italic-Variable.ttf"
-JETBRAINS_VAR="${ROOT_DIR}/resources/fonts/JetBrainsMono-Variable.ttf"
-JETBRAINS_IT_VAR="${ROOT_DIR}/resources/fonts/JetBrainsMono-Italic-Variable.ttf"
+FIRA_SANS_REG="${ROOT_DIR}/resources/fonts/FiraSans-Regular.ttf"
+FIRA_SANS_BOLD="${ROOT_DIR}/resources/fonts/FiraSans-SemiBold.ttf"
+FIRA_COND_MED="${ROOT_DIR}/resources/fonts/FiraSansCondensed-Medium.ttf"
+FIRA_MONO_REG="${ROOT_DIR}/resources/fonts/FiraMono-Regular.ttf"
+FIRA_MONO_BOLD="${ROOT_DIR}/resources/fonts/FiraMono-Bold.ttf"
 INSTRUMENT_SERIF_REG="${ROOT_DIR}/resources/fonts/InstrumentSerif-Regular.ttf"
 INSTRUMENT_SERIF_IT="${ROOT_DIR}/resources/fonts/InstrumentSerif-Italic.ttf"
 MATERIAL_ICONS_TTF="${ROOT_DIR}/resources/fonts/MaterialIcons-Regular.ttf"
@@ -171,12 +170,11 @@ LOGO_DARK_V_SVG="${ROOT_DIR}/resources/icons/dark_text_vertical.svg"
 LOGO_LIGHT_H_SVG="${ROOT_DIR}/resources/icons/light_text_horizontal.svg"
 LOGO_LIGHT_V_SVG="${ROOT_DIR}/resources/icons/light_text_vertical.svg"
 
-if [[ ! -f "${INTER_VAR}" || ! -f "${INTER_IT_VAR}" || \
-      ! -f "${INTER_TIGHT_VAR}" || ! -f "${INTER_TIGHT_IT_VAR}" || \
-      ! -f "${JETBRAINS_VAR}" || ! -f "${JETBRAINS_IT_VAR}" || \
-      ! -f "${INSTRUMENT_SERIF_REG}" || ! -f "${INSTRUMENT_SERIF_IT}" || \
-      ! -f "${MATERIAL_ICONS_TTF}" ]]; then
-    echo "==> Fetching variable fonts, Instrument Serif, and Material Icons..."
+if [[ ! -f "${FIRA_SANS_REG}" || ! -f "${FIRA_SANS_BOLD}" || \
+      ! -f "${FIRA_COND_MED}" || ! -f "${FIRA_MONO_REG}" || \
+      ! -f "${FIRA_MONO_BOLD}" || ! -f "${INSTRUMENT_SERIF_REG}" || \
+      ! -f "${INSTRUMENT_SERIF_IT}" || ! -f "${MATERIAL_ICONS_TTF}" ]]; then
+    echo "==> Fetching Mozilla Fira, Instrument Serif, and Material Icons..."
     bash "${ROOT_DIR}/scripts/fetch_fonts.sh"
 fi
 if [[ ! -f "${WALLPAPER_QOI}" ]]; then
@@ -191,20 +189,22 @@ SYS_LIBS=(
     "${BUILD_DIR}/lib/libzircon.so"
     "${BUILD_DIR}/lib/libiris.so"
     "${BUILD_DIR}/lib/libiris_gui.so"
+    "${BUILD_DIR}/lib/libwayland-client.so"
     "${BUILD_DIR}/lib/libpixman-1.so"
     "${BUILD_DIR}/lib/libfreetype.so"
     "${BUILD_DIR}/lib/libiris_gui.a"
+    "${BUILD_DIR}/lib/libwayland-client.a"
     "${BUILD_DIR}/lib/libpixman-1.a"
     "${BUILD_DIR}/lib/libfreetype.a"
     "${BUILD_DIR}/bin/iris_compositor"
+    "${BUILD_DIR}/bin/shell"
     "${BUILD_DIR}/bin/terminal"
     "${BUILD_DIR}/bin/iris_net"
-    "${INTER_VAR}"
-    "${INTER_IT_VAR}"
-    "${INTER_TIGHT_VAR}"
-    "${INTER_TIGHT_IT_VAR}"
-    "${JETBRAINS_VAR}"
-    "${JETBRAINS_IT_VAR}"
+    "${FIRA_SANS_REG}"
+    "${FIRA_SANS_BOLD}"
+    "${FIRA_COND_MED}"
+    "${FIRA_MONO_REG}"
+    "${FIRA_MONO_BOLD}"
     "${INSTRUMENT_SERIF_REG}"
     "${INSTRUMENT_SERIF_IT}"
     "${MATERIAL_ICONS_TTF}"

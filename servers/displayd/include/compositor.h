@@ -32,6 +32,8 @@
 #include <iris/init.h>
 #include <iris/pci.h>
 #include <iris/log.h>
+#include <ui/theme.h>
+#include <wayland-server.h>
 #include <servers/drivers/pci/pci.h>
 #include <servers/drivers/virtio_input/include/virtio_input.h>
 
@@ -55,18 +57,17 @@
 #define IRIS_TASKBAR_H          46
 
 /* Font, Wallpaper & Icon Asset Paths */
-#define INTER_VAR_PATH            "/System/Resources/Fonts/Inter-Variable.ttf"
-#define INTER_IT_VAR_PATH         "/System/Resources/Fonts/Inter-Italic-Variable.ttf"
-#define INTER_TIGHT_VAR_PATH      "/System/Resources/Fonts/InterTight-Variable.ttf"
-#define INTER_TIGHT_IT_VAR_PATH   "/System/Resources/Fonts/InterTight-Italic-Variable.ttf"
-#define JETBRAINS_VAR_PATH        "/System/Resources/Fonts/JetBrainsMono-Variable.ttf"
-#define JETBRAINS_IT_VAR_PATH     "/System/Resources/Fonts/JetBrainsMono-Italic-Variable.ttf"
+#define INTER_VAR_PATH            "/System/Resources/Fonts/FiraSans-Regular.ttf"
+#define INTER_IT_VAR_PATH         "/System/Resources/Fonts/FiraSans-SemiBold.ttf"
+#define INTER_TIGHT_VAR_PATH      "/System/Resources/Fonts/FiraSansCondensed-Medium.ttf"
+#define INTER_TIGHT_IT_VAR_PATH   "/System/Resources/Fonts/FiraSansCondensed-Medium.ttf"
+#define JETBRAINS_VAR_PATH        "/System/Resources/Fonts/FiraMono-Regular.ttf"
+#define JETBRAINS_IT_VAR_PATH     "/System/Resources/Fonts/FiraMono-Bold.ttf"
 #define MATERIAL_ICONS_PATH       "/System/Resources/Fonts/MaterialIcons-Regular.ttf"
-
-#define INTER_REGULAR_PATH        "/System/Resources/Fonts/InterDisplay-Regular.otf"
-#define INTER_BOLD_PATH           "/System/Resources/Fonts/InterDisplay-Bold.otf"
-#define INTER_ITALIC_PATH         "/System/Resources/Fonts/InterDisplay-Italic.otf"
-#define INTER_LEGACY_PATH         "/System/Resources/Fonts/Inter.otf"
+#define INTER_REGULAR_PATH        "/System/Resources/Fonts/FiraSans-Regular.ttf"
+#define INTER_BOLD_PATH           "/System/Resources/Fonts/FiraSans-SemiBold.ttf"
+#define INTER_ITALIC_PATH         "/System/Resources/Fonts/FiraSans-Regular.ttf"
+#define INTER_LEGACY_PATH         "/System/Resources/Fonts/FiraSans-Regular.ttf"
 #define INSTRUMENT_SERIF_REG_PATH "/System/Resources/Fonts/InstrumentSerif-Regular.ttf"
 #define INSTRUMENT_SERIF_IT_PATH  "/System/Resources/Fonts/InstrumentSerif-Italic.ttf"
 #define WALLPAPER_QOI_PATH        "/System/Resources/wallpaper.qoi"
@@ -169,6 +170,11 @@ typedef struct comp_window {
     zx_handle_t     event_channel;     /**< Server-side push event channel to client */
     char            title[64];         /**< Window title string */
 
+    /* Wayland client metadata (is_wayland == true for xdg_toplevel windows) */
+    bool            is_wayland;
+    int             wl_client_fd;
+    uint32_t        wl_surface_id;
+
     /* Per-window keyboard input FIFO */
     char            key_fifo[WIN_KEY_FIFO_MAX];
     uint32_t        key_head;
@@ -239,6 +245,27 @@ extern char              g_uart_fifo[256];
 extern uint32_t          g_uart_head;
 extern uint32_t          g_uart_tail;
 extern uint32_t          g_uart_count;
+
+typedef struct wl_layer_entry {
+    int             client_fd;
+    uint32_t        surface_id;
+    int32_t         x;
+    int32_t         y;
+    uint32_t        w;
+    uint32_t        h;
+    uint32_t        layer;
+    uint32_t        anchor;
+    int32_t         exclusive_zone;
+    pixman_image_t* surface;
+} wl_layer_entry_t;
+
+extern wl_server_t*      g_wl_server;
+extern wl_layer_entry_t* g_wl_layers;
+extern size_t            g_num_wl_layers;
+
+void wl_compositor_try_init(void);
+bool wl_compositor_handle_pointer(int32_t mx, int32_t my, bool is_click, bool pressed);
+void wl_compositor_send_key(comp_window_t* win, char ch);
 
 /* Window List State (dynamically growing, zero artificial cap) */
 extern comp_window_t*    g_windows;

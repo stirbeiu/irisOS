@@ -60,11 +60,11 @@
 #define TERM_FG_BRIGHT        0xFFFFFFFFu
 #define TERM_CURSOR_COLOR     0xFFE5E9F0u
 
-#define JETBRAINS_VAR_PATH     "/System/Resources/Fonts/JetBrainsMono-Variable.ttf"
-#define JETBRAINS_IT_VAR_PATH  "/System/Resources/Fonts/JetBrainsMono-Italic-Variable.ttf"
-#define JETBRAINS_REGULAR_PATH "/System/Resources/Fonts/JetBrainsMono-Regular.ttf"
-#define JETBRAINS_BOLD_PATH    "/System/Resources/Fonts/JetBrainsMono-Bold.ttf"
-#define INTER_VAR_PATH         "/System/Resources/Fonts/Inter-Variable.ttf"
+#define JETBRAINS_VAR_PATH     "/System/Resources/Fonts/FiraMono-Regular.ttf"
+#define JETBRAINS_IT_VAR_PATH  "/System/Resources/Fonts/FiraMono-Bold.ttf"
+#define JETBRAINS_REGULAR_PATH "/System/Resources/Fonts/FiraMono-Regular.ttf"
+#define JETBRAINS_BOLD_PATH    "/System/Resources/Fonts/FiraMono-Bold.ttf"
+#define INTER_VAR_PATH         "/System/Resources/Fonts/FiraSans-Regular.ttf"
 #define INTER_REGULAR_PATH     "/System/Resources/Fonts/InterDisplay-Regular.otf"
 #define INTER_BOLD_PATH        "/System/Resources/Fonts/InterDisplay-Bold.otf"
 
