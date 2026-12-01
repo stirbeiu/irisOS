@@ -58,6 +58,7 @@ void         wl_server_send_pointer_button(wl_server_t* srv, int client_fd, uint
 void         wl_server_send_keyboard_key(wl_server_t* srv, int client_fd, uint32_t surface_id,
                                          uint32_t key, uint32_t state);
 void         wl_server_send_toplevel_close(wl_server_t* srv, int client_fd, uint32_t surface_id);
+void         wl_server_close_client(wl_server_t* srv, int client_fd);
 
 #ifdef __cplusplus
 }

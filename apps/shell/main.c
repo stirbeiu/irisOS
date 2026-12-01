@@ -1016,7 +1016,7 @@ int main(void) {
 
     while (g_running) {
         pfd.revents = 0;
-        int rc = poll(&pfd, 1, 750);
+        int rc = poll(&pfd, 1, 300);
         if (rc < 0) break;
         if (rc > 0) {
             if (pfd.revents & POLLHUP) break;

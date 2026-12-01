@@ -63,104 +63,108 @@ flowchart LR
 ## 3. IPC Opcode Dispatch Map (`sdk/libsys/include/iris/ipc.h`)
 | Opcode | Def | Handler (`case`) | Callers / References |
 | :--- | :--- | :--- | :--- |
-| `IRIS_SYS_OP_PING` | `ipc.h:133` | `servers/drivers/virtio_input/src/main.c:175` | `servers/drivers/virtio_net/src/main.c:562`, `servers/init/src/main.c:2426`, `servers/netd/src/main.c:739`, `servers/ptyd/src/main.c:613` |
-| `IRIS_SYS_OP_PONG` | `ipc.h:134` | — | `servers/drivers/virtio_input/src/main.c:177`, `servers/drivers/virtio_net/src/main.c:564`, `servers/init/src/main.c:2433`, `servers/netd/src/main.c:741` (+1) |
-| `IRIS_SYS_OP_SHUTDOWN` | `ipc.h:135` | `servers/drivers/virtio_input/src/main.c:179` | `sdk/mlibc-sysdeps/iris/generic/generic.cpp:3556`, `servers/displayd/src/login.c:580`, `servers/drivers/virtio_net/src/main.c:556`, `servers/init/src/main.c:2170` (+5) |
-| `IRIS_SYS_OP_REBOOT` | `ipc.h:136` | — | `sdk/mlibc-sysdeps/iris/generic/generic.cpp:3553`, `servers/displayd/src/login.c:578`, `servers/init/src/main.c:2170`, `servers/init/src/main.c:2176` (+2) |
-| `IRIS_SYS_OP_GET_VERSION` | `ipc.h:137` | — | `servers/init/src/main.c:2435` |
+| `IRIS_SYS_OP_PING` | `ipc.h:133` | `servers/drivers/virtio_input/src/main.c:175` | `servers/drivers/virtio_net/src/main.c:562`, `servers/init/src/main.c:2463`, `servers/netd/src/main.c:739`, `servers/ptyd/src/main.c:613` |
+| `IRIS_SYS_OP_PONG` | `ipc.h:134` | — | `servers/drivers/virtio_input/src/main.c:177`, `servers/drivers/virtio_net/src/main.c:564`, `servers/init/src/main.c:2470`, `servers/netd/src/main.c:741` (+1) |
+| `IRIS_SYS_OP_SHUTDOWN` | `ipc.h:135` | `servers/drivers/virtio_input/src/main.c:179` | `sdk/mlibc-sysdeps/iris/generic/generic.cpp:3556`, `servers/displayd/src/login.c:35`, `servers/displayd/src/login.c:633`, `servers/drivers/virtio_net/src/main.c:556` (+6) |
+| `IRIS_SYS_OP_REBOOT` | `ipc.h:136` | — | `sdk/mlibc-sysdeps/iris/generic/generic.cpp:3553`, `servers/displayd/src/login.c:35`, `servers/displayd/src/login.c:571`, `servers/displayd/src/login.c:582` (+5) |
+| `IRIS_SYS_OP_GET_VERSION` | `ipc.h:137` | — | `servers/init/src/main.c:2472` |
 | `IRIS_SYS_OP_HEARTBEAT` | `ipc.h:138` | — | — |
-| `IRIS_SYS_OP_SESSION_LOGIN` | `ipc.h:139` | — | `servers/displayd/src/login.c:203`, `servers/init/src/main.c:2181` |
-| `IRIS_SYS_OP_SESSION_LOGOUT` | `ipc.h:140` | — | `servers/displayd/src/login.c:274`, `servers/init/src/main.c:2402`, `apps/shell/main.c:662` |
-| `IRIS_SYS_OP_SPAWN_APP` | `ipc.h:141` | — | `servers/displayd/src/login.c:292`, `servers/init/src/main.c:2261`, `apps/shell/main.c:400` |
-| `IRIS_SYS_OP_LIST_APPS` | `ipc.h:142` | — | `servers/displayd/src/login.c:300`, `servers/init/src/main.c:2328`, `apps/sysmon/main.c:52` |
-| `IRIS_SYS_OP_KILL_APP` | `ipc.h:143` | — | `servers/displayd/src/login.c:327`, `servers/init/src/main.c:2348`, `apps/sysmon/main.c:84` |
-| `IRIS_SYS_OP_GET_MEM_STATS` | `ipc.h:144` | — | `servers/init/src/main.c:2388`, `apps/sysmon/main.c:39` |
+| `IRIS_SYS_OP_SESSION_LOGIN` | `ipc.h:139` | — | `servers/displayd/src/login.c:204`, `servers/init/src/main.c:2181` |
+| `IRIS_SYS_OP_SESSION_LOGOUT` | `ipc.h:140` | — | `servers/displayd/src/login.c:275`, `servers/init/src/main.c:2439`, `apps/shell/main.c:969` |
+| `IRIS_SYS_OP_SPAWN_APP` | `ipc.h:141` | — | `servers/displayd/src/login.c:293`, `servers/init/src/main.c:2261`, `apps/shell/main.c:464` |
+| `IRIS_SYS_OP_LIST_APPS` | `ipc.h:142` | — | `servers/displayd/src/login.c:301`, `servers/init/src/main.c:2328`, `apps/shell/main.c:342`, `apps/sysmon/main.c:118` |
+| `IRIS_SYS_OP_KILL_APP` | `ipc.h:143` | — | `servers/displayd/src/login.c:328`, `servers/init/src/main.c:2348`, `apps/shell/main.c:475`, `apps/sysmon/main.c:147` |
+| `IRIS_SYS_OP_GET_MEM_STATS` | `ipc.h:144` | — | `servers/init/src/main.c:2388`, `apps/sysmon/main.c:71` |
 | `IRIS_SYS_OP_LOG` | `ipc.h:145` | — | `servers/init/src/main.c:2368` |
-| `IRIS_FS_OP_OPEN` | `ipc.h:238` | `servers/fsd/src/main.c:2877` | `sdk/libsys/tests/test_libiris.c:44`, `sdk/libsys/tests/test_libiris.c:48`, `sdk/libsys/tests/test_libiris.c:61`, `sdk/mlibc-sysdeps/iris/generic/generic.cpp:2093` (+2) |
-| `IRIS_FS_OP_CLOSE` | `ipc.h:239` | `servers/fsd/src/main.c:2880` | `sdk/mlibc-sysdeps/iris/generic/generic.cpp:2101`, `sdk/mlibc-sysdeps/iris/generic/generic.cpp:2139`, `servers/init/src/main.c:899`, `servers/init/src/main.c:997` |
-| `IRIS_FS_OP_READ` | `ipc.h:240` | `servers/fsd/src/main.c:2883` | `sdk/mlibc-sysdeps/iris/generic/generic.cpp:1786`, `servers/init/src/main.c:872` |
-| `IRIS_FS_OP_WRITE` | `ipc.h:241` | `servers/fsd/src/main.c:2886` | `sdk/mlibc-sysdeps/iris/generic/generic.cpp:1600`, `servers/init/src/main.c:971` |
-| `IRIS_FS_OP_SEEK` | `ipc.h:242` | `servers/fsd/src/main.c:2889` | `sdk/mlibc-sysdeps/iris/generic/generic.cpp:2372` |
-| `IRIS_FS_OP_STAT` | `ipc.h:243` | `servers/fsd/src/main.c:2892` | `sdk/mlibc-sysdeps/iris/generic/generic.cpp:2441`, `sdk/mlibc-sysdeps/iris/generic/generic.cpp:3156` |
-| `IRIS_FS_OP_READDIR` | `ipc.h:244` | `servers/fsd/src/main.c:2895` | `sdk/mlibc-sysdeps/iris/generic/generic.cpp:2196` |
-| `IRIS_FS_OP_MKDIR` | `ipc.h:245` | `servers/fsd/src/main.c:2898` | `sdk/mlibc-sysdeps/iris/generic/generic.cpp:2220` |
-| `IRIS_FS_OP_UNLINK` | `ipc.h:246` | `servers/fsd/src/main.c:2901` | `sdk/mlibc-sysdeps/iris/generic/generic.cpp:2241` |
-| `IRIS_FS_OP_RENAME` | `ipc.h:247` | `servers/fsd/src/main.c:2904` | `sdk/mlibc-sysdeps/iris/generic/generic.cpp:2270` |
-| `IRIS_FS_OP_TRUNCATE` | `ipc.h:248` | `servers/fsd/src/main.c:2907` | `sdk/mlibc-sysdeps/iris/generic/generic.cpp:2298` |
-| `IRIS_FS_OP_SYNC` | `ipc.h:249` | `servers/fsd/src/main.c:2913` | `sdk/mlibc-sysdeps/iris/generic/generic.cpp:3726`, `servers/init/src/main.c:1383` |
-| `IRIS_FS_OP_READLINK` | `ipc.h:250` | `servers/fsd/src/main.c:2910` | `sdk/mlibc-sysdeps/iris/generic/generic.cpp:3708` |
-| `IRIS_FS_OP_OPEN_CLIENT` | `ipc.h:251` | `servers/fsd/src/main.c:2983` | `sdk/mlibc-sysdeps/iris/generic/generic.cpp:1466`, `servers/init/src/main.c:1118` |
-| `IRIS_FS_OP_CONFIRM_BOOT` | `ipc.h:252` | `servers/fsd/src/main.c:2977` | `servers/init/src/main.c:1166` |
-| `IRIS_FS_OP_GET_EXEC_VMO` | `ipc.h:253` | `servers/fsd/src/main.c:2974` | `sdk/mlibc-sysdeps/iris/generic/generic.cpp:1485`, `servers/init/src/main.c:780` |
-| `IRIS_FS_OP_LIST_USERS` | `ipc.h:254` | `servers/fsd/src/main.c:2926` | `servers/displayd/src/login.c:79` |
-| `IRIS_FS_OP_USER_LOGIN` | `ipc.h:255` | `servers/fsd/src/main.c:2942` | `servers/displayd/src/login.c:165` |
-| `IRIS_FS_OP_USER_LOGOUT` | `ipc.h:256` | `servers/fsd/src/main.c:2963` | `servers/init/src/main.c:1351` |
-| `IRIS_FS_OP_UNIX_BIND` | `ipc.h:257` | `servers/fsd/src/main.c:3005` | `sdk/mlibc-sysdeps/iris/generic/generic.cpp:3914` |
-| `IRIS_FS_OP_UNIX_CONNECT` | `ipc.h:258` | `servers/fsd/src/main.c:3013` | `sdk/mlibc-sysdeps/iris/generic/generic.cpp:4049` |
-| `IRIS_FS_OP_UNIX_UNLINK` | `ipc.h:259` | `servers/fsd/src/main.c:3021` | — |
-| `IRIS_CRYPT_OP_STATUS` | `ipc.h:477` | `servers/cryptd/src/main.c:792` | — |
-| `IRIS_CRYPT_OP_UNLOCK` | `ipc.h:478` | `servers/cryptd/src/main.c:801` | `servers/cryptd/src/main.c:1337`, `apps/sysutils/passphrase/main.c:60` |
-| `IRIS_CRYPT_OP_LOCK` | `ipc.h:479` | `servers/cryptd/src/main.c:819` | `servers/init/src/main.c:1367` |
-| `IRIS_CRYPT_OP_UNLOCK_USER` | `ipc.h:480` | `servers/cryptd/src/main.c:832` | `servers/fsd/src/user_session.c:842` |
-| `IRIS_CRYPT_OP_LOCK_USER` | `ipc.h:481` | `servers/cryptd/src/main.c:862` | `servers/fsd/src/user_session.c:924` |
-| `IRIS_CRYPT_OP_CRYPT_SECTORS` | `ipc.h:482` | `servers/cryptd/src/main.c:873` | `servers/fsd/src/user_session.c:579` |
-| `IRIS_COMPOSITOR_OP_CREATE_WINDOW` | `ipc.h:533` | `servers/displayd/src/main.c:854` | `sdk/libui/src/gui.c:178` |
-| `IRIS_COMPOSITOR_OP_DESTROY_WINDOW` | `ipc.h:534` | `servers/displayd/src/main.c:879` | `sdk/libui/src/gui.c:226` |
-| `IRIS_COMPOSITOR_OP_DAMAGE` | `ipc.h:535` | `servers/displayd/src/main.c:894` | — |
-| `IRIS_COMPOSITOR_OP_MOVE_WINDOW` | `ipc.h:536` | `servers/displayd/src/main.c:935` | `sdk/libui/src/gui.c:325` |
-| `IRIS_COMPOSITOR_OP_OPEN_CLIENT` | `ipc.h:537` | `servers/displayd/src/main.c:968` | `sdk/mlibc-sysdeps/iris/generic/generic.cpp:1496`, `servers/init/src/main.c:1070` |
-| `IRIS_COMPOSITOR_OP_POLL_EVENT` | `ipc.h:538` | `servers/displayd/src/main.c:950` | `sdk/libui/src/gui.c:352` |
-| `IRIS_COMPOSITOR_OP_SET_BOOT_STAGE` | `ipc.h:539` | `servers/displayd/src/main.c:993` | `servers/init/src/main.c:1327` |
-| `IRIS_COMPOSITOR_OP_COMMIT` | `ipc.h:540` | `servers/displayd/src/main.c:909` | `sdk/libui/src/gui.c:290` |
-| `IRIS_COMPOSITOR_OP_SHOW_PANIC` | `ipc.h:542` | `servers/displayd/src/main.c:1050` | `servers/init/src/main.c:2592` |
-| `IRIS_COMPOSITOR_OP_SHOW_LOGIN` | `ipc.h:543` | `servers/displayd/src/main.c:1063` | `servers/init/src/main.c:2420` |
-| `IRIS_PTY_OP_READ` | `ipc.h:650` | `servers/ptyd/src/main.c:637` | `sdk/libsys/src/pty.c:132`, `sdk/mlibc-sysdeps/iris/generic/generic.cpp:1748` |
-| `IRIS_PTY_OP_WRITE` | `ipc.h:651` | `servers/ptyd/src/main.c:678` | `sdk/libsys/src/pty.c:171`, `sdk/mlibc-sysdeps/iris/generic/generic.cpp:1540` |
-| `IRIS_PTY_OP_SET_WINDOW` | `ipc.h:652` | `servers/ptyd/src/main.c:762` | `sdk/libsys/src/pty.c:61` |
-| `IRIS_PTY_OP_GET_WINDOW` | `ipc.h:653` | `servers/ptyd/src/main.c:774` | `sdk/libsys/src/pty.c:73` |
-| `IRIS_PTY_OP_DRAIN` | `ipc.h:654` | `servers/ptyd/src/main.c:788` | — |
-| `IRIS_PTY_OP_SIGNAL` | `ipc.h:655` | `servers/ptyd/src/main.c:795` | `sdk/libsys/src/pty.c:113` |
-| `IRIS_PTY_OP_SET_MODE` | `ipc.h:656` | `servers/ptyd/src/main.c:728` | `sdk/libsys/src/pty.c:30`, `sdk/mlibc-sysdeps/iris/generic/generic.cpp:3483` |
-| `IRIS_PTY_OP_GET_MODE` | `ipc.h:657` | `servers/ptyd/src/main.c:748` | `sdk/libsys/src/pty.c:42`, `sdk/mlibc-sysdeps/iris/generic/generic.cpp:3452` |
-| `IRIS_PTY_OP_INJECT` | `ipc.h:658` | `servers/ptyd/src/main.c:810` | `sdk/libsys/src/pty.c:99` |
-| `IRIS_PTY_OP_OPEN_CLIENT` | `ipc.h:659` | `servers/ptyd/src/main.c:833` | `sdk/mlibc-sysdeps/iris/generic/generic.cpp:1455`, `servers/init/src/main.c:1094` |
-| `IRIS_PTY_OP_READ_OUTPUT` | `ipc.h:660` | `servers/ptyd/src/main.c:700` | `sdk/libsys/src/pty.c:188` |
-| `IRIS_PTY_OP_NEW_SESSION` | `ipc.h:661` | `servers/ptyd/src/main.c:859` | `sdk/libsys/src/pty.c:216` |
-| `IRIS_BLK_OP_GET_INFO` | `ipc.h:747` | `servers/cryptd/src/main.c:920`, `servers/drivers/virtio_blk/src/main.c:653` | `servers/cryptd/src/main.c:112`, `servers/fsd/src/main.c:214`, `servers/init/src/main.c:1044` |
-| `IRIS_BLK_OP_READ` | `ipc.h:748` | `servers/cryptd/src/main.c:988`, `servers/drivers/virtio_blk/src/main.c:755` | `servers/cryptd/src/main.c:258`, `servers/fsd/src/main.c:243`, `servers/fsd/src/ufs_io.c:364` |
-| `IRIS_BLK_OP_WRITE` | `ipc.h:749` | `servers/cryptd/src/main.c:931`, `servers/drivers/virtio_blk/src/main.c:732` | `servers/cryptd/src/main.c:320`, `servers/fsd/src/main.c:280`, `servers/fsd/src/ufs_io.c:417` |
-| `IRIS_BLK_OP_FLUSH` | `ipc.h:750` | `servers/cryptd/src/main.c:1046`, `servers/drivers/virtio_blk/src/main.c:781` | `servers/cryptd/src/main.c:359`, `servers/fsd/src/main.c:306`, `servers/fsd/src/ufs_io.c:642` |
-| `IRIS_BLK_OP_ATTACH_VMO` | `ipc.h:751` | `servers/drivers/virtio_blk/src/main.c:681` | `servers/cryptd/src/main.c:182`, `servers/cryptd/src/main.c:1215`, `servers/fsd/src/ufs_io.c:202` |
-| `IRIS_GPU_OP_GET_INFO` | `ipc.h:753` | `servers/drivers/gop_fb/src/main.c:172`, `servers/drivers/virtio_gpu/src/main.c:1025` | `servers/displayd/src/render.c:577`, `servers/init/src/main.c:1056` |
-| `IRIS_GPU_OP_FLUSH` | `ipc.h:754` | `servers/drivers/gop_fb/src/main.c:190`, `servers/drivers/virtio_gpu/src/main.c:1043` | `servers/displayd/src/render.c:668` |
-| `IRIS_GPU_OP_MOVE_CURSOR` | `ipc.h:755` | `servers/drivers/gop_fb/src/main.c:197`, `servers/drivers/virtio_gpu/src/main.c:1057` | — |
-| `IRIS_GPU_OP_SET_CURSOR` | `ipc.h:756` | `servers/drivers/gop_fb/src/main.c:198`, `servers/drivers/virtio_gpu/src/main.c:1069` | — |
-| `IRIS_GPU_OP_GET_CAPS` | `ipc.h:757` | `servers/drivers/gop_fb/src/main.c:204`, `servers/drivers/virtio_gpu/src/main.c:1092` | `servers/displayd/src/render.c:637` |
-| `IRIS_NET_DRV_OP_GET_INFO` | `ipc.h:759` | `servers/drivers/virtio_net/src/main.c:575` | `servers/netd/src/main.c:158` |
-| `IRIS_NET_DRV_OP_TX` | `ipc.h:760` | `servers/drivers/virtio_net/src/main.c:592` | `servers/netd/src/main.c:107` |
-| `IRIS_NET_OP_OPEN_CLIENT` | `ipc.h:766` | `servers/netd/src/main.c:756` | `sdk/mlibc-sysdeps/iris/generic/generic.cpp:1507`, `servers/init/src/main.c:1142` |
-| `IRIS_NET_OP_GET_INFO` | `ipc.h:767` | `servers/netd/src/main.c:780` | `servers/displayd/src/taskbar.c:96`, `apps/shell/main.c:285`, `apps/sysutils/net/main.c:85` |
-| `IRIS_NET_OP_SOCKET` | `ipc.h:768` | `servers/netd/src/main.c:802` | `sdk/mlibc-sysdeps/iris/generic/generic.cpp:3835` |
-| `IRIS_NET_OP_CLOSE` | `ipc.h:769` | `servers/netd/src/main.c:848` | `sdk/mlibc-sysdeps/iris/generic/generic.cpp:2166`, `sdk/mlibc-sysdeps/iris/generic/generic.cpp:3849`, `sdk/mlibc-sysdeps/iris/generic/generic.cpp:4010` |
-| `IRIS_NET_OP_BIND` | `ipc.h:770` | `servers/netd/src/main.c:864` | `sdk/mlibc-sysdeps/iris/generic/generic.cpp:3930` |
-| `IRIS_NET_OP_LISTEN` | `ipc.h:771` | `servers/netd/src/main.c:888` | `sdk/mlibc-sysdeps/iris/generic/generic.cpp:3942` |
-| `IRIS_NET_OP_ACCEPT` | `ipc.h:772` | `servers/netd/src/main.c:913` | `sdk/mlibc-sysdeps/iris/generic/generic.cpp:3995` |
-| `IRIS_NET_OP_CONNECT` | `ipc.h:773` | `servers/netd/src/main.c:930` | `sdk/mlibc-sysdeps/iris/generic/generic.cpp:4065` |
-| `IRIS_NET_OP_SEND` | `ipc.h:774` | `servers/netd/src/main.c:963` | `sdk/mlibc-sysdeps/iris/generic/generic.cpp:1623`, `sdk/mlibc-sysdeps/iris/generic/generic.cpp:4182` |
-| `IRIS_NET_OP_RECV` | `ipc.h:775` | `servers/netd/src/main.c:1029` | `sdk/mlibc-sysdeps/iris/generic/generic.cpp:1813`, `sdk/mlibc-sysdeps/iris/generic/generic.cpp:4329` |
-| `IRIS_NET_OP_SHUTDOWN` | `ipc.h:776` | `servers/netd/src/main.c:1047` | `sdk/mlibc-sysdeps/iris/generic/generic.cpp:4373` |
-| `IRIS_NET_OP_SOCKNAME` | `ipc.h:777` | `servers/netd/src/main.c:1067` | `sdk/mlibc-sysdeps/iris/generic/generic.cpp:4384` |
-| `IRIS_NET_OP_RESOLVE` | `ipc.h:778` | `servers/netd/src/main.c:1097` | `apps/sysutils/net/main.c:116`, `apps/sysutils/net/main.c:149`, `apps/sysutils/net/main.c:255` |
-| `IRIS_NET_OP_PING` | `ipc.h:779` | `servers/netd/src/main.c:1139` | `apps/sysutils/net/main.c:130` |
+| `IRIS_SYS_OP_GET_CPU_STATS` | `ipc.h:146` | — | `servers/init/src/main.c:2402`, `apps/sysmon/main.c:90` |
+| `IRIS_FS_OP_OPEN` | `ipc.h:251` | `servers/fsd/src/main.c:2877` | `sdk/libsys/tests/test_libiris.c:44`, `sdk/libsys/tests/test_libiris.c:48`, `sdk/libsys/tests/test_libiris.c:61`, `sdk/mlibc-sysdeps/iris/generic/generic.cpp:2093` (+2) |
+| `IRIS_FS_OP_CLOSE` | `ipc.h:252` | `servers/fsd/src/main.c:2880` | `sdk/mlibc-sysdeps/iris/generic/generic.cpp:2101`, `sdk/mlibc-sysdeps/iris/generic/generic.cpp:2139`, `servers/init/src/main.c:899`, `servers/init/src/main.c:997` |
+| `IRIS_FS_OP_READ` | `ipc.h:253` | `servers/fsd/src/main.c:2883` | `sdk/mlibc-sysdeps/iris/generic/generic.cpp:1786`, `servers/init/src/main.c:872` |
+| `IRIS_FS_OP_WRITE` | `ipc.h:254` | `servers/fsd/src/main.c:2886` | `sdk/mlibc-sysdeps/iris/generic/generic.cpp:1600`, `servers/init/src/main.c:971` |
+| `IRIS_FS_OP_SEEK` | `ipc.h:255` | `servers/fsd/src/main.c:2889` | `sdk/mlibc-sysdeps/iris/generic/generic.cpp:2372` |
+| `IRIS_FS_OP_STAT` | `ipc.h:256` | `servers/fsd/src/main.c:2892` | `sdk/mlibc-sysdeps/iris/generic/generic.cpp:2441`, `sdk/mlibc-sysdeps/iris/generic/generic.cpp:3156` |
+| `IRIS_FS_OP_READDIR` | `ipc.h:257` | `servers/fsd/src/main.c:2895` | `sdk/mlibc-sysdeps/iris/generic/generic.cpp:2196` |
+| `IRIS_FS_OP_MKDIR` | `ipc.h:258` | `servers/fsd/src/main.c:2898` | `sdk/mlibc-sysdeps/iris/generic/generic.cpp:2220` |
+| `IRIS_FS_OP_UNLINK` | `ipc.h:259` | `servers/fsd/src/main.c:2901` | `sdk/mlibc-sysdeps/iris/generic/generic.cpp:2241` |
+| `IRIS_FS_OP_RENAME` | `ipc.h:260` | `servers/fsd/src/main.c:2904` | `sdk/mlibc-sysdeps/iris/generic/generic.cpp:2270` |
+| `IRIS_FS_OP_TRUNCATE` | `ipc.h:261` | `servers/fsd/src/main.c:2907` | `sdk/mlibc-sysdeps/iris/generic/generic.cpp:2298` |
+| `IRIS_FS_OP_SYNC` | `ipc.h:262` | `servers/fsd/src/main.c:2913` | `sdk/mlibc-sysdeps/iris/generic/generic.cpp:3726`, `servers/init/src/main.c:1383` |
+| `IRIS_FS_OP_READLINK` | `ipc.h:263` | `servers/fsd/src/main.c:2910` | `sdk/mlibc-sysdeps/iris/generic/generic.cpp:3708` |
+| `IRIS_FS_OP_OPEN_CLIENT` | `ipc.h:264` | `servers/fsd/src/main.c:2983` | `sdk/mlibc-sysdeps/iris/generic/generic.cpp:1466`, `servers/init/src/main.c:1118` |
+| `IRIS_FS_OP_CONFIRM_BOOT` | `ipc.h:265` | `servers/fsd/src/main.c:2977` | `servers/init/src/main.c:1166` |
+| `IRIS_FS_OP_GET_EXEC_VMO` | `ipc.h:266` | `servers/fsd/src/main.c:2974` | `sdk/mlibc-sysdeps/iris/generic/generic.cpp:1485`, `servers/init/src/main.c:780` |
+| `IRIS_FS_OP_LIST_USERS` | `ipc.h:267` | `servers/fsd/src/main.c:2926` | `servers/displayd/src/login.c:80` |
+| `IRIS_FS_OP_USER_LOGIN` | `ipc.h:268` | `servers/fsd/src/main.c:2942` | `servers/displayd/src/login.c:166` |
+| `IRIS_FS_OP_USER_LOGOUT` | `ipc.h:269` | `servers/fsd/src/main.c:2963` | `servers/init/src/main.c:1351` |
+| `IRIS_FS_OP_UNIX_BIND` | `ipc.h:270` | `servers/fsd/src/main.c:3005` | `sdk/mlibc-sysdeps/iris/generic/generic.cpp:3914` |
+| `IRIS_FS_OP_UNIX_CONNECT` | `ipc.h:271` | `servers/fsd/src/main.c:3013` | `sdk/mlibc-sysdeps/iris/generic/generic.cpp:4049` |
+| `IRIS_FS_OP_UNIX_UNLINK` | `ipc.h:272` | `servers/fsd/src/main.c:3021` | — |
+| `IRIS_CRYPT_OP_STATUS` | `ipc.h:490` | `servers/cryptd/src/main.c:792` | — |
+| `IRIS_CRYPT_OP_UNLOCK` | `ipc.h:491` | `servers/cryptd/src/main.c:801` | `servers/cryptd/src/main.c:1337`, `apps/sysutils/passphrase/main.c:60` |
+| `IRIS_CRYPT_OP_LOCK` | `ipc.h:492` | `servers/cryptd/src/main.c:819` | `servers/init/src/main.c:1367` |
+| `IRIS_CRYPT_OP_UNLOCK_USER` | `ipc.h:493` | `servers/cryptd/src/main.c:832` | `servers/fsd/src/user_session.c:842` |
+| `IRIS_CRYPT_OP_LOCK_USER` | `ipc.h:494` | `servers/cryptd/src/main.c:862` | `servers/fsd/src/user_session.c:924` |
+| `IRIS_CRYPT_OP_CRYPT_SECTORS` | `ipc.h:495` | `servers/cryptd/src/main.c:873` | `servers/fsd/src/user_session.c:579` |
+| `IRIS_COMPOSITOR_OP_CREATE_WINDOW` | `ipc.h:546` | `servers/displayd/src/main.c:878` | `sdk/libui/src/gui.c:178` |
+| `IRIS_COMPOSITOR_OP_DESTROY_WINDOW` | `ipc.h:547` | `servers/displayd/src/main.c:903` | `sdk/libui/src/gui.c:226` |
+| `IRIS_COMPOSITOR_OP_DAMAGE` | `ipc.h:548` | `servers/displayd/src/main.c:918` | — |
+| `IRIS_COMPOSITOR_OP_MOVE_WINDOW` | `ipc.h:549` | `servers/displayd/src/main.c:959` | `sdk/libui/src/gui.c:325` |
+| `IRIS_COMPOSITOR_OP_OPEN_CLIENT` | `ipc.h:550` | `servers/displayd/src/main.c:992` | `sdk/mlibc-sysdeps/iris/generic/generic.cpp:1496`, `servers/init/src/main.c:1070` |
+| `IRIS_COMPOSITOR_OP_POLL_EVENT` | `ipc.h:551` | `servers/displayd/src/main.c:974` | `sdk/libui/src/gui.c:352` |
+| `IRIS_COMPOSITOR_OP_SET_BOOT_STAGE` | `ipc.h:552` | `servers/displayd/src/main.c:1017` | `servers/init/src/main.c:1327` |
+| `IRIS_COMPOSITOR_OP_COMMIT` | `ipc.h:553` | `servers/displayd/src/main.c:933` | `sdk/libui/src/gui.c:290` |
+| `IRIS_COMPOSITOR_OP_SHOW_PANIC` | `ipc.h:555` | `servers/displayd/src/main.c:1074` | `servers/init/src/main.c:2629` |
+| `IRIS_COMPOSITOR_OP_SHOW_LOGIN` | `ipc.h:556` | `servers/displayd/src/main.c:1087` | `servers/init/src/main.c:2457` |
+| `IRIS_PTY_OP_READ` | `ipc.h:663` | `servers/ptyd/src/main.c:637` | `sdk/libsys/src/pty.c:132`, `sdk/mlibc-sysdeps/iris/generic/generic.cpp:1748` |
+| `IRIS_PTY_OP_WRITE` | `ipc.h:664` | `servers/ptyd/src/main.c:678` | `sdk/libsys/src/pty.c:171`, `sdk/mlibc-sysdeps/iris/generic/generic.cpp:1540` |
+| `IRIS_PTY_OP_SET_WINDOW` | `ipc.h:665` | `servers/ptyd/src/main.c:762` | `sdk/libsys/src/pty.c:61` |
+| `IRIS_PTY_OP_GET_WINDOW` | `ipc.h:666` | `servers/ptyd/src/main.c:774` | `sdk/libsys/src/pty.c:73` |
+| `IRIS_PTY_OP_DRAIN` | `ipc.h:667` | `servers/ptyd/src/main.c:788` | — |
+| `IRIS_PTY_OP_SIGNAL` | `ipc.h:668` | `servers/ptyd/src/main.c:795` | `sdk/libsys/src/pty.c:113` |
+| `IRIS_PTY_OP_SET_MODE` | `ipc.h:669` | `servers/ptyd/src/main.c:728` | `sdk/libsys/src/pty.c:30`, `sdk/mlibc-sysdeps/iris/generic/generic.cpp:3483` |
+| `IRIS_PTY_OP_GET_MODE` | `ipc.h:670` | `servers/ptyd/src/main.c:748` | `sdk/libsys/src/pty.c:42`, `sdk/mlibc-sysdeps/iris/generic/generic.cpp:3452` |
+| `IRIS_PTY_OP_INJECT` | `ipc.h:671` | `servers/ptyd/src/main.c:810` | `sdk/libsys/src/pty.c:99` |
+| `IRIS_PTY_OP_OPEN_CLIENT` | `ipc.h:672` | `servers/ptyd/src/main.c:833` | `sdk/mlibc-sysdeps/iris/generic/generic.cpp:1455`, `servers/init/src/main.c:1094` |
+| `IRIS_PTY_OP_READ_OUTPUT` | `ipc.h:673` | `servers/ptyd/src/main.c:700` | `sdk/libsys/src/pty.c:188` |
+| `IRIS_PTY_OP_NEW_SESSION` | `ipc.h:674` | `servers/ptyd/src/main.c:859` | `sdk/libsys/src/pty.c:216` |
+| `IRIS_BLK_OP_GET_INFO` | `ipc.h:760` | `servers/cryptd/src/main.c:920`, `servers/drivers/virtio_blk/src/main.c:653` | `servers/cryptd/src/main.c:112`, `servers/fsd/src/main.c:214`, `servers/init/src/main.c:1044` |
+| `IRIS_BLK_OP_READ` | `ipc.h:761` | `servers/cryptd/src/main.c:988`, `servers/drivers/virtio_blk/src/main.c:755` | `servers/cryptd/src/main.c:258`, `servers/fsd/src/main.c:243`, `servers/fsd/src/ufs_io.c:364` |
+| `IRIS_BLK_OP_WRITE` | `ipc.h:762` | `servers/cryptd/src/main.c:931`, `servers/drivers/virtio_blk/src/main.c:732` | `servers/cryptd/src/main.c:320`, `servers/fsd/src/main.c:280`, `servers/fsd/src/ufs_io.c:417` |
+| `IRIS_BLK_OP_FLUSH` | `ipc.h:763` | `servers/cryptd/src/main.c:1046`, `servers/drivers/virtio_blk/src/main.c:781` | `servers/cryptd/src/main.c:359`, `servers/fsd/src/main.c:306`, `servers/fsd/src/ufs_io.c:642` |
+| `IRIS_BLK_OP_ATTACH_VMO` | `ipc.h:764` | `servers/drivers/virtio_blk/src/main.c:681` | `servers/cryptd/src/main.c:182`, `servers/cryptd/src/main.c:1215`, `servers/fsd/src/ufs_io.c:202` |
+| `IRIS_GPU_OP_GET_INFO` | `ipc.h:766` | `servers/drivers/gop_fb/src/main.c:172`, `servers/drivers/virtio_gpu/src/main.c:1025` | `servers/displayd/src/render.c:577`, `servers/init/src/main.c:1056` |
+| `IRIS_GPU_OP_FLUSH` | `ipc.h:767` | `servers/drivers/gop_fb/src/main.c:190`, `servers/drivers/virtio_gpu/src/main.c:1043` | `servers/displayd/src/render.c:668` |
+| `IRIS_GPU_OP_MOVE_CURSOR` | `ipc.h:768` | `servers/drivers/gop_fb/src/main.c:197`, `servers/drivers/virtio_gpu/src/main.c:1057` | — |
+| `IRIS_GPU_OP_SET_CURSOR` | `ipc.h:769` | `servers/drivers/gop_fb/src/main.c:198`, `servers/drivers/virtio_gpu/src/main.c:1069` | — |
+| `IRIS_GPU_OP_GET_CAPS` | `ipc.h:770` | `servers/drivers/gop_fb/src/main.c:204`, `servers/drivers/virtio_gpu/src/main.c:1092` | `servers/displayd/src/render.c:637` |
+| `IRIS_NET_DRV_OP_GET_INFO` | `ipc.h:772` | `servers/drivers/virtio_net/src/main.c:575` | `servers/netd/src/main.c:158` |
+| `IRIS_NET_DRV_OP_TX` | `ipc.h:773` | `servers/drivers/virtio_net/src/main.c:592` | `servers/netd/src/main.c:107` |
+| `IRIS_NET_OP_OPEN_CLIENT` | `ipc.h:779` | `servers/netd/src/main.c:756` | `sdk/mlibc-sysdeps/iris/generic/generic.cpp:1507`, `servers/init/src/main.c:1142` |
+| `IRIS_NET_OP_GET_INFO` | `ipc.h:780` | `servers/netd/src/main.c:780` | `servers/displayd/src/taskbar.c:96`, `apps/shell/main.c:438`, `apps/sysutils/net/main.c:85` |
+| `IRIS_NET_OP_SOCKET` | `ipc.h:781` | `servers/netd/src/main.c:802` | `sdk/mlibc-sysdeps/iris/generic/generic.cpp:3835` |
+| `IRIS_NET_OP_CLOSE` | `ipc.h:782` | `servers/netd/src/main.c:848` | `sdk/mlibc-sysdeps/iris/generic/generic.cpp:2166`, `sdk/mlibc-sysdeps/iris/generic/generic.cpp:3849`, `sdk/mlibc-sysdeps/iris/generic/generic.cpp:4010` |
+| `IRIS_NET_OP_BIND` | `ipc.h:783` | `servers/netd/src/main.c:864` | `sdk/mlibc-sysdeps/iris/generic/generic.cpp:3930` |
+| `IRIS_NET_OP_LISTEN` | `ipc.h:784` | `servers/netd/src/main.c:888` | `sdk/mlibc-sysdeps/iris/generic/generic.cpp:3942` |
+| `IRIS_NET_OP_ACCEPT` | `ipc.h:785` | `servers/netd/src/main.c:913` | `sdk/mlibc-sysdeps/iris/generic/generic.cpp:3995` |
+| `IRIS_NET_OP_CONNECT` | `ipc.h:786` | `servers/netd/src/main.c:930` | `sdk/mlibc-sysdeps/iris/generic/generic.cpp:4065` |
+| `IRIS_NET_OP_SEND` | `ipc.h:787` | `servers/netd/src/main.c:963` | `sdk/mlibc-sysdeps/iris/generic/generic.cpp:1623`, `sdk/mlibc-sysdeps/iris/generic/generic.cpp:4182` |
+| `IRIS_NET_OP_RECV` | `ipc.h:788` | `servers/netd/src/main.c:1029` | `sdk/mlibc-sysdeps/iris/generic/generic.cpp:1813`, `sdk/mlibc-sysdeps/iris/generic/generic.cpp:4329` |
+| `IRIS_NET_OP_SHUTDOWN` | `ipc.h:789` | `servers/netd/src/main.c:1047` | `sdk/mlibc-sysdeps/iris/generic/generic.cpp:4373` |
+| `IRIS_NET_OP_SOCKNAME` | `ipc.h:790` | `servers/netd/src/main.c:1067` | `sdk/mlibc-sysdeps/iris/generic/generic.cpp:4384` |
+| `IRIS_NET_OP_RESOLVE` | `ipc.h:791` | `servers/netd/src/main.c:1097` | `apps/sysutils/net/main.c:116`, `apps/sysutils/net/main.c:149`, `apps/sysutils/net/main.c:255` |
+| `IRIS_NET_OP_PING` | `ipc.h:792` | `servers/netd/src/main.c:1139` | `apps/sysutils/net/main.c:130` |
 
 ## 4. Large-File Function Maps (Files > 250 LOC)
 Use these exact `Lstart-Lend` ranges with `read_file` instead of reading whole files.
 
-### `apps/files/main.c` (260 LOC)
-`cmp_entries` (L40-L45), `load_directory` (L47-L88), `navigate_up` (L90-L101), `hit_test` (L103-L114), `on_draw` (L116-L200), `on_pointer` (L202-L241), `main` (L243-L260)
+### `apps/files/main.c` (263 LOC)
+`cmp_entries` (L40-L45), `load_directory` (L47-L88), `navigate_up` (L90-L101), `hit_test` (L103-L114), `on_draw` (L116-L203), `on_pointer` (L205-L244), `main` (L246-L263)
 
-### `apps/shell/main.c` (727 LOC)
-`set_var_weight` (L89-L107), `init_fonts` (L109-L116), `fill_rect` (L118-L131), `blend_glyph` (L133-L160), `draw_text_w` (L162-L176), `draw_text` (L178-L182), `draw_icon` (L184-L191), `shm_surface_create` (L197-L237), `shm_surface_destroy` (L239-L249), `shm_surface_commit` (L251-L259), `update_clock_and_net` (L265-L301), `draw_filled_circle` (L303-L317), `measure_text` (L319-L329), `show_transition_screen_and_send` (L331-L390), `request_spawn_app` (L392-L402), `render_bar` (L416-L468), `render_metro_tile` (L470-L483), `render_launcher` (L485-L539), `toggle_launcher` (L541-L553), `on_output_mode` (L559-L565), `bar_hit_test` (L567-L574), `menu_hit_test` (L576-L592), `on_pointer_motion` (L594-L609), `on_pointer_button` (L611-L671), `main` (L673-L727)
+### `apps/shell/main.c` (1037 LOC)
+`set_var_weight` (L129-L150), `set_px_size` (L152-L158), `init_fonts` (L160-L165), `fill_rect` (L167-L178), `blend_glyph` (L180-L207), `draw_text_w` (L209-L223), `draw_text` (L225-L229), `measure_text` (L231-L242), `draw_icon` (L244-L251), `shm_surface_create` (L257-L290), `shm_surface_destroy` (L292-L302), `shm_surface_commit` (L304-L312), `init_default_taskbar_items` (L318-L334), `sync_running_apps` (L336-L417), `update_clock_and_net` (L419-L454), `request_spawn_app` (L456-L466), `request_kill_pid` (L468-L477), `draw_filled_circle` (L479-L493), `close_tooltip` (L495-L498), `show_tooltip` (L500-L520), `close_ctx_menu` (L522-L530), `show_transition_screen_and_send` (L532-L586), `render_bar` (L592-L639), `render_ctx_menu` (L641-L664), `open_ctx_menu` (L666-L683), `render_metro_tile` (L685-L696), `render_launcher` (L698-L745), `toggle_launcher` (L747-L761), `on_output_mode` (L767-L770), `bar_hit_test` (L772-L783), `menu_hit_test` (L785-L801), `update_bar_tooltip` (L803-L820), `on_pointer_motion` (L822-L875), `on_pointer_button` (L877-L978), `main` (L980-L1037)
+
+### `apps/sysmon/main.c` (497 LOC)
+`push_sample` (L58-L62), `refresh_stats` (L64-L137), `kill_selected_app` (L139-L151), `app_icon_for_path` (L153-L159), `app_color_for_path` (L161-L167), `draw_graph` (L169-L200), `hit_test` (L202-L238), `on_draw` (L240-L434), `on_pointer` (L436-L470), `on_tick` (L472-L476), `main` (L478-L497)
 
 ### `apps/sysutils/net/main.c` (318 LOC)
 `fmt_ipv4` (L32-L35), `parse_ipv4` (L37-L43), `net_rpc` (L45-L80), `cmd_info` (L82-L107), `cmd_ping` (L109-L142), `cmd_resolve` (L144-L158), `loopback_server_thread` (L165-L196), `cmd_loopback` (L198-L246), `cmd_http` (L248-L298), `main` (L300-L318)
@@ -177,14 +181,14 @@ Use these exact `Lstart-Lend` ranges with `read_file` instead of reading whole f
 ### `sdk/libui/src/gui.c` (431 LOC)
 `iris_gui_set_channel` (L35-L37), `iris_gui_get_channel` (L39-L54), `iris_window_create_ex` (L56-L207), `iris_window_create` (L209-L211), `iris_window_destroy` (L213-L266), `iris_window_damage` (L268-L302), `iris_window_get_surface` (L304-L309), `iris_window_move` (L311-L337), `iris_window_poll_event` (L339-L364), `iris_window_read_event` (L366-L406), `iris_window_wait_event` (L408-L431)
 
-### `sdk/libui/src/ui_kit.c` (360 LOC)
-`set_var_weight` (L54-L72), `select_face` (L74-L81), `blend_glyph` (L83-L110), `on_wl_pointer_motion` (L112-L116), `on_wl_pointer_button` (L118-L126), `on_wl_key` (L128-L132), `ui_window_create` (L134-L201), `ui_window_destroy` (L203-L221), `ui_window_quit` (L223-L225), `ui_window_invalidate` (L227-L229), `ui_window_width` (L231-L231), `ui_window_height` (L232-L232), `ui_draw_rect` (L234-L244), `ui_draw_border` (L246-L252), `ui_draw_text` (L254-L270), `ui_measure_text` (L272-L286), `ui_draw_icon` (L288-L296), `ui_draw_image` (L298-L323), `ui_window_present` (L325-L331), `ui_window_run` (L333-L360)
+### `sdk/libui/src/ui_kit.c` (434 LOC)
+`set_var_weight` (L58-L79), `set_px_size` (L81-L87), `select_face` (L89-L96), `blend_glyph` (L98-L125), `on_wl_pointer_motion` (L127-L131), `on_wl_pointer_button` (L133-L141), `on_wl_key` (L143-L147), `ui_window_create` (L149-L216), `ui_window_destroy` (L218-L236), `ui_window_quit` (L238-L240), `ui_window_invalidate` (L242-L244), `ui_window_width` (L246-L246), `ui_window_height` (L247-L247), `ui_draw_rect` (L249-L259), `ui_draw_rect_alpha` (L261-L284), `ui_draw_border` (L286-L292), `ui_draw_line` (L294-L310), `ui_draw_text` (L312-L328), `ui_measure_text` (L330-L344), `ui_draw_icon` (L346-L354), `ui_draw_tooltip` (L356-L370), `ui_draw_image` (L372-L397), `ui_window_present` (L399-L405), `ui_window_run` (L407-L434)
 
 ### `sdk/libwayland/src/wayland-client.c` (259 LOC)
 `wl_display_connect` (L28-L60), `wl_display_disconnect` (L62-L66), `wl_display_get_fd` (L68-L70), `wl_display_set_callbacks` (L72-L77), `wl_display_alloc_id` (L79-L82), `dispatch_one_event` (L84-L131), `wl_display_dispatch_nonblock` (L133-L150), `wl_display_dispatch` (L152-L164), `wl_display_roundtrip` (L166-L178), `wl_display_bind_global` (L180-L186), `wl_compositor_create_surface` (L188-L192), `wl_shm_create_pool` (L194-L199), `wl_shm_pool_create_buffer` (L201-L208), `wl_shm_pool_destroy` (L210-L212), `wl_buffer_destroy` (L214-L216), `wl_surface_attach` (L218-L221), `wl_surface_damage` (L223-L226), `wl_surface_commit` (L228-L230), `wl_surface_destroy` (L232-L234), `xdg_wm_base_create_toplevel` (L236-L245), `zwlr_layer_shell_create_surface` (L247-L259)
 
-### `sdk/libwayland/src/wayland-server.c` (412 LOC)
-`find_pool` (L76-L81), `find_buffer` (L83-L88), `find_surface` (L90-L95), `client_cleanup` (L97-L113), `wl_server_create` (L115-L125), `wl_server_add_socket` (L127-L147), `handle_client_msg` (L149-L326), `wl_server_poll_nonblock` (L328-L374), `wl_server_destroy` (L376-L385), `wl_server_send_pointer_motion` (L387-L392), `wl_server_send_pointer_button` (L394-L400), `wl_server_send_keyboard_key` (L402-L407), `wl_server_send_toplevel_close` (L409-L412)
+### `sdk/libwayland/src/wayland-server.c` (424 LOC)
+`find_pool` (L76-L81), `find_buffer` (L83-L88), `find_surface` (L90-L95), `client_cleanup` (L97-L113), `wl_server_create` (L115-L125), `wl_server_add_socket` (L127-L147), `handle_client_msg` (L149-L326), `wl_server_poll_nonblock` (L328-L374), `wl_server_destroy` (L376-L385), `wl_server_send_pointer_motion` (L387-L392), `wl_server_send_pointer_button` (L394-L400), `wl_server_send_keyboard_key` (L402-L407), `wl_server_send_toplevel_close` (L409-L412), `wl_server_close_client` (L414-L424)
 
 ### `sdk/mlibc-sysdeps/iris/generic/entry.cpp` (479 LOC)
 `self_relocate` (L62-L101), `run_init_array` (L103-L113), `__iris_start` (L123-L462), `__mlibc_entry` (L467-L479)
@@ -198,14 +202,14 @@ Use these exact `Lstart-Lend` ranges with `read_file` instead of reading whole f
 ### `servers/displayd/src/font.c` (1011 LOC)
 `draw_string_8x8` (L123-L154), `apply_variable_axes` (L166-L206), `set_pixel_size_cached` (L208-L218), `load_face_with_fallback` (L220-L232), `free_bucket_glyphs` (L290-L298), `font_flush_glyph_cache` (L300-L319), `init_material_icons_from_memory` (L321-L340), `init_ui_font_from_memory` (L342-L371), `init_display_font_from_memory` (L373-L386), `init_font_subsystem` (L388-L516), `resolve_face` (L518-L524), `get_cached_glyph` (L526-L604), `get_cached_material_glyph` (L606-L676), `cleanup_font_subsystem` (L678-L725), `blend_glyph_bitmap` (L727-L798), `decode_utf8_cp` (L800-L829), `get_cached_unicode_glyph` (L831-L898), `draw_text_ft_ex` (L900-L940), `measure_text_ft_ex` (L942-L964), `draw_material_icon` (L966-L984), `draw_text_ft_styled` (L986-L1004), `draw_text_ft` (L1006-L1011)
 
-### `servers/displayd/src/input.c` (509 LOC)
-`uart_lock` (L17-L19), `uart_unlock` (L21-L23), `uart_rx_thread_entry` (L25-L44), `init_input_subsystems` (L50-L102), `route_key_to_focused_window` (L108-L134), `handle_mouse_button` (L140-L295), `poll_input_devices` (L301-L509)
+### `servers/displayd/src/input.c` (520 LOC)
+`uart_lock` (L17-L19), `uart_unlock` (L21-L23), `uart_rx_thread_entry` (L25-L44), `init_input_subsystems` (L50-L102), `route_key_to_focused_window` (L108-L134), `handle_mouse_button` (L140-L302), `poll_input_devices` (L308-L520)
 
-### `servers/displayd/src/login.c` (704 LOC)
-`free_avatar_cache` (L42-L49), `load_user_avatars` (L51-L72), `fetch_user_list` (L74-L118), `send_sys_op_with_handle` (L120-L149), `send_sys_op` (L151-L153), `attempt_user_login` (L155-L235), `login_init` (L237-L240), `login_set_fs_channel` (L242-L244), `login_show` (L246-L254), `login_is_active` (L256-L258), `login_active_username` (L260-L262), `login_active_display_name` (L264-L266), `login_active_is_guest` (L268-L270), `login_trigger_logout` (L272-L278), `login_spawn_session_app` (L280-L293), `login_list_running_apps` (L295-L321), `login_kill_app` (L323-L328), `draw_square_avatar` (L330-L348), `draw_metro_rect` (L350-L363), `login_hit_test` (L365-L404), `login_render` (L406-L541), `login_handle_hover` (L543-L550), `login_handle_click` (L552-L564), `login_handle_mouse_up` (L566-L606), `login_tick_caret` (L608-L616), `login_handle_special_key` (L618-L641), `login_handle_key` (L643-L704)
+### `servers/displayd/src/login.c` (763 LOC)
+`free_avatar_cache` (L43-L50), `load_user_avatars` (L52-L73), `fetch_user_list` (L75-L119), `send_sys_op_with_handle` (L121-L150), `send_sys_op` (L152-L154), `attempt_user_login` (L156-L236), `login_init` (L238-L241), `login_set_fs_channel` (L243-L245), `login_show` (L247-L255), `login_is_active` (L257-L259), `login_active_username` (L261-L263), `login_active_display_name` (L265-L267), `login_active_is_guest` (L269-L271), `login_trigger_logout` (L273-L279), `login_spawn_session_app` (L281-L294), `login_list_running_apps` (L296-L322), `login_kill_app` (L324-L329), `draw_square_avatar` (L331-L349), `draw_metro_rect` (L351-L364), `login_hit_test` (L366-L414), `login_render` (L416-L594), `login_handle_hover` (L596-L603), `login_handle_click` (L605-L617), `login_handle_mouse_up` (L619-L665), `login_tick_caret` (L667-L675), `login_handle_special_key` (L677-L700), `login_handle_key` (L702-L763)
 
-### `servers/displayd/src/main.c` (1301 LOC)
-`load_boot_splash_assets_from_vmo` (L31-L72), `comp_arm_client_port` (L90-L96), `comp_alloc_client_slot` (L98-L111), `on_wl_surface_commit` (L170-L266), `on_wl_surface_destroy` (L268-L289), `on_wl_client_disconnect` (L291-L315), `wl_compositor_try_init` (L317-L331), `wl_compositor_handle_pointer` (L338-L400), `wl_compositor_send_window_pointer` (L402-L410), `wl_compositor_send_key` (L412-L415), `find_window` (L425-L433), `release_window_resources` (L435-L461), `destroy_client_windows` (L463-L484), `window_push_key` (L486-L509), `window_pop_key` (L511-L517), `handle_create_window` (L523-L645), `handle_destroy_window` (L647-L670), `handle_damage_window` (L672-L703), `handle_move_window` (L705-L729), `handle_poll_event` (L731-L754), `compositor_create_local_client_channel` (L760-L776), `run_compositor_loop` (L778-L1147), `main` (L1153-L1301)
+### `servers/displayd/src/main.c` (1325 LOC)
+`load_boot_splash_assets_from_vmo` (L31-L72), `comp_arm_client_port` (L90-L96), `comp_alloc_client_slot` (L98-L111), `on_wl_surface_commit` (L170-L275), `on_wl_surface_destroy` (L277-L298), `on_wl_client_disconnect` (L300-L324), `wl_compositor_try_init` (L326-L340), `wl_compositor_handle_pointer` (L347-L409), `wl_compositor_handle_right_click` (L411-L424), `wl_compositor_send_window_pointer` (L426-L434), `wl_compositor_send_key` (L436-L439), `find_window` (L449-L457), `release_window_resources` (L459-L485), `destroy_client_windows` (L487-L508), `window_push_key` (L510-L533), `window_pop_key` (L535-L541), `handle_create_window` (L547-L669), `handle_destroy_window` (L671-L694), `handle_damage_window` (L696-L727), `handle_move_window` (L729-L753), `handle_poll_event` (L755-L778), `compositor_create_local_client_channel` (L784-L800), `run_compositor_loop` (L802-L1171), `main` (L1177-L1325)
 
 ### `servers/displayd/src/render.c` (2221 LOC)
 `point_in_cursor_poly` (L34-L45), `min_dist_sq_to_cursor_poly` (L47-L66), `init_cursor_sprite` (L68-L155), `argb_to_pixman_color` (L161-L168), `fill_rect_pixman` (L170-L219), `fill_rect_pixman_over` (L221-L266), `alpha_blend_pixel` (L268-L284), `compute_pixel_clip` (L286-L300), `fill_rect_vgradient_over` (L302-L351), `fill_rounded_rect_over` (L353-L468), `fill_circle_over` (L470-L508), `blit_surface_clamped` (L510-L561), `connect_to_virtio_gpu` (L567-L647), `flush_gpu_scanout` (L653-L676), `dirty_rect_union` (L682-L707), `dirty_rect_union_window` (L709-L714), `close_crash_dialog` (L728-L743), `render_crash_dialog_contents` (L745-L846), `compositor_show_error_dialog` (L848-L883), `compositor_show_oom_dialog` (L885-L919), `oom_dialog_handle_click` (L921-L946), `init_crash_dialog` (L948-L954), `compositor_show_panic_overlay` (L956-L1026), `set_boot_splash_eye_svg` (L1035-L1038), `render_boot_splash_ex` (L1043-L1125), `render_boot_splash` (L1127-L1129), `blend_crossfade_rect` (L1142-L1162), `compositor_capture_boot_splash_frame` (L1164-L1172), `compositor_invalidate_crossfade_target` (L1174-L1178), `compositor_begin_boot_to_login_crossfade` (L1180-L1200), `compositor_start_wallpaper_crossfade` (L1202-L1209), `compositor_tick_wallpaper_crossfade` (L1211-L1214), `load_qoi_wallpaper_aspect_fill` (L1220-L1269), `svg_skip_ws` (L1300-L1303), `svg_parse_float` (L1305-L1326), `svg_add_seg` (L1328-L1332), `svg_parse_path_string` (L1334-L1400), `svg_point_in_poly` (L1402-L1413), `svg_parse_viewbox_and_grad` (L1424-L1462), `render_svg_internal` (L1464-L1644), `render_eye_svg` (L1646-L1651), `render_eye_light_svg` (L1653-L1656), `draw_line_thick` (L1662-L1676), `init_desktop_wallpaper` (L1678-L1720), `rects_intersect` (L1728-L1735), `rect_contains` (L1737-L1743), `composite_window` (L1745-L1874), `clamp_rect_to_screen` (L1880-L1913), `expand_flush_bounds` (L1915-L1931), `update_screen` (L1933-L2051), `composite_and_flush` (L2053-L2221)
@@ -243,7 +247,7 @@ Use these exact `Lstart-Lend` ranges with `read_file` instead of reading whole f
 ### `servers/fsd/src/user_session.c` (954 LOC)
 `ramfs_clear_subtree` (L53-L80), `ramfs_init` (L82-L101), `ramfs_reset_guest` (L103-L106), `ramfs_handles_path` (L108-L133), `ramfs_find_child` (L135-L144), `ramfs_alloc_node` (L146-L160), `ramfs_resolve` (L162-L227), `ramfs_open` (L229-L256), `ramfs_read` (L258-L273), `ramfs_write` (L275-L298), `ramfs_stat` (L300-L309), `ramfs_stat_path` (L311-L316), `ramfs_readdir` (L318-L373), `ramfs_mkdir` (L375-L383), `ramfs_unlink` (L385-L404), `ramfs_rename` (L406-L428), `ramfs_truncate` (L430-L446), `ufs2_lookup_dir_entry` (L461-L490), `ufs2_lookup_abs` (L492-L509), `ufs2_cache_file_blocks` (L511-L563), `vault_crypt_ipc` (L565-L610), `vault_read_raw_sectors` (L612-L633), `vault_write_raw_sectors` (L635-L661), `vault_custom_read` (L663-L677), `vault_custom_write` (L679-L693), `vault_custom_flush` (L695-L697), `trim_cr` (L703-L708), `user_session_list_users` (L710-L787), `user_session_login` (L789-L902), `user_session_logout` (L904-L949)
 
-### `servers/init/src/main.c` (2671 LOC)
+### `servers/init/src/main.c` (2708 LOC)
 `vdso_lookup` (L102-L129), `vdso_find` (L131-L134), `vdso_init` (L176-L198), `iris_deadline_after` (L200-L203), `iris_memcpy` (L209-L213), `iris_memset` (L215-L218), `iris_memcmp` (L220-L224), `iris_strlen` (L226-L229), `iris_strcmp` (L231-L234), `iris_starts_with` (L236-L244), `iris_contains` (L246-L258), `cmdline_get_val` (L260-L286), `parse_kernel_cmdline` (L288-L291), `buf_putc` (L293-L296), `vsnprintf` (L298-L336), `snprintf` (L338-L342), `log_line` (L344-L359), `log_status` (L361-L384), `find_bootfs_entry` (L395-L421), `add_handle` (L423-L428), `close_spawn_handles` (L430-L437), `spawn_process_from_elf` (L443-L650), `get_handle_koid` (L652-L660), `log_proc_spawn` (L667-L687), `log_proc_exit` (L689-L713), `spawn_bootfs_binary` (L721-L756), `vfs_read_file_to_vmo` (L761-L917), `vfs_write_file_from_buffer` (L919-L1007), `spawn_vfs_binary` (L1013-L1041), `register_blk_client` (L1043-L1049), `register_gpu_client` (L1051-L1064), `request_compositor_client_channel` (L1066-L1088), `request_pty_client_channel` (L1090-L1112), `request_fs_client_channel` (L1114-L1136), `request_net_client_channel` (L1138-L1160), `confirm_boot_with_fshost` (L1162-L1180), `rtc_outb` (L1183-L1185), `rtc_inb` (L1187-L1191), `init_hardware_rtc` (L1194-L1316), `send_compositor_boot_stage` (L1318-L1346), `send_fshost_user_logout` (L1348-L1362), `send_crypt_lock` (L1364-L1378), `send_fshost_sync` (L1380-L1394), `stop_process_gracefully` (L1396-L1417), `kill_and_wait_job` (L1419-L1435), `init_grow_array` (L1443-L1466), `make_port_key` (L1468-L1470), `arm_port_wait` (L1472-L1475), `track_session_app` (L1489-L1524), `create_sys_ctrl_client` (L1526-L1548), `query_kmem_stats` (L1550-L1566), `spawn_compositor` (L1568-L1627), `spawn_session_app` (L1629-L1682)
 
 ### `servers/netd/src/main.c` (1347 LOC)

@@ -410,3 +410,15 @@ void wl_server_send_toplevel_close(wl_server_t* srv, int client_fd, uint32_t sur
     (void)srv;
     wl_wire_send(client_fd, WL_GLOBAL_XDG_WM_BASE, XDG_TOPLEVEL_EVT_CLOSE, &surface_id, sizeof(surface_id), -1);
 }
+
+void wl_server_close_client(wl_server_t* srv, int client_fd) {
+    if (!srv || client_fd < 0) return;
+    for (size_t i = 0; i < srv->num_clients; ++i) {
+        if (srv->clients[i].fd == client_fd) {
+            client_cleanup(srv, &srv->clients[i]);
+            srv->clients[i] = srv->clients[srv->num_clients - 1];
+            srv->num_clients--;
+            return;
+        }
+    }
+}

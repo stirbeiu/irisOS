@@ -2408,26 +2408,33 @@ __attribute__((noreturn)) void _start(void* start_arg, void* vdso_base) {
                             uint8_t rep_buf[sizeof(iris_msg_hdr_t) + sizeof(iris_sys_cpu_stats_t)] __attribute__((aligned(8)));
                             iris_sys_cpu_stats_t* cs = (iris_sys_cpu_stats_t*)(rep_buf + sizeof(iris_msg_hdr_t));
                             iris_memset(cs, 0, sizeof(*cs));
-                            zx_status_t cst = ZX_ERR_NOT_SUPPORTED;
+                            cs->monotonic_ns = (uint64_t)(g_zx_clock_get_monotonic ? g_zx_clock_get_monotonic() : 0);
                             if (g_zx_object_get_info && g_root_resource != ZX_HANDLE_INVALID) {
-                                zx_info_cpu_stats_t raw[16];
+                                static zx_info_cpu_stats_t s_cpu_raw[32];
                                 size_t actual = 0, avail = 0;
-                                if (g_zx_object_get_info(g_root_resource, ZX_INFO_CPU_STATS,
-                                                         raw, sizeof(raw), &actual, &avail) == ZX_OK && actual > 0) {
-                                    cs->num_cpus = (uint32_t)actual;
-                                    cs->monotonic_ns = (uint64_t)(g_zx_clock_get_monotonic ? g_zx_clock_get_monotonic() : 0);
-                                    for (size_t ci = 0; ci < actual; ++ci) {
-                                        cs->total_idle_ns    += (uint64_t)raw[ci].idle_time;
-                                        cs->context_switches += raw[ci].context_switches;
-                                        cs->interrupts       += raw[ci].ints + raw[ci].timer_ints;
+                                zx_status_t qst = g_zx_object_get_info(g_root_resource, ZX_INFO_CPU_STATS,
+                                                                       s_cpu_raw, sizeof(s_cpu_raw), &actual, &avail);
+                                if (qst == ZX_OK && actual > 0) {
+                                    uint32_t online = 0;
+                                    for (size_t ci = 0; ci < actual && ci < 32u; ++ci) {
+                                        if (!(s_cpu_raw[ci].flags & ZX_INFO_CPU_STATS_FLAG_ONLINE)) continue;
+                                        online++;
+                                        cs->total_idle_ns    += (uint64_t)s_cpu_raw[ci].idle_time;
+                                        cs->context_switches += s_cpu_raw[ci].context_switches;
+                                        cs->interrupts       += s_cpu_raw[ci].ints + s_cpu_raw[ci].timer_ints;
                                     }
-                                    cst = ZX_OK;
+                                    cs->num_cpus = (online > 0) ? online : 1u;
+                                } else {
+                                    log_status(STATUS_WARN, "init", "ZX_INFO_CPU_STATS failed (st=%d, actual=%zu).", qst, actual);
+                                    cs->num_cpus = 1u;
                                 }
+                            } else {
+                                cs->num_cpus = 1u;
                             }
-                            iris_msg_hdr_init_reply((iris_msg_hdr_t*)rep_buf, req, cst,
-                                                    (cst == ZX_OK) ? (uint32_t)sizeof(iris_sys_cpu_stats_t) : 0u);
+                            iris_msg_hdr_init_reply((iris_msg_hdr_t*)rep_buf, req, ZX_OK,
+                                                    (uint32_t)sizeof(iris_sys_cpu_stats_t));
                             g_zx_channel_write(active_srv, 0, rep_buf,
-                                               (uint32_t)(sizeof(iris_msg_hdr_t) + ((cst == ZX_OK) ? sizeof(iris_sys_cpu_stats_t) : 0u)),
+                                               (uint32_t)(sizeof(iris_msg_hdr_t) + sizeof(iris_sys_cpu_stats_t)),
                                                NULL, 0);
                         } else if (req->opcode == IRIS_SYS_OP_SESSION_LOGOUT) {
                             for (uint32_t hi = 0; hi < ah && hi < 4u; ++hi) {
