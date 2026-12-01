@@ -27,8 +27,13 @@ static uint32_t*               g_avatar_bufs[IRIS_MAX_USER_PROFILES];
 static int                     g_selected_idx = -1;
 static char                    g_pw[128];
 static size_t                  g_pw_len = 0;
+static size_t                  g_pw_cursor = 0;
+static bool                    g_caret_visible = true;
+static uint64_t                g_last_caret_ns = 0;
+static int                     g_hover_btn = 0;
+static int                     g_pressed_btn = 0;
 static char                    g_status_msg[96] = "";
-static uint32_t                g_status_col = 0xFF374151u;
+static uint32_t                g_status_col = 0xFFFFFFFFu;
 
 static char                    g_active_user[32]         = "admin";
 static char                    g_active_display_name[64] = "Administrator";
@@ -357,6 +362,47 @@ static void draw_metro_rect(uint32_t* dst, uint32_t fb_w, uint32_t fb_h,
     }
 }
 
+static int login_hit_test(int32_t mx, int32_t my, uint32_t fb_w, uint32_t fb_h) {
+    const int32_t mid_x = (int32_t)fb_w / 2;
+    const int32_t mid_y = (int32_t)fb_h / 2;
+
+    if (my >= (int32_t)fb_h - 56 && my <= (int32_t)fb_h - 14) {
+        if (mx >= (int32_t)fb_w - 96 && mx < (int32_t)fb_w - 56) return 3; /* Restart */
+        if (mx >= (int32_t)fb_w - 56 && mx <= (int32_t)fb_w - 16) return 4; /* Shutdown */
+    }
+
+    if (g_selected_idx >= 0 && (uint32_t)g_selected_idx < g_user_list.count &&
+        !g_user_list.users[g_selected_idx].is_guest) {
+        const int32_t av_x = mid_x - 210;
+        const int32_t av_y = mid_y - 72;
+        int32_t back_cx = av_x - 36;
+        int32_t back_cy = av_y + 18;
+        int32_t bdx = mx - back_cx;
+        int32_t bdy = my - back_cy;
+        if (bdx * bdx + bdy * bdy <= 22 * 22) return 1; /* Back */
+        int32_t sub_x = av_x + 120 + 24 + 240;
+        int32_t sub_y = av_y + 48;
+        if (mx >= sub_x && mx <= sub_x + 34 && my >= sub_y && my <= sub_y + 34) return 2; /* Submit */
+        return 0;
+    }
+
+    const int32_t tile_sz = 112;
+    const int32_t tile_gap = 48;
+    uint32_t cnt = g_user_list.count;
+    if (cnt > 0) {
+        int32_t total_w = (int32_t)cnt * tile_sz + (int32_t)(cnt - 1u) * tile_gap;
+        int32_t start_x = mid_x - total_w / 2;
+        int32_t tile_y  = mid_y - 72;
+        for (uint32_t i = 0; i < cnt; ++i) {
+            int32_t tx = start_x + (int32_t)i * (tile_sz + tile_gap);
+            if (mx >= tx && mx <= tx + tile_sz && my >= tile_y && my <= tile_y + tile_sz + 36) {
+                return 100 + (int)i;
+            }
+        }
+    }
+    return 0;
+}
+
 void login_render(uint32_t* dst_pixels, pixman_image_t* dst_surface,
                   uint32_t fb_w, uint32_t fb_h) {
     (void)dst_surface;
@@ -367,19 +413,20 @@ void login_render(uint32_t* dst_pixels, pixman_image_t* dst_surface,
 
     if (g_selected_idx >= 0 && (uint32_t)g_selected_idx < g_user_list.count &&
         !g_user_list.users[g_selected_idx].is_guest) {
-        /* Authentic Windows 8 Modern UI Sign-In Layout:
-         * [ (<-) ]  [ 120x120 Square Avatar ]   Username
-         *                                       [ Password               ][ -> ] */
         const int32_t av_sz = 120;
         const int32_t av_x  = mid_x - 210;
         const int32_t av_y  = mid_y - 72;
 
-        /* Circular white back button to the left of the avatar */
+        /* Circular white back button with hover & active press states */
         int32_t back_cx = av_x - 36;
         int32_t back_cy = av_y + 18;
+        bool back_hov = (g_hover_btn == 1);
+        bool back_act = (g_pressed_btn == 1 && g_hover_btn == 1);
+        uint32_t back_fill = back_act ? 0xFFFFFFFFu : (back_hov ? 0xFF1A7FD4u : UI_COLOR_ACCENT);
+        uint32_t back_fg   = back_act ? UI_COLOR_ACCENT : 0xFFFFFFFFu;
         fill_circle_over(dst_pixels, fb_w, fb_h, back_cx, back_cy, 18, 0xFFFFFFFFu);
-        fill_circle_over(dst_pixels, fb_w, fb_h, back_cx, back_cy, 16, UI_COLOR_ACCENT);
-        draw_material_icon(dst_pixels, fb_w, fb_h, back_cx - 10, back_cy - 10, 20, 0xE5C4u /* arrow_back */, 0xFFFFFFFFu);
+        fill_circle_over(dst_pixels, fb_w, fb_h, back_cx, back_cy, 16, back_fill);
+        draw_material_icon(dst_pixels, fb_w, fb_h, back_cx - 10, back_cy - 10, 20, 0xE5C4u, back_fg);
 
         /* Sharp 120x120 square user avatar (0px radius) */
         if (g_avatar_bufs[g_selected_idx]) {
@@ -389,7 +436,6 @@ void login_render(uint32_t* dst_pixels, pixman_image_t* dst_surface,
             draw_material_icon(dst_pixels, fb_w, fb_h, av_x + 28, av_y + 28, 64, 0xE7FDu, 0xFFFFFFFFu);
         }
 
-        /* Username + sharp white password input + square -> submit button */
         int32_t right_x = av_x + av_sz + 24;
         const char* dname = g_user_list.users[g_selected_idx].display_name;
         draw_text_ft_ex(dst_pixels, fb_w, fb_h, right_x, av_y + 2,
@@ -400,11 +446,14 @@ void login_render(uint32_t* dst_pixels, pixman_image_t* dst_surface,
         int32_t box_x = right_x;
         int32_t box_y = av_y + 48;
 
-        /* White 0px-radius password box + 2px white frame around inline submit button */
+        /* White 0px-radius password box + inline -> submit button with hover/active state */
         draw_metro_rect(dst_pixels, fb_w, fb_h, box_x, box_y, box_w, box_h, 0xFFFFFFFFu);
         draw_metro_rect(dst_pixels, fb_w, fb_h, box_x + box_w, box_y, box_h, box_h, 0xFFFFFFFFu);
-        draw_metro_rect(dst_pixels, fb_w, fb_h, box_x + box_w + 2, box_y + 2, box_h - 4, box_h - 4, UI_COLOR_ACCENT_HOVER);
-        draw_material_icon(dst_pixels, fb_w, fb_h, box_x + box_w + 7, box_y + 7, 20, 0xE5C8u /* arrow_forward */, 0xFFFFFFFFu);
+        bool sub_hov = (g_hover_btn == 2);
+        bool sub_act = (g_pressed_btn == 2 && g_hover_btn == 2);
+        uint32_t sub_bg = sub_act ? 0xFF003B70u : (sub_hov ? 0xFF1A7FD4u : UI_COLOR_ACCENT_HOVER);
+        draw_metro_rect(dst_pixels, fb_w, fb_h, box_x + box_w + 2, box_y + 2, box_h - 4, box_h - 4, sub_bg);
+        draw_material_icon(dst_pixels, fb_w, fb_h, box_x + box_w + 7, box_y + 7, 20, 0xE5C8u, 0xFFFFFFFFu);
 
         char masked[40];
         size_t vis = (g_pw_len < 32) ? g_pw_len : 32;
@@ -417,6 +466,19 @@ void login_render(uint32_t* dst_pixels, pixman_image_t* dst_surface,
             draw_text_ft_ex(dst_pixels, fb_w, fb_h, box_x + 10, box_y + 9, 13,
                             FONT_FAMILY_INTER_DISPLAY, FONT_WEIGHT_REGULAR, false,
                             "Password", UI_COLOR_TEXT_MUTED);
+        }
+
+        /* Blinking 2px text caret positioned at g_pw_cursor */
+        if (g_caret_visible) {
+            size_t cpos = (g_pw_cursor <= vis) ? g_pw_cursor : vis;
+            char prefix[40];
+            memset(prefix, '*', cpos);
+            prefix[cpos] = '\0';
+            int32_t cx_off = (cpos > 0)
+                ? measure_text_ft_ex(FONT_FAMILY_INTER_DISPLAY, FONT_WEIGHT_REGULAR, false, 16, prefix)
+                : 0;
+            if (cx_off > box_w - 18) cx_off = box_w - 18;
+            draw_metro_rect(dst_pixels, fb_w, fb_h, box_x + 10 + cx_off, box_y + 7, 2, 20, UI_COLOR_TEXT_PRIMARY);
         }
 
         const char* st_txt = (g_status_msg[0] != '\0') ? g_status_msg : "Press Enter to sign in (dev: irisos)";
@@ -434,14 +496,23 @@ void login_render(uint32_t* dst_pixels, pixman_image_t* dst_surface,
             int32_t tile_y  = mid_y - 72;
 
             for (uint32_t i = 0; i < cnt; ++i) {
+                int id = 100 + (int)i;
+                bool hov = (g_hover_btn == id);
+                bool act = (g_pressed_btn == id && g_hover_btn == id);
                 int32_t tx = start_x + (int32_t)i * (tile_sz + tile_gap);
+                int32_t inset = act ? 3 : 0;
+                int32_t draw_sz = tile_sz - (inset * 2);
+
+                if (hov) {
+                    draw_metro_rect(dst_pixels, fb_w, fb_h, tx - 3, tile_y - 3, tile_sz + 6, tile_sz + 6, 0xFFFFFFFFu);
+                }
                 if (g_user_list.users[i].is_guest) {
-                    draw_metro_rect(dst_pixels, fb_w, fb_h, tx, tile_y, tile_sz, tile_sz, 0xFF00529Bu);
+                    draw_metro_rect(dst_pixels, fb_w, fb_h, tx + inset, tile_y + inset, draw_sz, draw_sz, 0xFF00529Bu);
                     draw_material_icon(dst_pixels, fb_w, fb_h, tx + 28, tile_y + 28, 56, 0xE8F9u, 0xFFFFFFFFu);
                 } else if (g_avatar_bufs[i]) {
-                    draw_square_avatar(dst_pixels, fb_w, fb_h, tx, tile_y, tile_sz, g_avatar_bufs[i]);
+                    draw_square_avatar(dst_pixels, fb_w, fb_h, tx + inset, tile_y + inset, draw_sz, g_avatar_bufs[i]);
                 } else {
-                    draw_metro_rect(dst_pixels, fb_w, fb_h, tx, tile_y, tile_sz, tile_sz, 0xFF4A4E57u);
+                    draw_metro_rect(dst_pixels, fb_w, fb_h, tx + inset, tile_y + inset, draw_sz, draw_sz, 0xFF4A4E57u);
                     draw_material_icon(dst_pixels, fb_w, fb_h, tx + 28, tile_y + 28, 56, 0xE7FDu, 0xFFFFFFFFu);
                 }
                 const char* dname = g_user_list.users[i].display_name;
@@ -452,12 +523,30 @@ void login_render(uint32_t* dst_pixels, pixman_image_t* dst_surface,
         }
     }
 
-    /* Bottom-left: subtle Network indicator (Windows 8 Modern UI) */
+    /* Bottom-left: subtle Network indicator */
     draw_material_icon(dst_pixels, fb_w, fb_h, 28, (int32_t)fb_h - 46, 22, 0xE1BAu, 0xE0FFFFFFu);
 
-    /* Bottom-right: crisp white Restart & Power icons */
+    /* Bottom-right: crisp white Restart & Power icons with hover/active highlight */
+    if (g_hover_btn == 3) {
+        draw_metro_rect(dst_pixels, fb_w, fb_h, (int32_t)fb_w - 94, (int32_t)fb_h - 54, 38, 38,
+                        (g_pressed_btn == 3) ? 0xFF003B70u : 0xFF1A7FD4u);
+    }
     draw_material_icon(dst_pixels, fb_w, fb_h, (int32_t)fb_w - 86, (int32_t)fb_h - 46, 22, 0xF053u, 0xFFFFFFFFu);
+
+    if (g_hover_btn == 4) {
+        draw_metro_rect(dst_pixels, fb_w, fb_h, (int32_t)fb_w - 54, (int32_t)fb_h - 54, 38, 38,
+                        (g_pressed_btn == 4) ? 0xFF991B1Bu : UI_COLOR_DANGER);
+    }
     draw_material_icon(dst_pixels, fb_w, fb_h, (int32_t)fb_w - 46, (int32_t)fb_h - 46, 22, 0xE8ACu, 0xFFFFFFFFu);
+}
+
+void login_handle_hover(int32_t mx, int32_t my, uint32_t fb_w, uint32_t fb_h) {
+    if (!g_login_active) return;
+    int h = login_hit_test(mx, my, fb_w, fb_h);
+    if (h != g_hover_btn) {
+        g_hover_btn = h;
+        dirty_rect_union(0, 0, fb_w, fb_h);
+    }
 }
 
 bool login_handle_click(int32_t mx, int32_t my, uint32_t fb_w, uint32_t fb_h) {
@@ -466,76 +555,89 @@ bool login_handle_click(int32_t mx, int32_t my, uint32_t fb_w, uint32_t fb_h) {
         return true;
     }
     if (!g_login_active) return false;
-
-    const int32_t mid_x = (int32_t)fb_w / 2;
-    const int32_t mid_y = (int32_t)fb_h / 2;
-
-    /* Bottom-right Restart & Shutdown icons */
-    if (my >= (int32_t)fb_h - 56 && my <= (int32_t)fb_h - 14) {
-        if (mx >= (int32_t)fb_w - 96 && mx < (int32_t)fb_w - 56) {
-            send_sys_op(IRIS_SYS_OP_REBOOT, NULL, 0);
-            return true;
-        }
-        if (mx >= (int32_t)fb_w - 56 && mx <= (int32_t)fb_w - 16) {
-            send_sys_op(IRIS_SYS_OP_SHUTDOWN, NULL, 0);
-            return true;
-        }
-    }
-
-    if (g_selected_idx >= 0 && (uint32_t)g_selected_idx < g_user_list.count &&
-        !g_user_list.users[g_selected_idx].is_guest) {
-        const int32_t av_x = mid_x - 210;
-        const int32_t av_y = mid_y - 72;
-        int32_t back_cx = av_x - 36;
-        int32_t back_cy = av_y + 18;
-        int32_t bdx = mx - back_cx;
-        int32_t bdy = my - back_cy;
-        if (bdx * bdx + bdy * bdy <= 22 * 22) {
-            g_selected_idx = -1;
-            memset(g_pw, 0, sizeof(g_pw));
-            g_pw_len = 0;
-            g_status_msg[0] = '\0';
-            dirty_rect_union(0, 0, fb_w, fb_h);
-            compositor_invalidate_crossfade_target();
-            return true;
-        }
-        /* Submit (->) button click */
-        int32_t sub_x = av_x + 120 + 24 + 240;
-        int32_t sub_y = av_y + 48;
-        if (mx >= sub_x && mx <= sub_x + 34 && my >= sub_y && my <= sub_y + 34) {
-            login_handle_key('\n');
-            return true;
-        }
-        return true;
-    }
-
-    /* Account picker square tiles hit-test */
-    const int32_t tile_sz = 112;
-    const int32_t tile_gap = 48;
-    uint32_t cnt = g_user_list.count;
-    if (cnt > 0) {
-        int32_t total_w = (int32_t)cnt * tile_sz + (int32_t)(cnt - 1u) * tile_gap;
-        int32_t start_x = mid_x - total_w / 2;
-        int32_t tile_y  = mid_y - 72;
-        for (uint32_t i = 0; i < cnt; ++i) {
-            int32_t tx = start_x + (int32_t)i * (tile_sz + tile_gap);
-            if (mx >= tx && mx <= tx + tile_sz && my >= tile_y && my <= tile_y + tile_sz + 36) {
-                if (g_user_list.users[i].is_guest) {
-                    attempt_user_login((int)i, NULL, 0);
-                } else {
-                    g_selected_idx = (int)i;
-                    memset(g_pw, 0, sizeof(g_pw));
-                    g_pw_len = 0;
-                    g_status_msg[0] = '\0';
-                    g_status_col = 0xFFFFFFFFu;
-                    dirty_rect_union(0, 0, fb_w, fb_h);
-                    compositor_invalidate_crossfade_target();
-                }
-                return true;
-            }
-        }
+    g_hover_btn   = login_hit_test(mx, my, fb_w, fb_h);
+    g_pressed_btn = g_hover_btn;
+    if (g_pressed_btn != 0) {
+        dirty_rect_union(0, 0, fb_w, fb_h);
     }
     return true;
+}
+
+void login_handle_mouse_up(int32_t mx, int32_t my, uint32_t fb_w, uint32_t fb_h) {
+    if (!g_login_active) return;
+    int hit = login_hit_test(mx, my, fb_w, fb_h);
+    int pressed = g_pressed_btn;
+    g_pressed_btn = 0;
+    g_hover_btn = hit;
+    dirty_rect_union(0, 0, fb_w, fb_h);
+
+    /* Only trigger action if released on the SAME button that was pressed */
+    if (pressed == 0 || hit != pressed) return;
+
+    if (hit == 3) {
+        send_sys_op(IRIS_SYS_OP_REBOOT, NULL, 0);
+    } else if (hit == 4) {
+        send_sys_op(IRIS_SYS_OP_SHUTDOWN, NULL, 0);
+    } else if (hit == 1) {
+        g_selected_idx = -1;
+        memset(g_pw, 0, sizeof(g_pw));
+        g_pw_len = 0;
+        g_pw_cursor = 0;
+        g_status_msg[0] = '\0';
+        compositor_invalidate_crossfade_target();
+    } else if (hit == 2) {
+        login_handle_key('\n');
+    } else if (hit >= 100 && (uint32_t)(hit - 100) < g_user_list.count) {
+        int idx = hit - 100;
+        if (g_user_list.users[idx].is_guest) {
+            attempt_user_login(idx, NULL, 0);
+        } else {
+            g_selected_idx = idx;
+            memset(g_pw, 0, sizeof(g_pw));
+            g_pw_len = 0;
+            g_pw_cursor = 0;
+            g_caret_visible = true;
+            g_last_caret_ns = zx_clock_get_monotonic();
+            g_status_msg[0] = '\0';
+            g_status_col = 0xFFFFFFFFu;
+            compositor_invalidate_crossfade_target();
+        }
+    }
+}
+
+void login_tick_caret(void) {
+    if (!g_login_active || g_selected_idx < 0) return;
+    uint64_t now = zx_clock_get_monotonic();
+    if (now - g_last_caret_ns >= 500000000ULL) { /* 500ms blink */
+        g_last_caret_ns = now;
+        g_caret_visible = !g_caret_visible;
+        dirty_rect_union(0, 0, g_fb_width, g_fb_height);
+    }
+}
+
+void login_handle_special_key(uint16_t code) {
+    if (!g_login_active || g_selected_idx < 0) return;
+    bool changed = false;
+    if (code == 105u /* KEY_LEFT */) {
+        if (g_pw_cursor > 0) { g_pw_cursor--; changed = true; }
+    } else if (code == 106u /* KEY_RIGHT */) {
+        if (g_pw_cursor < g_pw_len) { g_pw_cursor++; changed = true; }
+    } else if (code == 102u /* KEY_HOME */) {
+        if (g_pw_cursor != 0) { g_pw_cursor = 0; changed = true; }
+    } else if (code == 107u /* KEY_END */) {
+        if (g_pw_cursor != g_pw_len) { g_pw_cursor = g_pw_len; changed = true; }
+    } else if (code == 111u /* KEY_DELETE */) {
+        if (g_pw_cursor < g_pw_len) {
+            memmove(&g_pw[g_pw_cursor], &g_pw[g_pw_cursor + 1], g_pw_len - g_pw_cursor);
+            g_pw_len--;
+            changed = true;
+        }
+    }
+    if (changed) {
+        g_caret_visible = true;
+        g_last_caret_ns = zx_clock_get_monotonic();
+        dirty_rect_union(0, 0, g_fb_width, g_fb_height);
+    }
 }
 
 void login_handle_key(char ch) {
@@ -545,6 +647,7 @@ void login_handle_key(char ch) {
         g_selected_idx = -1;
         memset(g_pw, 0, sizeof(g_pw));
         g_pw_len = 0;
+        g_pw_cursor = 0;
         g_status_msg[0] = '\0';
         dirty_rect_union(0, 0, g_fb_width, g_fb_height);
         compositor_invalidate_crossfade_target();
@@ -552,9 +655,15 @@ void login_handle_key(char ch) {
     }
 
     if (ch == '\b' || ch == 0x7F) {
-        if (g_pw_len > 0) g_pw[--g_pw_len] = '\0';
-        dirty_rect_union(0, 0, g_fb_width, g_fb_height);
-        compositor_invalidate_crossfade_target();
+        if (g_pw_cursor > 0 && g_pw_len > 0) {
+            memmove(&g_pw[g_pw_cursor - 1], &g_pw[g_pw_cursor], g_pw_len - g_pw_cursor + 1);
+            g_pw_cursor--;
+            g_pw_len--;
+            g_caret_visible = true;
+            g_last_caret_ns = zx_clock_get_monotonic();
+            dirty_rect_union(0, 0, g_fb_width, g_fb_height);
+            compositor_invalidate_crossfade_target();
+        }
         return;
     }
 
@@ -567,6 +676,7 @@ void login_handle_key(char ch) {
         zx_status_t st = attempt_user_login(g_selected_idx, g_pw, g_pw_len);
         memset(g_pw, 0, sizeof(g_pw));
         g_pw_len = 0;
+        g_pw_cursor = 0;
         if (st != ZX_OK) {
             if (st == ZX_ERR_NOT_FOUND || st == ZX_ERR_UNAVAILABLE) {
                 snprintf(g_status_msg, sizeof(g_status_msg), "Vault missing - run ./iris reset-data");
@@ -583,8 +693,11 @@ void login_handle_key(char ch) {
     }
 
     if (ch >= 32 && ch < 127 && g_pw_len + 1 < sizeof(g_pw)) {
-        g_pw[g_pw_len++] = ch;
-        g_pw[g_pw_len] = '\0';
+        memmove(&g_pw[g_pw_cursor + 1], &g_pw[g_pw_cursor], g_pw_len - g_pw_cursor + 1);
+        g_pw[g_pw_cursor++] = ch;
+        g_pw_len++;
+        g_caret_visible = true;
+        g_last_caret_ns = zx_clock_get_monotonic();
         dirty_rect_union(0, 0, g_fb_width, g_fb_height);
         compositor_invalidate_crossfade_target();
     }

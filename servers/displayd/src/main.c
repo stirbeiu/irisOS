@@ -331,15 +331,57 @@ void wl_compositor_try_init(void) {
     }
 }
 
+static int      s_wl_grab_fd   = -1;
+static uint32_t s_wl_grab_sid  = 0;
+static int      s_wl_hover_fd  = -1;
+static uint32_t s_wl_hover_sid = 0;
+
 bool wl_compositor_handle_pointer(int32_t mx, int32_t my, bool is_click, bool pressed) {
     if (!g_wl_server) return false;
+
+    /* Active button grab: always deliver motion & release to the grabbed surface so
+     * drag-away release cleanly cancels buttons without getting stuck. */
+    if (s_wl_grab_fd >= 0 && s_wl_grab_sid != 0) {
+        for (size_t i = 0; i < g_num_wl_layers; ++i) {
+            wl_layer_entry_t* le = &g_wl_layers[i];
+            if (le->client_fd == s_wl_grab_fd && le->surface_id == s_wl_grab_sid) {
+                int32_t lx = mx - le->x;
+                int32_t ly = my - le->y;
+                if (is_click) {
+                    wl_server_send_pointer_button(g_wl_server, le->client_fd, le->surface_id,
+                                                  0x110u, pressed ? 1u : 0u, lx, ly);
+                    if (!pressed) {
+                        s_wl_grab_fd  = -1;
+                        s_wl_grab_sid = 0;
+                    }
+                } else {
+                    wl_server_send_pointer_motion(g_wl_server, le->client_fd, le->surface_id, lx, ly);
+                }
+                return true;
+            }
+        }
+        s_wl_grab_fd  = -1;
+        s_wl_grab_sid = 0;
+    }
+
     for (size_t i = g_num_wl_layers; i > 0; --i) {
         wl_layer_entry_t* le = &g_wl_layers[i - 1];
         if (mx >= le->x && mx < le->x + (int32_t)le->w &&
             my >= le->y && my < le->y + (int32_t)le->h) {
             int32_t lx = mx - le->x;
             int32_t ly = my - le->y;
+            if (!is_click && (s_wl_hover_fd != le->client_fd || s_wl_hover_sid != le->surface_id)) {
+                if (s_wl_hover_fd >= 0 && s_wl_hover_sid != 0) {
+                    wl_server_send_pointer_motion(g_wl_server, s_wl_hover_fd, s_wl_hover_sid, -1, -1);
+                }
+                s_wl_hover_fd  = le->client_fd;
+                s_wl_hover_sid = le->surface_id;
+            }
             if (is_click) {
+                if (pressed) {
+                    s_wl_grab_fd  = le->client_fd;
+                    s_wl_grab_sid = le->surface_id;
+                }
                 wl_server_send_pointer_button(g_wl_server, le->client_fd, le->surface_id,
                                               0x110u /* BTN_LEFT */, pressed ? 1u : 0u, lx, ly);
             } else {
@@ -347,6 +389,13 @@ bool wl_compositor_handle_pointer(int32_t mx, int32_t my, bool is_click, bool pr
             }
             return true;
         }
+    }
+
+    /* Pointer left all layer surfaces: send (-1, -1) once to clear hover highlight */
+    if (!is_click && s_wl_hover_fd >= 0 && s_wl_hover_sid != 0) {
+        wl_server_send_pointer_motion(g_wl_server, s_wl_hover_fd, s_wl_hover_sid, -1, -1);
+        s_wl_hover_fd  = -1;
+        s_wl_hover_sid = 0;
     }
     return false;
 }
@@ -1036,6 +1085,9 @@ static void run_compositor_loop(void) {
         /* 4. Render Tick Pacing: when deadline reached, perform AT MOST one full window/desktop render pass */
         zx_time_t now = zx_clock_get_monotonic();
         if (now >= next_frame_deadline) {
+            if (login_is_active()) {
+                login_tick_caret();
+            }
             if (g_dirty_active) {
                 composite_and_flush(g_dirty_rect.x, g_dirty_rect.y, g_dirty_rect.w, g_dirty_rect.h);
                 g_dirty_active = false;

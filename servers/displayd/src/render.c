@@ -2228,11 +2228,22 @@ void composite_and_flush(int32_t dmg_x, int32_t dmg_y, uint32_t dmg_w, uint32_t 
         }
         uint64_t elapsed = zx_clock_get_monotonic() - g_boot_login_fade_start;
         if (elapsed < BOOT_LOGIN_FADE_NS) {
+            /* Authentic Metro cubic ease-out slide-up transition (no old crossfade dissolve) */
             float t = (float)elapsed / (float)BOOT_LOGIN_FADE_NS;
-            float s = t * t * (3.0f - 2.0f * t);
-            uint32_t alpha = (uint32_t)(s * 256.0f + 0.5f);
-            blend_crossfade_rect(g_wallpaper_prev_pixels, g_boot_login_target_pixels, g_backbuf_pixels,
-                                 0, 0, g_fb_width, g_fb_height, alpha);
+            float inv = 1.0f - t;
+            float ease = 1.0f - (inv * inv * inv);
+            uint32_t offset_y = (uint32_t)((1.0f - ease) * (float)g_fb_height * 0.22f);
+            if (offset_y > g_fb_height) offset_y = g_fb_height;
+            uint32_t vis_h = g_fb_height - offset_y;
+            if (offset_y > 0) {
+                memcpy(g_backbuf_pixels, g_wallpaper_prev_pixels,
+                       (size_t)offset_y * g_fb_width * sizeof(uint32_t));
+            }
+            if (vis_h > 0) {
+                memcpy(g_backbuf_pixels + (size_t)offset_y * g_fb_width,
+                       g_boot_login_target_pixels,
+                       (size_t)vis_h * g_fb_width * sizeof(uint32_t));
+            }
             g_active_clip.w = 0;
             g_active_clip.h = 0;
             pixman_image_set_clip_region32(g_backbuf_surface, NULL);

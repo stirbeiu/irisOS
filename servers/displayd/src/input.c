@@ -142,7 +142,13 @@ void handle_mouse_button(bool pressed) {
     if (!pressed) {
         g_drag_window_id = 0;
         g_drag_crash     = false;
-        taskbar_handle_mouse_up(g_cursor_x, g_cursor_y);
+        if (login_is_active()) {
+            login_handle_mouse_up(g_cursor_x, g_cursor_y, g_fb_width, g_fb_height);
+            return;
+        }
+        if (g_num_wl_layers > 0) {
+            wl_compositor_handle_pointer(g_cursor_x, g_cursor_y, true, false);
+        }
         return;
     }
 
@@ -367,8 +373,12 @@ void poll_input_devices(void) {
                             default: break;
                         }
                         if (esc_seq != NULL) {
-                            for (size_t si = 0; esc_seq[si] != '\0'; si++) {
-                                route_key_to_focused_window(esc_seq[si]);
+                            if (login_is_active()) {
+                                login_handle_special_key(code);
+                            } else {
+                                for (size_t si = 0; esc_seq[si] != '\0'; si++) {
+                                    route_key_to_focused_window(esc_seq[si]);
+                                }
                             }
                         } else {
                             int ch = virtio_input_translate_key(code, dev->shift_down, dev->ctrl_down, dev->caps_lock);
@@ -422,7 +432,9 @@ void poll_input_devices(void) {
                 if (win->y > max_win_y) win->y = max_win_y;
                 dirty_rect_union_window(win);
             }
-        } else if (!login_is_active()) {
+        } else if (login_is_active()) {
+            login_handle_hover(g_cursor_x, g_cursor_y, g_fb_width, g_fb_height);
+        } else {
             if (g_num_wl_layers > 0) {
                 wl_compositor_handle_pointer(g_cursor_x, g_cursor_y, false, false);
             }
