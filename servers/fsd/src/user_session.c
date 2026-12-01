@@ -707,6 +707,37 @@ static void trim_cr(char* s) {
     }
 }
 
+static uint32_t parse_account_type(const char* s) {
+    if (!s || s[0] == '\0') return IRIS_ACCOUNT_STANDARD;
+    if (strcmp(s, "admin") == 0 || strcmp(s, "0") == 0) return IRIS_ACCOUNT_ADMIN;
+    if (strcmp(s, "guest") == 0 || strcmp(s, "1") == 0) return IRIS_ACCOUNT_GUEST;
+    if (strcmp(s, "standard") == 0 || strcmp(s, "regular") == 0) return IRIS_ACCOUNT_STANDARD;
+    return IRIS_ACCOUNT_STANDARD;
+}
+
+static uint32_t policy_for_account_type(uint32_t account_type) {
+    switch (account_type) {
+        case IRIS_ACCOUNT_ADMIN:
+            return IRIS_USER_POLICY_PERSISTENT_HOME |
+                   IRIS_USER_POLICY_ADMIN |
+                   IRIS_USER_POLICY_CAN_INSTALL_APPS |
+                   IRIS_USER_POLICY_CAN_POWER_CTRL;
+        case IRIS_ACCOUNT_STANDARD:
+            return IRIS_USER_POLICY_PERSISTENT_HOME |
+                   IRIS_USER_POLICY_CAN_POWER_CTRL;
+        case IRIS_ACCOUNT_GUEST:
+        default:
+            return IRIS_USER_POLICY_EPHEMERAL_HOME;
+    }
+}
+
+static void finalize_profile(iris_user_profile_info_t* u, uint32_t account_type) {
+    u->account_type = account_type;
+    u->policy_flags = policy_for_account_type(account_type);
+    u->is_guest     = (account_type == IRIS_ACCOUNT_GUEST) ? 1u : 0u;
+    snprintf(u->home_dir, sizeof(u->home_dir), "/Users/%s", u->username);
+}
+
 zx_status_t user_session_list_users(struct uufsd* data_disk,
                                     iris_fs_user_list_resp_t* out_resp) {
     if (!data_disk || !out_resp) return ZX_ERR_INVALID_ARGS;
@@ -753,7 +784,7 @@ zx_status_t user_session_list_users(struct uufsd* data_disk,
                     snprintf(u->avatar_path, sizeof(u->avatar_path), "%s", fields[2]);
                     snprintf(u->wallpaper_path, sizeof(u->wallpaper_path), "%s", fields[3]);
                     snprintf(u->vault_path, sizeof(u->vault_path), "%s", fields[4]);
-                    u->is_guest = (uint32_t)atoi(fields[5]);
+                    finalize_profile(u, parse_account_type(fields[5]));
                     if (u->username[0] != '\0') {
                         out_resp->count++;
                     }
@@ -768,18 +799,18 @@ zx_status_t user_session_list_users(struct uufsd* data_disk,
         iris_user_profile_info_t* a = &out_resp->users[0];
         snprintf(a->username, sizeof(a->username), "admin");
         snprintf(a->display_name, sizeof(a->display_name), "Administrator");
-        snprintf(a->avatar_path, sizeof(a->avatar_path), "/System/Resources/avatar_admin.qoi");
-        snprintf(a->wallpaper_path, sizeof(a->wallpaper_path), "/System/Resources/wallpaper_admin.qoi");
+        a->avatar_path[0] = '\0';
+        snprintf(a->wallpaper_path, sizeof(a->wallpaper_path), "/System/Resources/wallpaper.png");
         snprintf(a->vault_path, sizeof(a->vault_path), "/Vaults/admin.img");
-        a->is_guest = 0;
+        finalize_profile(a, IRIS_ACCOUNT_ADMIN);
 
         iris_user_profile_info_t* g = &out_resp->users[1];
         snprintf(g->username, sizeof(g->username), "guest");
         snprintf(g->display_name, sizeof(g->display_name), "Guest");
         g->avatar_path[0] = '\0';
-        snprintf(g->wallpaper_path, sizeof(g->wallpaper_path), "/System/Resources/wallpaper_guest.qoi");
+        snprintf(g->wallpaper_path, sizeof(g->wallpaper_path), "/System/Resources/wallpaper.png");
         g->vault_path[0] = '\0';
-        g->is_guest = 1;
+        finalize_profile(g, IRIS_ACCOUNT_GUEST);
         out_resp->count = 2;
     }
 
@@ -796,15 +827,6 @@ zx_status_t user_session_login(struct uufsd* data_disk,
         user_session_logout(data_disk, crypt_ch, state);
     }
 
-    if (req->is_guest || strcmp(req->username, "guest") == 0) {
-        ramfs_reset_guest();
-        state->session_active = true;
-        state->is_guest       = true;
-        state->crypt_slot_id  = 0;
-        snprintf(state->active_user, sizeof(state->active_user), "guest");
-        return ZX_OK;
-    }
-
     iris_fs_user_list_resp_t list;
     zx_status_t st = user_session_list_users(data_disk, &list);
     if (st != ZX_OK) return st;
@@ -816,7 +838,28 @@ zx_status_t user_session_login(struct uufsd* data_disk,
             break;
         }
     }
-    if (!profile || profile->vault_path[0] == '\0') return ZX_ERR_NOT_FOUND;
+    if (!profile && req->is_guest) {
+        for (uint32_t i = 0; i < list.count; i++) {
+            if (list.users[i].account_type == IRIS_ACCOUNT_GUEST) {
+                profile = &list.users[i];
+                break;
+            }
+        }
+    }
+    if (!profile) return ZX_ERR_NOT_FOUND;
+
+    /* Ephemeral account policy (e.g. Guest): mount clean wiped RAMFS home */
+    if (profile->policy_flags & IRIS_USER_POLICY_EPHEMERAL_HOME) {
+        ramfs_reset_guest();
+        state->session_active = true;
+        state->is_guest       = true;
+        state->crypt_slot_id  = 0;
+        state->active_profile = *profile;
+        snprintf(state->active_user, sizeof(state->active_user), "%s", profile->username);
+        return ZX_OK;
+    }
+
+    if (profile->vault_path[0] == '\0') return ZX_ERR_NOT_FOUND;
 
     ufs_ino_t vault_ino = 0;
     st = ufs2_lookup_abs(data_disk, profile->vault_path, &vault_ino);
@@ -897,6 +940,7 @@ zx_status_t user_session_login(struct uufsd* data_disk,
     state->session_active = true;
     state->is_guest       = false;
     state->crypt_slot_id  = g_vault_slot_id;
+    state->active_profile = *profile;
     snprintf(state->active_user, sizeof(state->active_user), "%s", profile->username);
     return ZX_OK;
 }

@@ -38,6 +38,7 @@
 
 extern zx_handle_t iris_get_system_channel(void) __attribute__((weak));
 extern zx_handle_t iris_get_net_channel(void) __attribute__((weak));
+extern zx_handle_t iris_get_fs_channel(void) __attribute__((weak));
 
 #define ICON_APPS       0xE5C3u
 #define ICON_TERMINAL   0xEB8Eu
@@ -121,9 +122,9 @@ static uint32_t      g_tip_alpha            = 0; /* 0..255 */
 static bool          g_tip_want_visible     = false;
 static uint32_t*     g_tip_src_buf          = NULL;
 
-/* Per-user isolation state */
-static bool          g_is_guest             = false;
-static char          g_user_name[64]        = "";
+/* Active user profile & behavioral policy queried from fsd (IRIS_FS_OP_GET_ACTIVE_USER) */
+static iris_user_profile_info_t g_profile;
+static bool                     g_has_profile = false;
 
 static bool          g_net_online  = false;
 static char          g_time_str[16] = "00:00";
@@ -358,10 +359,36 @@ static void add_known_pinned_app(const char* app_id) {
     }
 }
 
+static void query_active_user_profile(void) {
+    memset(&g_profile, 0, sizeof(g_profile));
+    g_has_profile = false;
+    zx_handle_t fch = (iris_get_fs_channel != NULL) ? iris_get_fs_channel() : ZX_HANDLE_INVALID;
+    if (fch == ZX_HANDLE_INVALID) return;
+
+    iris_msg_hdr_t req;
+    iris_msg_hdr_init(&req, IRIS_PROTO_FS, IRIS_FS_OP_GET_ACTIVE_USER, 7100u, 0);
+    if (zx_channel_write(fch, 0, &req, sizeof(req), NULL, 0) != ZX_OK) return;
+
+    zx_signals_t obs = 0;
+    if (zx_object_wait_one(fch, ZX_CHANNEL_READABLE, zx_deadline_after(1000000000ULL), &obs) != ZX_OK) return;
+
+    uint8_t rb[sizeof(iris_msg_hdr_t) + sizeof(iris_user_profile_info_t)] __attribute__((aligned(8)));
+    uint32_t ab = 0, ah = 0;
+    if (zx_channel_read(fch, 0, rb, NULL, sizeof(rb), 0, &ab, &ah) == ZX_OK && ab >= sizeof(rb)) {
+        const iris_msg_hdr_t* rep = (const iris_msg_hdr_t*)rb;
+        if (rep->status == ZX_OK) {
+            memcpy(&g_profile, rb + sizeof(iris_msg_hdr_t), sizeof(g_profile));
+            g_has_profile = (g_profile.home_dir[0] != '\0');
+        }
+    }
+}
+
 static void save_taskbar_config(void) {
-    if (g_is_guest || g_user_name[0] == '\0') return;
+    if (!g_has_profile || g_profile.home_dir[0] == '\0') return;
+    /* Stored inside the user's isolated home mount (encrypted vault for Admin/Standard,
+     * ephemeral RAMFS wiped on logout for Guest) — zero per-account special cases. */
     char path[128];
-    snprintf(path, sizeof(path), "/Users/%s/.taskbar.conf", g_user_name);
+    snprintf(path, sizeof(path), "%s/.taskbar.conf", g_profile.home_dir);
     FILE* f = fopen(path, "w");
     if (!f) return;
     for (size_t i = 0; i < g_tb_count; ++i) {
@@ -374,10 +401,9 @@ static void save_taskbar_config(void) {
 
 static void init_default_taskbar_items(void) {
     g_tb_count = 0;
-    /* Persistent users load their own isolated taskbar pin order; Guest is strictly ephemeral */
-    if (!g_is_guest && g_user_name[0] != '\0') {
+    if (g_has_profile && g_profile.home_dir[0] != '\0') {
         char path[128];
-        snprintf(path, sizeof(path), "/Users/%s/.taskbar.conf", g_user_name);
+        snprintf(path, sizeof(path), "%s/.taskbar.conf", g_profile.home_dir);
         FILE* f = fopen(path, "r");
         if (f) {
             char line[64];
@@ -858,6 +884,16 @@ static void render_metro_tile(uint32_t* buf, uint32_t w, uint32_t h,
     draw_text(buf, w, h, g_face_sans, 12, tx + 8, ty + 78, label, 0xFFFFFFFFu);
 }
 
+static bool user_can_power_ctrl(void) {
+    return !g_has_profile || ((g_profile.policy_flags & IRIS_USER_POLICY_CAN_POWER_CTRL) != 0);
+}
+
+static const char* account_type_label(uint32_t t) {
+    if (t == IRIS_ACCOUNT_ADMIN)    return "Administrator";
+    if (t == IRIS_ACCOUNT_STANDARD) return "Standard user";
+    return "Guest (ephemeral)";
+}
+
 static void render_launcher_item(uint32_t* buf, uint32_t w, uint32_t h, int id) {
     bool hov = (g_menu_hover_id == id);
     bool act = (g_menu_pressed_id == id && hov);
@@ -932,13 +968,21 @@ static void build_launcher_base(void) {
     fill_rect(g_launcher_base, w, h, 16, (int32_t)h - 160, 178, 1, METRO_MENU_BORDER);
     render_launcher_item(g_launcher_base, w, h, 10);
     render_launcher_item(g_launcher_base, w, h, 3);
-    render_launcher_item(g_launcher_base, w, h, 4);
-    render_launcher_item(g_launcher_base, w, h, 5);
+    if (user_can_power_ctrl()) {
+        render_launcher_item(g_launcher_base, w, h, 4);
+        render_launcher_item(g_launcher_base, w, h, 5);
+    }
 
     draw_text(g_launcher_base, w, h, g_face_sans, 13, 228, 18, "Pinned", 0xFFFFFFFFu);
     render_launcher_item(g_launcher_base, w, h, 8);
     render_launcher_item(g_launcher_base, w, h, 9);
     render_launcher_item(g_launcher_base, w, h, 2);
+
+    if (g_has_profile) {
+        draw_text(g_launcher_base, w, h, g_face_sans, 13, 228, (int32_t)h - 44, g_profile.display_name, 0xFFFFFFFFu);
+        draw_text(g_launcher_base, w, h, g_face_sans, 11, 228, (int32_t)h - 24,
+                  account_type_label(g_profile.account_type), 0xFF9AA3B2u);
+    }
 
     g_menu_hover_id = saved_hov;
     g_menu_pressed_id = saved_prs;
@@ -1013,8 +1057,10 @@ static int menu_hit_test(int32_t x, int32_t y) {
         if (y >= 122 && y < 162) return 1;  /* Terminal */
         if (y >= h - 152 && y < h - 116) return 10; /* Switch user */
         if (y >= h - 116 && y < h - 80)  return 3;  /* Log off */
-        if (y >= h - 80  && y < h - 44)  return 4;  /* Restart */
-        if (y >= h - 44  && y < h - 8)   return 5;  /* Shut down */
+        if (user_can_power_ctrl()) {
+            if (y >= h - 80  && y < h - 44)  return 4;  /* Restart */
+            if (y >= h - 44  && y < h - 8)   return 5;  /* Shut down */
+        }
     } else if (y >= 48 && y < 148) {
         if (x >= 228 && x < 328) return 8;  /* Files tile */
         if (x >= 336 && x < 436) return 9;  /* Task Manager tile */
@@ -1216,17 +1262,7 @@ static void on_pointer_button(void* user, uint32_t sid, uint32_t button, uint32_
     }
 }
 
-int main(int argc, char** argv) {
-    for (int i = 1; i < argc; ++i) {
-        if (strcmp(argv[i], "--guest") == 0) {
-            g_is_guest = true;
-            g_user_name[0] = '\0';
-        } else if (strcmp(argv[i], "--user") == 0 && i + 1 < argc) {
-            g_is_guest = false;
-            snprintf(g_user_name, sizeof(g_user_name), "%s", argv[++i]);
-        }
-    }
-
+int main(void) {
     g_dpy = wl_display_connect("wayland-0");
     if (!g_dpy) {
         log_status(STATUS_FAIL, "shell", "Unable to connect to Wayland display (/tmp/wayland-0).");
@@ -1246,6 +1282,7 @@ int main(int argc, char** argv) {
     wl_display_roundtrip(g_dpy);
 
     init_fonts();
+    query_active_user_profile();
     init_default_taskbar_items();
     update_clock_and_net();
 
@@ -1257,8 +1294,11 @@ int main(int argc, char** argv) {
         return 1;
     }
     render_bar();
-    log_status(STATUS_OKAY, "shell", "Standalone Modern UI shell active (%ux%u, user=%s).",
-               g_out_w, g_out_h, g_is_guest ? "guest" : (g_user_name[0] ? g_user_name : "default"));
+    log_status(STATUS_OKAY, "shell", "Standalone Modern UI shell active (%ux%u, user=%s, type=%u, policy=0x%x).",
+               g_out_w, g_out_h,
+               g_has_profile ? g_profile.username : "none",
+               g_has_profile ? g_profile.account_type : 0u,
+               g_has_profile ? g_profile.policy_flags : 0u);
 
     struct pollfd pfd;
     pfd.fd     = wl_display_get_fd(g_dpy);

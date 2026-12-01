@@ -799,9 +799,10 @@ static int format_ufs2_file(int fd, uint64_t total_sectors, const char* volname,
         uint32_t sz_vaults = build_dir_block(dir_blk, 5, 2, vault_items, has_vault ? 1u : 0u);
         pwrite(fd, dir_blk, 4096, (off_t)blk_vaults * 4096);
 
+        /* Format: username|display_name|avatar_path|wallpaper_path|vault_path|account_type */
         const char* accounts_txt =
-            "admin|Administrator||/System/Resources/wallpaper.png|/Vaults/admin.img|0\n"
-            "guest|Guest||/System/Resources/wallpaper.png||1\n";
+            "admin|Administrator||/System/Resources/wallpaper.png|/Vaults/admin.img|admin\n"
+            "guest|Guest||/System/Resources/wallpaper.png||guest\n";
         uint8_t acc_blk[4096];
         memset(acc_blk, 0, sizeof(acc_blk));
         memcpy(acc_blk, accounts_txt, strlen(accounts_txt));

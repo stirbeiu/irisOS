@@ -223,11 +223,11 @@ static zx_status_t attempt_user_login(int idx, const char* passphrase, size_t pl
     if (f) {
         fclose(f);
         if (!load_qoi_wallpaper_aspect_fill(user_wp, g_wallpaper_surface, g_fb_width, g_fb_height)) {
-            load_qoi_wallpaper_aspect_fill(WALLPAPER_QOI_PATH, g_wallpaper_surface, g_fb_width, g_fb_height);
+            load_qoi_wallpaper_aspect_fill(WALLPAPER_PATH, g_wallpaper_surface, g_fb_width, g_fb_height);
         }
     } else if (u->wallpaper_path[0] != '\0') {
         if (!load_qoi_wallpaper_aspect_fill(u->wallpaper_path, g_wallpaper_surface, g_fb_width, g_fb_height)) {
-            load_qoi_wallpaper_aspect_fill(WALLPAPER_QOI_PATH, g_wallpaper_surface, g_fb_width, g_fb_height);
+            load_qoi_wallpaper_aspect_fill(WALLPAPER_PATH, g_wallpaper_surface, g_fb_width, g_fb_height);
         }
     }
 
@@ -277,7 +277,7 @@ bool login_active_is_guest(void) {
 void login_trigger_logout(void) {
     compositor_capture_boot_splash_frame();
     send_sys_op(IRIS_SYS_OP_SESSION_LOGOUT, NULL, 0);
-    load_qoi_wallpaper_aspect_fill(WALLPAPER_QOI_PATH, g_wallpaper_surface, g_fb_width, g_fb_height);
+    load_qoi_wallpaper_aspect_fill(WALLPAPER_PATH, g_wallpaper_surface, g_fb_width, g_fb_height);
     login_show();
     compositor_begin_boot_to_login_crossfade();
 }
@@ -484,12 +484,12 @@ void login_render(uint32_t* dst_pixels, pixman_image_t* dst_surface,
         }
         draw_metro_rect(dst_pixels, fb_w, fb_h, 0, 0, (int32_t)fb_w, (int32_t)fb_h, UI_COLOR_ACCENT);
         const char* msg = (g_power_anim_op == IRIS_SYS_OP_REBOOT) ? "Restarting..." : "Shutting down...";
-        int32_t tw = measure_text_ft_ex(FONT_FAMILY_INTER_DISPLAY, FONT_WEIGHT_LIGHT, false, 20, msg);
+        int32_t tw = measure_text_ft_ex(FONT_FAMILY_SANS, FONT_WEIGHT_LIGHT, false, 20, msg);
         int32_t total_w = 28 + 16 + tw;
         int32_t sx = mid_x - total_w / 2;
         draw_win_spinner(dst_pixels, fb_w, fb_h, (float)(sx + 13), (float)mid_y, 11.0f, g_power_anim_t);
         draw_text_ft_ex(dst_pixels, fb_w, fb_h, sx + 44, mid_y - 12,
-                        20, FONT_FAMILY_INTER_DISPLAY, FONT_WEIGHT_LIGHT, false, msg, 0xFFFFFFFFu);
+                        20, FONT_FAMILY_SANS, FONT_WEIGHT_LIGHT, false, msg, 0xFFFFFFFFu);
         return;
     }
 
@@ -521,7 +521,7 @@ void login_render(uint32_t* dst_pixels, pixman_image_t* dst_surface,
         int32_t right_x = av_x + av_sz + 24;
         const char* dname = g_user_list.users[g_selected_idx].display_name;
         draw_text_ft_ex(dst_pixels, fb_w, fb_h, right_x, av_y + 2,
-                        28, FONT_FAMILY_INTER_DISPLAY, FONT_WEIGHT_LIGHT, false, dname, 0xFFFFFFFFu);
+                        28, FONT_FAMILY_SANS, FONT_WEIGHT_LIGHT, false, dname, 0xFFFFFFFFu);
 
         int32_t box_w = 240;
         int32_t box_h = 34;
@@ -543,10 +543,10 @@ void login_render(uint32_t* dst_pixels, pixman_image_t* dst_surface,
         masked[vis] = '\0';
         if (vis > 0) {
             draw_text_ft_ex(dst_pixels, fb_w, fb_h, box_x + 10, box_y + 8, 16,
-                            FONT_FAMILY_INTER_DISPLAY, FONT_WEIGHT_REGULAR, false, masked, UI_COLOR_TEXT_PRIMARY);
+                            FONT_FAMILY_SANS, FONT_WEIGHT_REGULAR, false, masked, UI_COLOR_TEXT_PRIMARY);
         } else {
             draw_text_ft_ex(dst_pixels, fb_w, fb_h, box_x + 10, box_y + 9, 13,
-                            FONT_FAMILY_INTER_DISPLAY, FONT_WEIGHT_REGULAR, false,
+                            FONT_FAMILY_SANS, FONT_WEIGHT_REGULAR, false,
                             "Password", UI_COLOR_TEXT_MUTED);
         }
 
@@ -557,7 +557,7 @@ void login_render(uint32_t* dst_pixels, pixman_image_t* dst_surface,
             memset(prefix, '*', cpos);
             prefix[cpos] = '\0';
             int32_t cx_off = (cpos > 0)
-                ? measure_text_ft_ex(FONT_FAMILY_INTER_DISPLAY, FONT_WEIGHT_REGULAR, false, 16, prefix)
+                ? measure_text_ft_ex(FONT_FAMILY_SANS, FONT_WEIGHT_REGULAR, false, 16, prefix)
                 : 0;
             if (cx_off > box_w - 18) cx_off = box_w - 18;
             draw_metro_rect(dst_pixels, fb_w, fb_h, box_x + 10 + cx_off, box_y + 7, 2, 20, UI_COLOR_TEXT_PRIMARY);
@@ -566,7 +566,7 @@ void login_render(uint32_t* dst_pixels, pixman_image_t* dst_surface,
         const char* st_txt = (g_status_msg[0] != '\0') ? g_status_msg : "Press Enter to sign in (dev: irisos)";
         uint32_t st_col = (g_status_msg[0] != '\0') ? g_status_col : 0xE6FFFFFFu;
         draw_text_ft_ex(dst_pixels, fb_w, fb_h, box_x, box_y + 44,
-                        13, FONT_FAMILY_INTER_DISPLAY, FONT_WEIGHT_REGULAR, false, st_txt, st_col);
+                        13, FONT_FAMILY_SANS, FONT_WEIGHT_REGULAR, false, st_txt, st_col);
     } else {
         /* Account picker: full-screen Metro Cobalt with sharp 112x112 square user tiles */
         const int32_t tile_sz = 112;
@@ -598,9 +598,9 @@ void login_render(uint32_t* dst_pixels, pixman_image_t* dst_surface,
                     draw_material_icon(dst_pixels, fb_w, fb_h, tx + 28, tile_y + 28, 56, 0xE7FDu, 0xFFFFFFFFu);
                 }
                 const char* dname = g_user_list.users[i].display_name;
-                int32_t nw = measure_text_ft_ex(FONT_FAMILY_INTER_DISPLAY, FONT_WEIGHT_LIGHT, false, 16, dname);
+                int32_t nw = measure_text_ft_ex(FONT_FAMILY_SANS, FONT_WEIGHT_LIGHT, false, 16, dname);
                 draw_text_ft_ex(dst_pixels, fb_w, fb_h, tx + (tile_sz - nw) / 2, tile_y + tile_sz + 14,
-                                16, FONT_FAMILY_INTER_DISPLAY, FONT_WEIGHT_LIGHT, false, dname, 0xFFFFFFFFu);
+                                16, FONT_FAMILY_SANS, FONT_WEIGHT_LIGHT, false, dname, 0xFFFFFFFFu);
             }
         }
     }
@@ -628,10 +628,10 @@ void login_render(uint32_t* dst_pixels, pixman_image_t* dst_surface,
         else if (g_hover_btn == 4) { tip = "Shut down";      tip_x = (int32_t)fb_w - 90;  tip_y = (int32_t)fb_h - 84; }
     }
     if (tip) {
-        int32_t tw = measure_text_ft_ex(FONT_FAMILY_INTER_DISPLAY, FONT_WEIGHT_REGULAR, false, 11, tip);
+        int32_t tw = measure_text_ft_ex(FONT_FAMILY_SANS, FONT_WEIGHT_REGULAR, false, 11, tip);
         draw_metro_rect(dst_pixels, fb_w, fb_h, tip_x, tip_y, tw + 16, 24, 0xFF1F242Du);
         draw_text_ft_ex(dst_pixels, fb_w, fb_h, tip_x + 8, tip_y + 5, 11,
-                        FONT_FAMILY_INTER_DISPLAY, FONT_WEIGHT_REGULAR, false, tip, 0xFFFFFFFFu);
+                        FONT_FAMILY_SANS, FONT_WEIGHT_REGULAR, false, tip, 0xFFFFFFFFu);
     }
 
     /* Inline Metro Power Confirmation Modal (prevents accidental instant poweroff) */
@@ -643,25 +643,25 @@ void login_render(uint32_t* dst_pixels, pixman_image_t* dst_surface,
         const char* prompt = (g_confirm_power_op == IRIS_SYS_OP_REBOOT)
                                  ? "Restart irisOS now?"
                                  : "Shut down irisOS now?";
-        int32_t pw = measure_text_ft_ex(FONT_FAMILY_INTER_DISPLAY, FONT_WEIGHT_LIGHT, false, 18, prompt);
+        int32_t pw = measure_text_ft_ex(FONT_FAMILY_SANS, FONT_WEIGHT_LIGHT, false, 18, prompt);
         draw_text_ft_ex(dst_pixels, fb_w, fb_h, mid_x - pw / 2, my0 + 22, 18,
-                        FONT_FAMILY_INTER_DISPLAY, FONT_WEIGHT_LIGHT, false, prompt, 0xFFFFFFFFu);
+                        FONT_FAMILY_SANS, FONT_WEIGHT_LIGHT, false, prompt, 0xFFFFFFFFu);
 
         int32_t by = mid_y + 12;
         uint32_t c_bg = (g_pressed_btn == 5 && g_hover_btn == 5) ? 0xFF991B1Bu :
                         (g_hover_btn == 5) ? 0xFFD93829u : UI_COLOR_DANGER;
         draw_metro_rect(dst_pixels, fb_w, fb_h, mid_x - 116, by, 108, 34, c_bg);
         const char* c_lbl = (g_confirm_power_op == IRIS_SYS_OP_REBOOT) ? "Restart" : "Shut down";
-        int32_t cw = measure_text_ft_ex(FONT_FAMILY_INTER_DISPLAY, FONT_WEIGHT_REGULAR, false, 13, c_lbl);
+        int32_t cw = measure_text_ft_ex(FONT_FAMILY_SANS, FONT_WEIGHT_REGULAR, false, 13, c_lbl);
         draw_text_ft_ex(dst_pixels, fb_w, fb_h, mid_x - 116 + (108 - cw) / 2, by + 9, 13,
-                        FONT_FAMILY_INTER_DISPLAY, FONT_WEIGHT_REGULAR, false, c_lbl, 0xFFFFFFFFu);
+                        FONT_FAMILY_SANS, FONT_WEIGHT_REGULAR, false, c_lbl, 0xFFFFFFFFu);
 
         uint32_t x_bg = (g_pressed_btn == 6 && g_hover_btn == 6) ? 0xFF3A4252u :
                         (g_hover_btn == 6) ? 0xFF2D3442u : 0xFF232832u;
         draw_metro_rect(dst_pixels, fb_w, fb_h, mid_x + 8, by, 108, 34, x_bg);
-        int32_t xw = measure_text_ft_ex(FONT_FAMILY_INTER_DISPLAY, FONT_WEIGHT_REGULAR, false, 13, "Cancel");
+        int32_t xw = measure_text_ft_ex(FONT_FAMILY_SANS, FONT_WEIGHT_REGULAR, false, 13, "Cancel");
         draw_text_ft_ex(dst_pixels, fb_w, fb_h, mid_x + 8 + (108 - xw) / 2, by + 9, 13,
-                        FONT_FAMILY_INTER_DISPLAY, FONT_WEIGHT_REGULAR, false, "Cancel", 0xFFFFFFFFu);
+                        FONT_FAMILY_SANS, FONT_WEIGHT_REGULAR, false, "Cancel", 0xFFFFFFFFu);
     }
 }
 

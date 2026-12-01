@@ -1074,12 +1074,12 @@ void render_boot_splash_ex(uint32_t stage, uint32_t stage_alpha) {
 
         /* Light sweep shimmer across "irisOS" wordmark */
         const char* wordmark = "irisOS";
-        int32_t wm_w = measure_text_ft_ex(FONT_FAMILY_INTER_DISPLAY, FONT_WEIGHT_LIGHT, false, 56, wordmark);
+        int32_t wm_w = measure_text_ft_ex(FONT_FAMILY_SANS, FONT_WEIGHT_LIGHT, false, 56, wordmark);
         int32_t wm_x = ((int32_t)g_fb_width - wm_w) / 2;
         int32_t wm_y = ((int32_t)g_fb_height / 2) - 84;
         fill_rect_pixman(g_backbuf_surface, wm_x - 4, wm_y - 4, (uint32_t)wm_w + 8, 72u, 0xFF000000u);
         draw_text_ft_ex(g_backbuf_pixels, g_fb_width, g_fb_height, wm_x, wm_y,
-                        56, FONT_FAMILY_INTER_DISPLAY, FONT_WEIGHT_LIGHT, false,
+                        56, FONT_FAMILY_SANS, FONT_WEIGHT_LIGHT, false,
                         wordmark, 0xFF8C94A0u);
         int32_t sweep_x = wm_x - 30 + (int32_t)(((stage_alpha * (uint32_t)(wm_w + 60)) >> 8));
         for (int32_t row = wm_y; row < wm_y + 68 && row < (int32_t)g_fb_height; ++row) {
@@ -1112,10 +1112,10 @@ void render_boot_splash_ex(uint32_t stage, uint32_t stage_alpha) {
 
     /* 2. Clean Open Sans Light wordmark (light sweep animates across it) */
     const char* wordmark = "irisOS";
-    int32_t wm_w = measure_text_ft_ex(FONT_FAMILY_INTER_DISPLAY, FONT_WEIGHT_LIGHT, false, 56, wordmark);
+    int32_t wm_w = measure_text_ft_ex(FONT_FAMILY_SANS, FONT_WEIGHT_LIGHT, false, 56, wordmark);
     draw_text_ft_ex(g_backbuf_pixels, g_fb_width, g_fb_height,
                     ((int32_t)g_fb_width - wm_w) / 2, ((int32_t)g_fb_height / 2) - 84,
-                    56, FONT_FAMILY_INTER_DISPLAY, FONT_WEIGHT_LIGHT, false,
+                    56, FONT_FAMILY_SANS, FONT_WEIGHT_LIGHT, false,
                     wordmark, 0xFF8C94A0u);
 
     /* 3. 5 Minimal Material Icons (dim slate -> crisp white, no verbose bottom text) */
@@ -1217,7 +1217,7 @@ void compositor_start_wallpaper_crossfade(const char* new_wallpaper_path) {
     if (!g_wallpaper_surface || !new_wallpaper_path) return;
     compositor_capture_boot_splash_frame();
     if (!load_qoi_wallpaper_aspect_fill(new_wallpaper_path, g_wallpaper_surface, g_fb_width, g_fb_height)) {
-        load_qoi_wallpaper_aspect_fill(WALLPAPER_QOI_PATH, g_wallpaper_surface, g_fb_width, g_fb_height);
+        load_qoi_wallpaper_aspect_fill(WALLPAPER_PATH, g_wallpaper_surface, g_fb_width, g_fb_height);
     }
     compositor_begin_boot_to_login_crossfade();
 }
@@ -1706,7 +1706,7 @@ zx_status_t init_desktop_wallpaper(void) {
     }
 
     /* 1. Try loading photographic wallpaper from /System/Resources/wallpaper.qoi with dynamic aspect-fill */
-    if (!load_qoi_wallpaper_aspect_fill(WALLPAPER_QOI_PATH, g_wallpaper_surface, g_fb_width, g_fb_height)) {
+    if (!load_qoi_wallpaper_aspect_fill(WALLPAPER_PATH, g_wallpaper_surface, g_fb_width, g_fb_height)) {
         /* 2. Fallback: smooth diagonal/vertical linear gradient across desktop using Pixman */
         pixman_point_fixed_t p1 = { pixman_int_to_fixed(0), pixman_int_to_fixed(0) };
         pixman_point_fixed_t p2 = { pixman_int_to_fixed((int)g_fb_width), pixman_int_to_fixed((int)g_fb_height) };
@@ -1816,7 +1816,7 @@ void composite_window(const comp_window_t* win, bool is_focused) {
             /* Left-aligned window title in Fira Sans */
             draw_text_ft_ex(g_backbuf_pixels, g_fb_width, g_fb_height,
                             tb_x + 12, tb_y + 8, 13,
-                            FONT_FAMILY_INTER_DISPLAY,
+                            FONT_FAMILY_SANS,
                             is_focused ? FONT_WEIGHT_MEDIUM : FONT_WEIGHT_REGULAR,
                             false, win->title, title_fg_color);
 

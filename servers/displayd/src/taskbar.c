@@ -214,7 +214,7 @@ static void draw_app_icon(uint32_t* dst_pixels, pixman_image_t* dst_surface,
         if (!draw_material_icon(dst_pixels, g_fb_width, g_fb_height,
                                 x + 4, y + 4, sz - 8, MAT_ICON_INFO, 0xFFFFFFFFu)) {
             draw_text_ft_ex(dst_pixels, g_fb_width, g_fb_height,
-                            x + 11, y + 7, 15, FONT_FAMILY_INTER_DISPLAY,
+                            x + 11, y + 7, 15, FONT_FAMILY_SANS,
                             FONT_WEIGHT_BOLD, false, "i", 0xFFFFFFFFu);
         }
     } else {
@@ -675,10 +675,10 @@ void taskbar_render(uint32_t* dst_pixels, pixman_image_t* dst_surface) {
         /* 4c. Two-line Clock & Date */
         int32_t clk_x = (int32_t)g_fb_width - 92;
         draw_text_ft_ex(dst_pixels, g_fb_width, g_fb_height,
-                        clk_x, tb_y + 9, 12, FONT_FAMILY_INTER_DISPLAY,
+                        clk_x, tb_y + 9, 12, FONT_FAMILY_SANS,
                         FONT_WEIGHT_BOLD, false, g_time_str, 0xFF141418u);
         draw_text_ft_ex(dst_pixels, g_fb_width, g_fb_height,
-                        clk_x - 3, tb_y + 24, 11, FONT_FAMILY_INTER_DISPLAY,
+                        clk_x - 3, tb_y + 24, 11, FONT_FAMILY_SANS,
                         FONT_WEIGHT_REGULAR, false, g_date_str, 0xFF374151u);
     }
 }
@@ -729,12 +729,12 @@ static void render_calendar_flyout(uint32_t* dst_pixels, int32_t fx, int32_t fy,
 
     fill_rect_vgradient_over(dst_pixels, g_fb_width, g_fb_height, fx, fy, fw, 48, 0xFFF4F6FAu, 0xFFEAEFF7u);
     draw_text_ft_ex(dst_pixels, g_fb_width, g_fb_height, fx + 14, fy + 10, 15,
-                    FONT_FAMILY_INTER_DISPLAY, FONT_WEIGHT_BOLD, false, g_time_str, 0xFF141418u);
+                    FONT_FAMILY_SANS, FONT_WEIGHT_BOLD, false, g_time_str, 0xFF141418u);
     draw_text_ft_ex(dst_pixels, g_fb_width, g_fb_height, fx + 14, fy + 28, 11,
-                    FONT_FAMILY_INTER_DISPLAY, FONT_WEIGHT_REGULAR, false, g_date_str, 0xFF4B5563u);
+                    FONT_FAMILY_SANS, FONT_WEIGHT_REGULAR, false, g_date_str, 0xFF4B5563u);
 
     draw_text_ft_ex(dst_pixels, g_fb_width, g_fb_height, fx + 14, fy + 56, 11,
-                    FONT_FAMILY_INTER_DISPLAY, FONT_WEIGHT_SEMIBOLD, false,
+                    FONT_FAMILY_SANS, FONT_WEIGHT_SEMIBOLD, false,
                     "Su   Mo   Tu   We   Th   Fr   Sa", 0xFF6B7280u);
 
     static const int k_mdays[12] = { 31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31 };
@@ -755,7 +755,7 @@ static void render_calendar_flyout(uint32_t* dst_pixels, int32_t fx, int32_t fy,
         char dbuf[8];
         snprintf(dbuf, sizeof(dbuf), "%2d", d);
         draw_text_ft_ex(dst_pixels, g_fb_width, g_fb_height, cx, cy, 11,
-                        FONT_FAMILY_INTER_DISPLAY,
+                        FONT_FAMILY_SANS,
                         (d == g_cur_day) ? FONT_WEIGHT_BOLD : FONT_WEIGHT_REGULAR,
                         false, dbuf, (d == g_cur_day) ? 0xFFFFFFFFu : 0xFF374151u);
         col++;
@@ -775,10 +775,10 @@ void taskbar_render_flyout(uint32_t* dst_pixels, pixman_image_t* dst_surface) {
         fill_rect_vgradient_over(dst_pixels, g_fb_width, g_fb_height,
                                  0, 0, g_fb_width, g_fb_height, 0xE80A0C12u, 0xF0050608u);
         const char* wake_msg = "irisOS Sleeping - Click or press any key to wake";
-        int32_t tw = measure_text_ft_ex(FONT_FAMILY_INTER_DISPLAY, FONT_WEIGHT_MEDIUM, false, 14, wake_msg);
+        int32_t tw = measure_text_ft_ex(FONT_FAMILY_SANS, FONT_WEIGHT_MEDIUM, false, 14, wake_msg);
         draw_text_ft_ex(dst_pixels, g_fb_width, g_fb_height,
                         ((int32_t)g_fb_width - tw) / 2, (int32_t)(g_fb_height / 2u) - 8, 14,
-                        FONT_FAMILY_INTER_DISPLAY, FONT_WEIGHT_MEDIUM, false, wake_msg, 0xFFD1D5DBu);
+                        FONT_FAMILY_SANS, FONT_WEIGHT_MEDIUM, false, wake_msg, 0xFFD1D5DBu);
         return;
     }
 
@@ -796,9 +796,9 @@ void taskbar_render_flyout(uint32_t* dst_pixels, pixman_image_t* dst_surface) {
         draw_tray_glyph(dst_pixels, dst_surface, fx + 20, fy + 17, 20, MAT_ICON_PERSON, 0xFFFFFFFFu);
 
         draw_text_ft_ex(dst_pixels, g_fb_width, g_fb_height, fx + 54, fy + 13, 13,
-                        FONT_FAMILY_INTER_DISPLAY, FONT_WEIGHT_SEMIBOLD, false, login_active_display_name(), 0xFF141418u);
+                        FONT_FAMILY_SANS, FONT_WEIGHT_SEMIBOLD, false, login_active_display_name(), 0xFF141418u);
         draw_text_ft_ex(dst_pixels, g_fb_width, g_fb_height, fx + 54, fy + 29, 11,
-                        FONT_FAMILY_INTER_DISPLAY, FONT_WEIGHT_REGULAR, false,
+                        FONT_FAMILY_SANS, FONT_WEIGHT_REGULAR, false,
                         login_active_is_guest() ? "Guest Session • Ephemeral" : "Administrator • irisOS", 0xFF6B7280u);
 
         /* Quick session icons on header right: Switch User, Log Out */
@@ -809,7 +809,7 @@ void taskbar_render_flyout(uint32_t* dst_pixels, pixman_image_t* dst_surface) {
 
         /* Applications List */
         draw_text_ft_ex(dst_pixels, g_fb_width, g_fb_height, fx + 16, fy + 64, 11,
-                        FONT_FAMILY_INTER_DISPLAY, FONT_WEIGHT_SEMIBOLD, false, "Applications (drag to pin)", 0xFF6B7280u);
+                        FONT_FAMILY_SANS, FONT_WEIGHT_SEMIBOLD, false, "Applications (drag to pin)", 0xFF6B7280u);
 
         size_t cat_drawn = 0;
         for (size_t i = 0; i < g_num_apps && cat_drawn < 3; ++i) {
@@ -818,12 +818,12 @@ void taskbar_render_flyout(uint32_t* dst_pixels, pixman_image_t* dst_surface) {
             fill_rounded_rect_over(dst_pixels, g_fb_width, g_fb_height, fx + 12, item_y, fw - 24, 38, 8, 0xFFF8FAFCu);
             draw_app_icon(dst_pixels, dst_surface, fx + 18, item_y + 4, 30, g_apps[i].icon_kind);
             draw_text_ft_ex(dst_pixels, g_fb_width, g_fb_height, fx + 56, item_y + 7, 13,
-                            FONT_FAMILY_INTER_DISPLAY, FONT_WEIGHT_SEMIBOLD, false, g_apps[i].name, 0xFF141418u);
+                            FONT_FAMILY_SANS, FONT_WEIGHT_SEMIBOLD, false, g_apps[i].name, 0xFF141418u);
             draw_text_ft_ex(dst_pixels, g_fb_width, g_fb_height, fx + 56, item_y + 22, 11,
-                            FONT_FAMILY_INTER_DISPLAY, FONT_WEIGHT_REGULAR, false, g_apps[i].subtitle, 0xFF6B7280u);
+                            FONT_FAMILY_SANS, FONT_WEIGHT_REGULAR, false, g_apps[i].subtitle, 0xFF6B7280u);
             if (g_apps[i].is_pinned) {
                 draw_text_ft_ex(dst_pixels, g_fb_width, g_fb_height, fx + (int32_t)fw - 54, item_y + 13, 10,
-                                FONT_FAMILY_INTER_DISPLAY, FONT_WEIGHT_MEDIUM, false, "Pinned", 0xFF2563EBu);
+                                FONT_FAMILY_SANS, FONT_WEIGHT_MEDIUM, false, "Pinned", 0xFF2563EBu);
             }
             cat_drawn++;
         }
@@ -831,7 +831,7 @@ void taskbar_render_flyout(uint32_t* dst_pixels, pixman_image_t* dst_surface) {
         /* Recently Opened Apps Section */
         int32_t rec_hdr_y = fy + 222;
         draw_text_ft_ex(dst_pixels, g_fb_width, g_fb_height, fx + 16, rec_hdr_y, 11,
-                        FONT_FAMILY_INTER_DISPLAY, FONT_WEIGHT_SEMIBOLD, false, "Recently Opened", 0xFF6B7280u);
+                        FONT_FAMILY_SANS, FONT_WEIGHT_SEMIBOLD, false, "Recently Opened", 0xFF6B7280u);
         for (size_t r = 0; r < g_num_recent && r < 2; ++r) {
             ssize_t app_idx_s = find_app_by_id(g_recent_ids[r]);
             if (app_idx_s < 0) continue;
@@ -841,7 +841,7 @@ void taskbar_render_flyout(uint32_t* dst_pixels, pixman_image_t* dst_surface) {
             fill_rounded_rect_over(dst_pixels, g_fb_width, g_fb_height, rx, ry, 144, 42, 8, 0xFFF4F6FAu);
             draw_app_icon(dst_pixels, dst_surface, rx + 8, ry + 6, 28, g_apps[app_idx].icon_kind);
             draw_text_ft_ex(dst_pixels, g_fb_width, g_fb_height, rx + 42, ry + 14, 12,
-                            FONT_FAMILY_INTER_DISPLAY, FONT_WEIGHT_MEDIUM, false, g_apps[app_idx].name, 0xFF141418u);
+                            FONT_FAMILY_SANS, FONT_WEIGHT_MEDIUM, false, g_apps[app_idx].name, 0xFF141418u);
         }
 
         /* Bottom Power & Session Action Bar (Sleep, Restart, Shutdown, Log Out, Switch) */
@@ -863,44 +863,44 @@ void taskbar_render_flyout(uint32_t* dst_pixels, pixman_image_t* dst_surface) {
             int32_t bx = fx + 10 + b * 60;
             fill_rounded_rect_over(dst_pixels, g_fb_width, g_fb_height, bx, bot_y + 6, 56, 40, 7, 0x0E141418u);
             draw_tray_glyph(dst_pixels, dst_surface, bx + 19, bot_y + 8, 18, k_pwr_btns[b].icon, k_pwr_btns[b].fg);
-            int32_t lw = measure_text_ft_ex(FONT_FAMILY_INTER_DISPLAY, FONT_WEIGHT_MEDIUM, false, 10, k_pwr_btns[b].label);
+            int32_t lw = measure_text_ft_ex(FONT_FAMILY_SANS, FONT_WEIGHT_MEDIUM, false, 10, k_pwr_btns[b].label);
             draw_text_ft_ex(dst_pixels, g_fb_width, g_fb_height, bx + (56 - lw) / 2, bot_y + 29, 10,
-                            FONT_FAMILY_INTER_DISPLAY, FONT_WEIGHT_MEDIUM, false, k_pwr_btns[b].label, k_pwr_btns[b].fg);
+                            FONT_FAMILY_SANS, FONT_WEIGHT_MEDIUM, false, k_pwr_btns[b].label, k_pwr_btns[b].fg);
         }
     } else if (g_active_flyout == FLYOUT_NETWORK) {
         taskbar_poll_net_status(true);
         draw_flyout_card(dst_pixels, fx, fy, fw, fh);
         draw_text_ft_ex(dst_pixels, g_fb_width, g_fb_height, fx + 14, fy + 12, 13,
-                        FONT_FAMILY_INTER_DISPLAY, FONT_WEIGHT_SEMIBOLD, false, "Network", 0xFF141418u);
+                        FONT_FAMILY_SANS, FONT_WEIGHT_SEMIBOLD, false, "Network", 0xFF141418u);
         draw_text_ft_ex(dst_pixels, g_fb_width, g_fb_height, fx + 14, fy + 34, 12,
-                        FONT_FAMILY_INTER_DISPLAY, FONT_WEIGHT_MEDIUM, false,
+                        FONT_FAMILY_SANS, FONT_WEIGHT_MEDIUM, false,
                         g_net_online ? "Connected" : "Offline",
                         g_net_online ? 0xFF16A34Au : 0xFFDC2626u);
         draw_text_ft_ex(dst_pixels, g_fb_width, g_fb_height, fx + 14, fy + 52, 11,
-                        FONT_FAMILY_INTER_DISPLAY, FONT_WEIGHT_REGULAR, false, g_net_ip_str, 0xFF6B7280u);
+                        FONT_FAMILY_SANS, FONT_WEIGHT_REGULAR, false, g_net_ip_str, 0xFF6B7280u);
     } else if (g_active_flyout == FLYOUT_NOTIFICATIONS) {
         draw_flyout_card(dst_pixels, fx, fy, fw, fh);
         fill_rect_vgradient_over(dst_pixels, g_fb_width, g_fb_height, fx, fy, fw, 40, 0xFFF4F6FAu, 0xFFECEFF4u);
         draw_text_ft_ex(dst_pixels, g_fb_width, g_fb_height, fx + 14, fy + 12, 13,
-                        FONT_FAMILY_INTER_DISPLAY, FONT_WEIGHT_SEMIBOLD, false, "Notification Center", 0xFF141418u);
+                        FONT_FAMILY_SANS, FONT_WEIGHT_SEMIBOLD, false, "Notification Center", 0xFF141418u);
 
         fill_rounded_rect_over(dst_pixels, g_fb_width, g_fb_height, fx + (int32_t)fw - 68, fy + 8, 56, 24, 6, 0x12141418u);
         draw_text_ft_ex(dst_pixels, g_fb_width, g_fb_height, fx + (int32_t)fw - 60, fy + 14, 11,
-                        FONT_FAMILY_INTER_DISPLAY, FONT_WEIGHT_MEDIUM, false, "Clear All", 0xFF374151u);
+                        FONT_FAMILY_SANS, FONT_WEIGHT_MEDIUM, false, "Clear All", 0xFF374151u);
 
         if (g_num_notifs == 0) {
             draw_text_ft_ex(dst_pixels, g_fb_width, g_fb_height, fx + 72, fy + 110, 12,
-                            FONT_FAMILY_INTER_DISPLAY, FONT_WEIGHT_REGULAR, false, "No new notifications", 0xFF9CA3AFu);
+                            FONT_FAMILY_SANS, FONT_WEIGHT_REGULAR, false, "No new notifications", 0xFF9CA3AFu);
         } else {
             for (size_t i = 0; i < g_num_notifs && i < 4; ++i) {
                 int32_t ny = fy + 48 + (int32_t)(i * 52);
                 fill_rounded_rect_over(dst_pixels, g_fb_width, g_fb_height, fx + 10, ny, fw - 20, 46, 8, 0xFFF8FAFCu);
                 draw_text_ft_ex(dst_pixels, g_fb_width, g_fb_height, fx + 18, ny + 8, 12,
-                                FONT_FAMILY_INTER_DISPLAY, FONT_WEIGHT_SEMIBOLD, false, g_notifs[i].title, 0xFF141418u);
+                                FONT_FAMILY_SANS, FONT_WEIGHT_SEMIBOLD, false, g_notifs[i].title, 0xFF141418u);
                 draw_text_ft_ex(dst_pixels, g_fb_width, g_fb_height, fx + (int32_t)fw - 66, ny + 9, 10,
-                                FONT_FAMILY_INTER_DISPLAY, FONT_WEIGHT_REGULAR, false, g_notifs[i].time_str, 0xFF9CA3AFu);
+                                FONT_FAMILY_SANS, FONT_WEIGHT_REGULAR, false, g_notifs[i].time_str, 0xFF9CA3AFu);
                 draw_text_ft_ex(dst_pixels, g_fb_width, g_fb_height, fx + 18, ny + 25, 11,
-                                FONT_FAMILY_INTER_DISPLAY, FONT_WEIGHT_REGULAR, false, g_notifs[i].body, 0xFF6B7280u);
+                                FONT_FAMILY_SANS, FONT_WEIGHT_REGULAR, false, g_notifs[i].body, 0xFF6B7280u);
             }
         }
     } else if (g_active_flyout == FLYOUT_CALENDAR) {
@@ -925,9 +925,9 @@ void taskbar_render_flyout(uint32_t* dst_pixels, pixman_image_t* dst_surface) {
         }
         if (badge) {
             fill_rounded_rect_over(dst_pixels, g_fb_width, g_fb_height, gx - 4, gy + 32, 38, 16, 5, badge_col);
-            int32_t bw = measure_text_ft_ex(FONT_FAMILY_INTER_DISPLAY, FONT_WEIGHT_BOLD, false, 10, badge);
+            int32_t bw = measure_text_ft_ex(FONT_FAMILY_SANS, FONT_WEIGHT_BOLD, false, 10, badge);
             draw_text_ft_ex(dst_pixels, g_fb_width, g_fb_height, gx - 4 + (38 - bw) / 2, gy + 34, 10,
-                            FONT_FAMILY_INTER_DISPLAY, FONT_WEIGHT_BOLD, false, badge, 0xFFFFFFFFu);
+                            FONT_FAMILY_SANS, FONT_WEIGHT_BOLD, false, badge, 0xFFFFFFFFu);
         }
     }
 }

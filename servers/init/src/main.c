@@ -2249,19 +2249,10 @@ __attribute__((noreturn)) void _start(void* start_arg, void* vdso_base) {
                                         if (sh_fs  != ZX_HANDLE_INVALID) sh_hnds[num_sh_hnds++] = (spawn_handle_t){ sh_fs,  PA_HND(PA_NS_DIR, 0) };
                                         if (sh_sys != ZX_HANDLE_INVALID) sh_hnds[num_sh_hnds++] = (spawn_handle_t){ sh_sys, PA_HND(PA_USER2, 1) };
                                         if (sh_net != ZX_HANDLE_INVALID) sh_hnds[num_sh_hnds++] = (spawn_handle_t){ sh_net, PA_HND(PA_USER2, 2) };
-                                        const char* sh_argv[4];
-                                        int sh_argc = 0;
-                                        sh_argv[sh_argc++] = "shell";
-                                        if (session_is_guest) {
-                                            sh_argv[sh_argc++] = "--guest";
-                                        } else {
-                                            sh_argv[sh_argc++] = "--user";
-                                            sh_argv[sh_argc++] = session_username;
-                                        }
-                                        sh_argv[sh_argc] = NULL;
+                                        const char* sh_argv[2] = { "shell", NULL };
                                         zx_handle_t spawned_shell = ZX_HANDLE_INVALID;
                                         zx_status_t sst = spawn_vfs_binary(term_job, fshost_client, "shell", "/System/Bin/shell",
-                                                                           sh_argc, sh_argv, sh_hnds, num_sh_hnds, &spawned_shell);
+                                                                           1, sh_argv, sh_hnds, num_sh_hnds, &spawned_shell);
                                         if (sst == ZX_OK) {
                                             track_session_app(spawned_shell, "Desktop Shell", "/System/Bin/shell");
                                             log_status(STATUS_OKAY, "init", "Started standalone Wayland shell (user=%s).",

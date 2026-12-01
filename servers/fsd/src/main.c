@@ -2960,6 +2960,17 @@ static void dispatch_fs_message(zx_handle_t ch, const uint8_t* req_buf, uint32_t
             rep_total_len = sizeof(iris_msg_hdr_t);
             break;
         }
+        case IRIS_FS_OP_GET_ACTIVE_USER: {
+            if (!g_user_session.session_active) {
+                iris_msg_hdr_init_reply(rep_hdr, req_hdr, ZX_ERR_NOT_FOUND, 0);
+                rep_total_len = sizeof(iris_msg_hdr_t);
+            } else {
+                memcpy(rep_payload, &g_user_session.active_profile, sizeof(iris_user_profile_info_t));
+                iris_msg_hdr_init_reply(rep_hdr, req_hdr, ZX_OK, sizeof(iris_user_profile_info_t));
+                rep_total_len = sizeof(iris_msg_hdr_t) + sizeof(iris_user_profile_info_t);
+            }
+            break;
+        }
         case IRIS_FS_OP_USER_LOGOUT: {
             for (uint32_t i = 1; i < MAX_OPEN_FILES; ++i) {
                 if (g_open_files[i].in_use && g_open_files[i].mount_id == VFS_MOUNT_USER_VAULT) {

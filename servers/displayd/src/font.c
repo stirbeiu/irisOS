@@ -158,7 +158,7 @@ void draw_string_8x8(uint32_t* pixels, uint32_t buf_w, uint32_t buf_h,
  * ============================================================================== */
 
 static FT_Face       g_last_var_face   = NULL;
-static font_family_t g_last_var_family = FONT_FAMILY_INTER_DISPLAY;
+static font_family_t g_last_var_family = FONT_FAMILY_SANS;
 static uint16_t      g_last_var_weight = 0;
 static FT_Face       g_last_px_face    = NULL;
 static uint32_t      g_last_px_size    = 0;
@@ -192,7 +192,7 @@ static void apply_variable_axes(FT_Face face, font_family_t family, uint16_t wei
             if (req > mm_var->axis[i].maximum) req = mm_var->axis[i].maximum;
             val = req;
         } else if (tag == FT_MAKE_TAG('o', 'p', 's', 'z')) {
-            FT_Long target_opsz = (family == FONT_FAMILY_INTER_DISPLAY) ? 32L : 14L;
+            FT_Long target_opsz = 14L;
             FT_Fixed req = (FT_Fixed)(target_opsz << 16);
             if (req < mm_var->axis[i].minimum) req = mm_var->axis[i].minimum;
             if (req > mm_var->axis[i].maximum) req = mm_var->axis[i].maximum;
@@ -359,10 +359,8 @@ zx_status_t init_ui_font_from_memory(const uint8_t* otf_bytes, size_t len) {
             }
         }
     }
-    if (!g_family_faces[FONT_FAMILY_INTER_DISPLAY][0]) g_family_faces[FONT_FAMILY_INTER_DISPLAY][0] = face;
-    if (!g_family_faces[FONT_FAMILY_INTER_DISPLAY][1]) g_family_faces[FONT_FAMILY_INTER_DISPLAY][1] = face;
-    if (!g_family_faces[FONT_FAMILY_INTER][0])         g_family_faces[FONT_FAMILY_INTER][0]         = face;
-    if (!g_family_faces[FONT_FAMILY_INTER][1])         g_family_faces[FONT_FAMILY_INTER][1]         = face;
+    if (!g_family_faces[FONT_FAMILY_SANS][0]) g_family_faces[FONT_FAMILY_SANS][0] = face;
+    if (!g_family_faces[FONT_FAMILY_SANS][1]) g_family_faces[FONT_FAMILY_SANS][1] = face;
     if (old != NULL) {
         font_flush_glyph_cache();
         FT_Done_Face(old);
@@ -379,8 +377,8 @@ zx_status_t init_display_font_from_memory(const uint8_t* ttf_bytes, size_t len) 
     if (FT_New_Memory_Face(g_ft_lib, ttf_bytes, (FT_Long)len, 0, &face) != 0) {
         return ZX_ERR_IO;
     }
-    g_family_faces[FONT_FAMILY_INSTRUMENT_SERIF][0] = face;
-    g_family_faces[FONT_FAMILY_INSTRUMENT_SERIF][1] = face;
+    g_family_faces[FONT_FAMILY_SANS][0] = face;
+    g_family_faces[FONT_FAMILY_SANS][1] = face;
     font_flush_glyph_cache();
     return ZX_OK;
 }
@@ -398,60 +396,33 @@ zx_status_t init_font_subsystem(void) {
     FT_Face new_faces[FONT_FAMILY_COUNT][2];
     memset(new_faces, 0, sizeof(new_faces));
 
-    /* 1. Inter / Inter Display Variable */
-    new_faces[FONT_FAMILY_INTER_DISPLAY][0] =
-        load_face_with_fallback(INTER_VAR_PATH, INTER_REGULAR_PATH, INTER_LEGACY_PATH);
-    new_faces[FONT_FAMILY_INTER_DISPLAY][1] =
-        load_face_with_fallback(INTER_IT_VAR_PATH, INTER_ITALIC_PATH, NULL);
+    /* 1. Open Sans Variable (Primary UI Typography) */
+    new_faces[FONT_FAMILY_SANS][0] =
+        load_face_with_fallback(UI_FONT_PATH_SANS, NULL, NULL);
+    new_faces[FONT_FAMILY_SANS][1] =
+        load_face_with_fallback(UI_FONT_PATH_SANS_ITALIC, NULL, NULL);
 
-    /* Fall back to resident in-memory Inter face if disk font missing */
-    if (!new_faces[FONT_FAMILY_INTER_DISPLAY][0] && g_fallback_ui_face) {
-        new_faces[FONT_FAMILY_INTER_DISPLAY][0] = g_fallback_ui_face;
+    if (!new_faces[FONT_FAMILY_SANS][0] && g_fallback_ui_face) {
+        new_faces[FONT_FAMILY_SANS][0] = g_fallback_ui_face;
     }
-    if (!new_faces[FONT_FAMILY_INTER_DISPLAY][1]) {
-        new_faces[FONT_FAMILY_INTER_DISPLAY][1] = new_faces[FONT_FAMILY_INTER_DISPLAY][0];
-    }
-    new_faces[FONT_FAMILY_INTER][0] = new_faces[FONT_FAMILY_INTER_DISPLAY][0];
-    new_faces[FONT_FAMILY_INTER][1] = new_faces[FONT_FAMILY_INTER_DISPLAY][1];
-
-    /* 2. Inter Tight Variable */
-    new_faces[FONT_FAMILY_INTER_TIGHT][0] =
-        load_face_with_fallback(INTER_TIGHT_VAR_PATH, NULL, NULL);
-    if (!new_faces[FONT_FAMILY_INTER_TIGHT][0]) {
-        new_faces[FONT_FAMILY_INTER_TIGHT][0] = new_faces[FONT_FAMILY_INTER_DISPLAY][0];
-    }
-    new_faces[FONT_FAMILY_INTER_TIGHT][1] =
-        load_face_with_fallback(INTER_TIGHT_IT_VAR_PATH, NULL, NULL);
-    if (!new_faces[FONT_FAMILY_INTER_TIGHT][1]) {
-        new_faces[FONT_FAMILY_INTER_TIGHT][1] = new_faces[FONT_FAMILY_INTER_DISPLAY][1];
+    if (!new_faces[FONT_FAMILY_SANS][1]) {
+        new_faces[FONT_FAMILY_SANS][1] = new_faces[FONT_FAMILY_SANS][0];
     }
 
-    /* 3. JetBrains Mono Variable */
-    new_faces[FONT_FAMILY_JETBRAINS][0] =
-        load_face_with_fallback(JETBRAINS_VAR_PATH, UI_FONT_PATH_MONO, NULL);
-    if (!new_faces[FONT_FAMILY_JETBRAINS][0]) {
-        new_faces[FONT_FAMILY_JETBRAINS][0] = new_faces[FONT_FAMILY_INTER_DISPLAY][0];
+    /* 2. Source Code Pro Variable (Monospace Typography) */
+    new_faces[FONT_FAMILY_MONO][0] =
+        load_face_with_fallback(UI_FONT_PATH_MONO, NULL, NULL);
+    if (!new_faces[FONT_FAMILY_MONO][0]) {
+        new_faces[FONT_FAMILY_MONO][0] = new_faces[FONT_FAMILY_SANS][0];
     }
-    new_faces[FONT_FAMILY_JETBRAINS][1] =
-        load_face_with_fallback(JETBRAINS_IT_VAR_PATH, NULL, NULL);
-    if (!new_faces[FONT_FAMILY_JETBRAINS][1]) {
-        new_faces[FONT_FAMILY_JETBRAINS][1] = new_faces[FONT_FAMILY_JETBRAINS][0];
-    }
-
-    /* 4. Instrument Serif (Display Headers) */
-    new_faces[FONT_FAMILY_INSTRUMENT_SERIF][0] =
-        load_face_with_fallback(INSTRUMENT_SERIF_REG_PATH, NULL, NULL);
-    if (!new_faces[FONT_FAMILY_INSTRUMENT_SERIF][0]) {
-        new_faces[FONT_FAMILY_INSTRUMENT_SERIF][0] = new_faces[FONT_FAMILY_INTER_DISPLAY][0];
-    }
-    new_faces[FONT_FAMILY_INSTRUMENT_SERIF][1] =
-        load_face_with_fallback(INSTRUMENT_SERIF_IT_PATH, NULL, NULL);
-    if (!new_faces[FONT_FAMILY_INSTRUMENT_SERIF][1]) {
-        new_faces[FONT_FAMILY_INSTRUMENT_SERIF][1] = new_faces[FONT_FAMILY_INSTRUMENT_SERIF][0];
+    new_faces[FONT_FAMILY_MONO][1] =
+        load_face_with_fallback(UI_FONT_PATH_MONO_ITALIC, NULL, NULL);
+    if (!new_faces[FONT_FAMILY_MONO][1]) {
+        new_faces[FONT_FAMILY_MONO][1] = new_faces[FONT_FAMILY_MONO][0];
     }
 
-    /* 5. Material Icons: load from disk; fall back to memory face if disk load fails */
-    FT_Face disk_mat = load_face_with_fallback(MATERIAL_ICONS_PATH, NULL, NULL);
+    /* 3. Material Icons */
+    FT_Face disk_mat = load_face_with_fallback(UI_FONT_PATH_ICONS, NULL, NULL);
     FT_Face new_mat = disk_mat ? disk_mat : (g_fallback_material_face ? g_fallback_material_face : g_ft_material_face);
 
     /* Deduplicate and release old disk faces that are NOT reused and NOT fallback faces */
@@ -503,23 +474,23 @@ zx_status_t init_font_subsystem(void) {
     memcpy(g_family_faces, new_faces, sizeof(g_family_faces));
     g_ft_material_face = new_mat;
 
-    if (!g_family_faces[FONT_FAMILY_INTER_DISPLAY][0]) {
+    if (!g_family_faces[FONT_FAMILY_SANS][0]) {
         log_status(STATUS_WARN, "displayd",
-                   "Could not load Inter fonts; using 8x8 fallback.");
+                   "Could not load Open Sans Variable; using 8x8 fallback.");
         return ZX_OK;
     }
 
     log_status(STATUS_OKAY, "displayd",
-               "Initialized FreeType 2 variable typography (Inter Display/Tight, JetBrains Mono, Material Icons=%s).",
+               "Initialized FreeType 2 variable typography (Open Sans, Source Code Pro, Material Icons=%s).",
                g_ft_material_face ? "yes" : "no");
     return ZX_OK;
 }
 
 static FT_Face resolve_face(font_family_t family, bool italic) {
-    if (family >= FONT_FAMILY_COUNT) family = FONT_FAMILY_INTER_DISPLAY;
+    if (family >= FONT_FAMILY_COUNT) family = FONT_FAMILY_SANS;
     FT_Face face = g_family_faces[family][italic ? 1 : 0];
     if (!face) face = g_family_faces[family][0];
-    if (!face) face = g_family_faces[FONT_FAMILY_INTER_DISPLAY][0];
+    if (!face) face = g_family_faces[FONT_FAMILY_SANS][0];
     return face;
 }
 
@@ -1000,12 +971,12 @@ void draw_text_ft_styled(uint32_t* pixels, uint32_t buf_w, uint32_t buf_h,
         default: break;
     }
     draw_text_ft_ex(pixels, buf_w, buf_h, x, y, pixel_size,
-                    FONT_FAMILY_INTER_DISPLAY, weight, italic, str, argb_color);
+                    FONT_FAMILY_SANS, weight, italic, str, argb_color);
 }
 
 void draw_text_ft(uint32_t* pixels, uint32_t buf_w, uint32_t buf_h,
                   int32_t x, int32_t y, uint32_t pixel_size,
                   const char* str, uint32_t argb_color) {
     draw_text_ft_ex(pixels, buf_w, buf_h, x, y, pixel_size,
-                    FONT_FAMILY_INTER_DISPLAY, FONT_WEIGHT_REGULAR, false, str, argb_color);
+                    FONT_FAMILY_SANS, FONT_WEIGHT_REGULAR, false, str, argb_color);
 }

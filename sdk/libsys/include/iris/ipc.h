@@ -268,9 +268,10 @@ static inline const char* os_status_message(zx_status_t st) {
 #define IRIS_FS_OP_LIST_USERS    0x0060u /**< List registered user profiles from /Users/.accounts */
 #define IRIS_FS_OP_USER_LOGIN    0x0061u /**< Authenticate user & mount encrypted vault or Guest RAM fs */
 #define IRIS_FS_OP_USER_LOGOUT   0x0062u /**< Sync & unmount active user space and zeroize key slot */
-#define IRIS_FS_OP_UNIX_BIND     0x0063u /**< Register AF_UNIX listening socket path (transfers listen_srv handle[0]) */
-#define IRIS_FS_OP_UNIX_CONNECT  0x0064u /**< Connect to bound AF_UNIX socket path (transfers peer channel handle[0]) */
-#define IRIS_FS_OP_UNIX_UNLINK   0x0065u /**< Unregister bound AF_UNIX socket path */
+#define IRIS_FS_OP_UNIX_BIND       0x0063u /**< Register AF_UNIX listening socket path (transfers listen_srv handle[0]) */
+#define IRIS_FS_OP_UNIX_CONNECT    0x0064u /**< Connect to bound AF_UNIX socket path (transfers peer channel handle[0]) */
+#define IRIS_FS_OP_UNIX_UNLINK     0x0065u /**< Unregister bound AF_UNIX socket path */
+#define IRIS_FS_OP_GET_ACTIVE_USER 0x0066u /**< Query the currently signed-in user's full profile & policy */
 
 #pragma pack(push, 4)
 /**
@@ -283,17 +284,37 @@ typedef struct iris_fs_unix_req {
 
 #define IRIS_MAX_USER_PROFILES   8u
 
+/**
+ * @brief Account type defining isolation and privilege tier of a user profile.
+ */
+typedef enum iris_account_type {
+    IRIS_ACCOUNT_ADMIN    = 0u, /**< Administrator: persistent encrypted vault, system & user management */
+    IRIS_ACCOUNT_STANDARD = 1u, /**< Regular user: isolated persistent encrypted vault, no system admin */
+    IRIS_ACCOUNT_GUEST    = 2u  /**< Guest: ephemeral RAMFS home wiped on logout, restricted privileges */
+} iris_account_type_t;
+
+/* Behavioral policy flags derived from each user profile's account type */
+#define IRIS_USER_POLICY_PERSISTENT_HOME  (1u << 0) /**< Home directory persists in user's encrypted vault */
+#define IRIS_USER_POLICY_EPHEMERAL_HOME   (1u << 1) /**< Home directory is ephemeral RAMFS wiped on logout */
+#define IRIS_USER_POLICY_ADMIN            (1u << 2) /**< System administration & account management rights */
+#define IRIS_USER_POLICY_CAN_INSTALL_APPS (1u << 3) /**< Permitted to install/modify /Applications */
+#define IRIS_USER_POLICY_CAN_POWER_CTRL   (1u << 4) /**< Permitted to restart or shut down the machine */
+
 #pragma pack(push, 4)
 /**
- * @brief Single user profile descriptor returned by IRIS_FS_OP_LIST_USERS.
+ * @brief Single user profile descriptor returned by IRIS_FS_OP_LIST_USERS
+ *        and IRIS_FS_OP_GET_ACTIVE_USER.
  */
 typedef struct iris_user_profile_info {
     char     username[32];       /**< Short UNIX/vault username (e.g. "admin", "guest") */
     char     display_name[64];   /**< Human-readable display name (e.g. "Administrator") */
-    char     avatar_path[128];   /**< VFS path to circular avatar QOI (empty for Guest icon) */
-    char     wallpaper_path[128];/**< VFS path to user wallpaper QOI */
-    char     vault_path[128];    /**< VFS path to encrypted user UFS2 vault on Data */
-    uint32_t is_guest;           /**< 1 for ephemeral non-persistent Guest account */
+    char     avatar_path[128];   /**< VFS path to profile image (empty = default icon) */
+    char     wallpaper_path[128];/**< VFS path to user wallpaper */
+    char     vault_path[128];    /**< VFS path to encrypted user UFS2 vault on Data (empty if ephemeral) */
+    char     home_dir[64];       /**< Isolated home directory mount point (e.g. "/Users/admin") */
+    uint32_t account_type;       /**< iris_account_type_t (ADMIN, STANDARD, GUEST) */
+    uint32_t policy_flags;       /**< Bitmask of IRIS_USER_POLICY_* behavioral flags */
+    uint32_t is_guest;           /**< Convenience flag: 1 iff account_type == IRIS_ACCOUNT_GUEST */
 } iris_user_profile_info_t;
 
 /**

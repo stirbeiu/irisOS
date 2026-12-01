@@ -32,11 +32,12 @@ extern "C" {
 #endif
 
 typedef struct iris_user_session_state {
-    bool          session_active;
-    bool          is_guest;
-    char          active_user[32];
-    uint32_t      crypt_slot_id;
-    struct uufsd  ufs_user;
+    bool                     session_active;
+    bool                     is_guest;
+    char                     active_user[32];
+    iris_user_profile_info_t active_profile;
+    uint32_t                 crypt_slot_id;
+    struct uufsd             ufs_user;
 } iris_user_session_state_t;
 
 /**

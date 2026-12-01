@@ -57,37 +57,19 @@
 #define IRIS_TOPBAR_H           0
 #define IRIS_TASKBAR_H          46
 
-#include <ui/theme.h>
-#include <ui/image.h>
-
-/* Font, Wallpaper & Icon Asset Paths (sourced from <ui/theme.h>) */
-#define INTER_VAR_PATH            UI_FONT_PATH_SANS
-#define INTER_IT_VAR_PATH         UI_FONT_PATH_SANS_ITALIC
-#define INTER_TIGHT_VAR_PATH      UI_FONT_PATH_SANS
-#define INTER_TIGHT_IT_VAR_PATH   UI_FONT_PATH_SANS_ITALIC
-#define JETBRAINS_VAR_PATH        UI_FONT_PATH_MONO
-#define JETBRAINS_IT_VAR_PATH     UI_FONT_PATH_MONO_ITALIC
-#define MATERIAL_ICONS_PATH       UI_FONT_PATH_ICONS
-#define INTER_REGULAR_PATH        UI_FONT_PATH_SANS
-#define INTER_BOLD_PATH           UI_FONT_PATH_SANS
-#define INTER_ITALIC_PATH         UI_FONT_PATH_SANS_ITALIC
-#define INTER_LEGACY_PATH         UI_FONT_PATH_SANS
-#define INSTRUMENT_SERIF_REG_PATH UI_FONT_PATH_SANS
-#define INSTRUMENT_SERIF_IT_PATH  UI_FONT_PATH_SANS_ITALIC
-#define WALLPAPER_QOI_PATH        "/System/Resources/wallpaper.png"
+/* Wallpaper & Brand Asset Paths */
+#define WALLPAPER_PATH            "/System/Resources/wallpaper.png"
 #define EYE_LIGHT_SVG_PATH        "/System/Resources/eye_light.svg"
 #define EYE_DARK_SVG_PATH         "/System/Resources/eye_dark.svg"
 
 /**
- * @brief Font family selector for variable FreeType typography.
+ * @brief Font family selector for variable FreeType typography
+ *        (Open Sans Variable + Source Code Pro Variable).
  */
 typedef enum {
-    FONT_FAMILY_INTER_DISPLAY    = 0,
-    FONT_FAMILY_INTER            = 1,
-    FONT_FAMILY_INTER_TIGHT      = 2,
-    FONT_FAMILY_JETBRAINS        = 3,
-    FONT_FAMILY_INSTRUMENT_SERIF = 4,
-    FONT_FAMILY_COUNT            = 5
+    FONT_FAMILY_SANS  = 0,
+    FONT_FAMILY_MONO  = 1,
+    FONT_FAMILY_COUNT = 2
 } font_family_t;
 
 /**
