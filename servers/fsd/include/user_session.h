@@ -34,6 +34,9 @@ extern "C" {
 typedef struct iris_user_session_state {
     bool                     session_active;
     bool                     is_guest;
+    bool                     guest_active;
+    bool                     vault_mounted;
+    char                     vault_user[32];
     char                     active_user[32];
     iris_user_profile_info_t active_profile;
     uint32_t                 crypt_slot_id;

@@ -166,6 +166,7 @@ wl_server_t*      g_wl_server         = NULL;
 wl_layer_entry_t* g_wl_layers         = NULL;
 size_t            g_wl_layers_cap     = 0;
 size_t            g_num_wl_layers     = 0;
+uint32_t          g_active_session_id = 0;
 
 static void on_wl_surface_commit(void* user, const wl_srv_surface_info_t* surf,
                                  int32_t dmg_x, int32_t dmg_y, int32_t dmg_w, int32_t dmg_h) {
@@ -193,6 +194,7 @@ static void on_wl_surface_commit(void* user, const wl_srv_surface_info_t* surf,
             memset(le, 0, sizeof(*le));
             le->client_fd  = surf->client_fd;
             le->surface_id = surf->surface_id;
+            le->session_id = g_active_session_id;
         }
         if (le->surface) {
             pixman_image_unref(le->surface);
@@ -226,9 +228,11 @@ static void on_wl_surface_commit(void* user, const wl_srv_surface_info_t* surf,
         }
         le->surface = pixman_image_create_bits(PIXMAN_a8r8g8b8, (int)surf->width, (int)surf->height,
                                                surf->pixels, (int)surf->stride);
-        dirty_rect_union(le->x + dmg_x, le->y + dmg_y,
-                         (dmg_w > 0) ? (uint32_t)dmg_w : le->w,
-                         (dmg_h > 0) ? (uint32_t)dmg_h : le->h);
+        if (g_active_session_id == 0u || le->session_id == g_active_session_id) {
+            dirty_rect_union(le->x + dmg_x, le->y + dmg_y,
+                             (dmg_w > 0) ? (uint32_t)dmg_w : le->w,
+                             (dmg_h > 0) ? (uint32_t)dmg_h : le->h);
+        }
         return;
     }
 
@@ -257,6 +261,7 @@ static void on_wl_surface_commit(void* user, const wl_srv_surface_info_t* surf,
         win->is_wayland    = true;
         win->wl_client_fd  = surf->client_fd;
         win->wl_surface_id = surf->surface_id;
+        win->session_id    = g_active_session_id;
         win->x             = 80 + (int32_t)((g_num_windows % 6u) * 28u);
         win->y             = 64 + (int32_t)((g_num_windows % 6u) * 24u);
     }
@@ -271,7 +276,9 @@ static void on_wl_surface_commit(void* user, const wl_srv_surface_info_t* surf,
     }
     win->client_surface = pixman_image_create_bits(PIXMAN_a8r8g8b8, (int)surf->width, (int)surf->height,
                                                    surf->pixels, (int)surf->stride);
-    dirty_rect_union_window(win);
+    if (g_active_session_id == 0u || win->session_id == g_active_session_id) {
+        dirty_rect_union_window(win);
+    }
 }
 
 static void on_wl_surface_destroy(void* user, int client_fd, uint32_t surface_id) {
@@ -374,6 +381,7 @@ bool wl_compositor_handle_pointer(int32_t mx, int32_t my, bool is_click, bool pr
 
     for (size_t i = g_num_wl_layers; i > 0; --i) {
         wl_layer_entry_t* le = &g_wl_layers[i - 1];
+        if (g_active_session_id != 0u && le->session_id != g_active_session_id) continue;
         if (mx >= le->x && mx < le->x + (int32_t)le->w &&
             my >= le->y && my < le->y + (int32_t)le->h) {
             int32_t lx = mx - le->x;
@@ -402,6 +410,7 @@ bool wl_compositor_handle_pointer(int32_t mx, int32_t my, bool is_click, bool pr
     /* Clicking outside all layer surfaces dismisses any open overlay (Start Menu / context menu) */
     if (is_click && pressed) {
         for (size_t i = 0; i < g_num_wl_layers; ++i) {
+            if (g_active_session_id != 0u && g_wl_layers[i].session_id != g_active_session_id) continue;
             if (g_wl_layers[i].layer == ZWLR_LAYER_OVERLAY) {
                 wl_server_send_pointer_button(g_wl_server, g_wl_layers[i].client_fd,
                                               g_wl_layers[i].surface_id, 0x110u, 1u, -1, -1);
@@ -422,6 +431,7 @@ bool wl_compositor_handle_right_click(int32_t mx, int32_t my, bool pressed) {
     if (!g_wl_server) return false;
     for (size_t i = g_num_wl_layers; i > 0; --i) {
         wl_layer_entry_t* le = &g_wl_layers[i - 1];
+        if (g_active_session_id != 0u && le->session_id != g_active_session_id) continue;
         if (mx >= le->x && mx < le->x + (int32_t)le->w &&
             my >= le->y && my < le->y + (int32_t)le->h) {
             wl_server_send_pointer_button(g_wl_server, le->client_fd, le->surface_id,
@@ -432,6 +442,7 @@ bool wl_compositor_handle_right_click(int32_t mx, int32_t my, bool pressed) {
     }
     if (pressed) {
         for (size_t i = 0; i < g_num_wl_layers; ++i) {
+            if (g_active_session_id != 0u && g_wl_layers[i].session_id != g_active_session_id) continue;
             if (g_wl_layers[i].layer == ZWLR_LAYER_OVERLAY) {
                 wl_server_send_pointer_button(g_wl_server, g_wl_layers[i].client_fd,
                                               g_wl_layers[i].surface_id, 0x110u, 1u, -1, -1);

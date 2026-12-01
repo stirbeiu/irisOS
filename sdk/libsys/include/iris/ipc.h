@@ -144,7 +144,8 @@ _Static_assert(sizeof(iris_msg_hdr_t) == 24, "iris_msg_hdr_t ABI broken: must be
 #define IRIS_SYS_OP_GET_MEM_STATS 0x000Cu/**< Query kernel physical memory statistics (total/free/low threshold) */
 #define IRIS_SYS_OP_LOG           0x000Du/**< Fire-and-forget structured status/log report from daemon/driver to init */
 #define IRIS_SYS_OP_GET_CPU_STATS 0x000Eu/**< Query real-time Zircon CPU core count, idle time, uptime, and scheduler counters */
-#define IRIS_SYS_OP_SWITCH_USER   0x000Fu/**< Show login screen while keeping the current user session alive */
+#define IRIS_SYS_OP_SWITCH_USER   0x000Fu/**< Show login screen while keeping all active user sessions alive */
+#define IRIS_SYS_OP_LIST_SESSIONS 0x0010u/**< List all currently signed-in concurrent user sessions */
 
 #define IRIS_LOG_LEVEL_OKAY 0u
 #define IRIS_LOG_LEVEL_INFO 1u
@@ -162,6 +163,31 @@ typedef struct iris_sys_session_req {
     uint32_t is_guest;     /**< 1 if ephemeral Guest session, 0 if persistent user */
     char     username[64]; /**< Logged-in username (e.g. "admin", "guest") */
 } iris_sys_session_req_t;
+
+/**
+ * @brief Reply payload for IRIS_SYS_OP_SESSION_LOGIN.
+ */
+typedef struct iris_sys_session_login_resp {
+    uint32_t session_id;   /**< Assigned or resumed concurrent session ID (> 0) */
+} iris_sys_session_login_resp_t;
+
+/**
+ * @brief Single active session entry returned by IRIS_SYS_OP_LIST_SESSIONS.
+ */
+typedef struct iris_sys_session_info {
+    uint32_t session_id;   /**< Concurrent session ID */
+    uint32_t is_guest;     /**< 1 if Guest session */
+    char     username[32]; /**< Signed-in username */
+} iris_sys_session_info_t;
+
+/**
+ * @brief Reply payload for IRIS_SYS_OP_LIST_SESSIONS.
+ */
+typedef struct iris_sys_session_list_resp {
+    uint32_t                count;
+    uint32_t                active_session_id;
+    iris_sys_session_info_t sessions[8];
+} iris_sys_session_list_resp_t;
 
 /**
  * @brief Payload for IRIS_SYS_OP_SPAWN_APP.

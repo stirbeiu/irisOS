@@ -160,6 +160,7 @@ typedef struct comp_window {
     bool            is_wayland;
     int             wl_client_fd;
     uint32_t        wl_surface_id;
+    uint32_t        session_id;        /**< Owning concurrent user session ID */
 
     /* Per-window keyboard input FIFO */
     char            key_fifo[WIN_KEY_FIFO_MAX];
@@ -235,6 +236,7 @@ extern uint32_t          g_uart_count;
 typedef struct wl_layer_entry {
     int             client_fd;
     uint32_t        surface_id;
+    uint32_t        session_id;
     int32_t         x;
     int32_t         y;
     uint32_t        w;
@@ -248,6 +250,7 @@ typedef struct wl_layer_entry {
 extern wl_server_t*      g_wl_server;
 extern wl_layer_entry_t* g_wl_layers;
 extern size_t            g_num_wl_layers;
+extern uint32_t          g_active_session_id;
 
 void wl_compositor_try_init(void);
 bool wl_compositor_handle_pointer(int32_t mx, int32_t my, bool is_click, bool pressed);

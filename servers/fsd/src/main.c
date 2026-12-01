@@ -2949,11 +2949,6 @@ static void dispatch_fs_message(zx_handle_t ch, const uint8_t* req_buf, uint32_t
                 iris_msg_hdr_init_reply(rep_hdr, req_hdr, ZX_ERR_UNAVAILABLE, 0);
                 break;
             }
-            for (uint32_t i = 1; i < MAX_OPEN_FILES; ++i) {
-                if (g_open_files[i].in_use && g_open_files[i].mount_id == VFS_MOUNT_USER_VAULT) {
-                    g_open_files[i].in_use = false;
-                }
-            }
             const iris_fs_user_login_req_t* lreq = (const iris_fs_user_login_req_t*)req_payload;
             zx_status_t lst = user_session_login(&g_ufs_data, g_crypt_channel, lreq, &g_user_session);
             iris_msg_hdr_init_reply(rep_hdr, req_hdr, lst, 0);

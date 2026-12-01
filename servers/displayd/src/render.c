@@ -2106,6 +2106,7 @@ void composite_and_flush(int32_t dmg_x, int32_t dmg_y, uint32_t dmg_w, uint32_t 
     if (g_num_windows > 0) {
         for (size_t i = g_num_windows; i > 0; --i) {
             const comp_window_t* w = &g_windows[i - 1];
+            if (g_active_session_id != 0u && w->session_id != g_active_session_id) continue;
             if (w->is_minimized || (w->flags & IRIS_WIN_FLAG_TRANSLUCENT)) {
                 continue;
             }
@@ -2200,15 +2201,24 @@ void composite_and_flush(int32_t dmg_x, int32_t dmg_y, uint32_t dmg_w, uint32_t 
         fill_rect_pixman(g_backbuf_surface, dmg_x, dmg_y, dmg_w, dmg_h, UI_COLOR_ACCENT);
         login_render(g_backbuf_pixels, g_backbuf_surface, g_fb_width, g_fb_height);
     } else {
-        /* 2. Composite visible windows in Z-order starting from first non-occluded layer */
+        /* 2. Composite visible windows in Z-order belonging to the active user session */
+        size_t top_active_idx = g_num_windows;
+        for (size_t i = g_num_windows; i > 0; --i) {
+            if ((g_active_session_id == 0u || g_windows[i - 1].session_id == g_active_session_id) &&
+                !g_windows[i - 1].is_minimized) {
+                top_active_idx = i - 1;
+                break;
+            }
+        }
         for (size_t i = start_win_idx; i < g_num_windows; ++i) {
-            bool is_top = (i + 1 == g_num_windows) && !g_crash_dialog_active;
+            if (g_active_session_id != 0u && g_windows[i].session_id != g_active_session_id) continue;
+            bool is_top = (i == top_active_idx) && !g_crash_dialog_active;
             composite_window(&g_windows[i], is_top);
         }
 
-        /* 2b. Render standalone Wayland shell layers (zwlr_layer_shell_v1).
-         * Legacy built-in taskbar has been removed — /System/Bin/shell owns all shell chrome. */
+        /* 2b. Render standalone Wayland shell layers belonging to the active user session */
         for (size_t li = 0; li < g_num_wl_layers; ++li) {
+            if (g_active_session_id != 0u && g_wl_layers[li].session_id != g_active_session_id) continue;
             if (g_wl_layers[li].surface != NULL) {
                 blit_surface_clamped(g_wl_layers[li].surface,
                                      (int32_t)g_wl_layers[li].w, (int32_t)g_wl_layers[li].h,

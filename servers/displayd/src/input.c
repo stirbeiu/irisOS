@@ -123,13 +123,16 @@ void route_key_to_focused_window(char ch) {
         }
     }
 
-    if (g_num_windows > 0) {
-        comp_window_t* focused = &g_windows[g_num_windows - 1];
+    for (size_t i = g_num_windows; i > 0; --i) {
+        comp_window_t* focused = &g_windows[i - 1];
+        if (g_active_session_id != 0u && focused->session_id != g_active_session_id) continue;
+        if (focused->is_minimized) continue;
         if (focused->is_wayland) {
             wl_compositor_send_key(focused, ch);
         } else {
             window_push_key(focused, ch);
         }
+        break;
     }
 }
 
@@ -149,12 +152,14 @@ void handle_mouse_button(bool pressed) {
         if (g_num_wl_layers > 0 && wl_compositor_handle_pointer(g_cursor_x, g_cursor_y, true, false)) {
             return;
         }
-        if (g_num_windows > 0) {
-            comp_window_t* top = &g_windows[g_num_windows - 1];
+        for (size_t i = g_num_windows; i > 0; --i) {
+            comp_window_t* top = &g_windows[i - 1];
+            if (g_active_session_id != 0u && top->session_id != g_active_session_id) continue;
             if (top->is_wayland && !top->is_minimized) {
                 int32_t lx = g_cursor_x - (top->x + IRIS_WIN_BORDER_PX);
                 int32_t ly = g_cursor_y - (top->y + IRIS_WIN_BORDER_PX + IRIS_WIN_TITLEBAR_H);
                 wl_compositor_send_window_pointer(top, lx, ly, true, false);
+                break;
             }
         }
         return;
@@ -219,6 +224,7 @@ void handle_mouse_button(bool pressed) {
     for (size_t idx = g_num_windows; idx > 0; --idx) {
         size_t i = idx - 1;
         comp_window_t* w = &g_windows[i];
+        if (g_active_session_id != 0u && w->session_id != g_active_session_id) continue;
         if (w->is_minimized) continue;
         uint32_t fw = w->client_w + (2u * IRIS_WIN_BORDER_PX);
         uint32_t fh = w->client_h + IRIS_WIN_TITLEBAR_H + (2u * IRIS_WIN_BORDER_PX);
@@ -449,13 +455,17 @@ void poll_input_devices(void) {
             bool over_layer = (g_num_wl_layers > 0) &&
                               wl_compositor_handle_pointer(g_cursor_x, g_cursor_y, false, false);
             if (!over_layer && g_num_windows > 0) {
-                comp_window_t* top = &g_windows[g_num_windows - 1];
-                if (top->is_wayland && !top->is_minimized) {
-                    int32_t cx = top->x + IRIS_WIN_BORDER_PX;
-                    int32_t cy = top->y + IRIS_WIN_BORDER_PX + IRIS_WIN_TITLEBAR_H;
-                    if (g_cursor_x >= cx && g_cursor_x < cx + (int32_t)top->client_w &&
-                        g_cursor_y >= cy && g_cursor_y < cy + (int32_t)top->client_h) {
-                        wl_compositor_send_window_pointer(top, g_cursor_x - cx, g_cursor_y - cy, false, false);
+                for (size_t i = g_num_windows; i > 0; --i) {
+                    comp_window_t* top = &g_windows[i - 1];
+                    if (g_active_session_id != 0u && top->session_id != g_active_session_id) continue;
+                    if (top->is_wayland && !top->is_minimized) {
+                        int32_t cx = top->x + IRIS_WIN_BORDER_PX;
+                        int32_t cy = top->y + IRIS_WIN_BORDER_PX + IRIS_WIN_TITLEBAR_H;
+                        if (g_cursor_x >= cx && g_cursor_x < cx + (int32_t)top->client_w &&
+                            g_cursor_y >= cy && g_cursor_y < cy + (int32_t)top->client_h) {
+                            wl_compositor_send_window_pointer(top, g_cursor_x - cx, g_cursor_y - cy, false, false);
+                        }
+                        break;
                     }
                 }
             }

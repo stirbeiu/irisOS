@@ -1480,13 +1480,14 @@ static size_t       g_sys_ctrl_cap  = 0;
 typedef struct tracked_app {
     zx_handle_t proc;
     zx_koid_t   pid;
+    uint32_t    session_id;
     char        name[32];
     char        path[128];
 } tracked_app_t;
 static tracked_app_t* g_tracked_apps = NULL;
 static size_t         g_tracked_apps_cap = 0;
 
-static void track_session_app(zx_handle_t proc, const char* name, const char* path) {
+static void track_session_app(zx_handle_t proc, uint32_t session_id, const char* name, const char* path) {
     if (proc == ZX_HANDLE_INVALID) return;
     size_t slot = g_tracked_apps_cap;
     for (size_t i = 0; i < g_tracked_apps_cap; ++i) {
@@ -1506,8 +1507,9 @@ static void track_session_app(zx_handle_t proc, const char* name, const char* pa
         g_tracked_apps = grown;
         g_tracked_apps_cap = new_cap;
     }
-    g_tracked_apps[slot].proc = proc;
-    g_tracked_apps[slot].pid  = get_handle_koid(proc);
+    g_tracked_apps[slot].proc       = proc;
+    g_tracked_apps[slot].pid        = get_handle_koid(proc);
+    g_tracked_apps[slot].session_id = session_id;
     iris_memset(g_tracked_apps[slot].name, 0, sizeof(g_tracked_apps[slot].name));
     iris_memset(g_tracked_apps[slot].path, 0, sizeof(g_tracked_apps[slot].path));
     if (name) {
@@ -2104,11 +2106,19 @@ __attribute__((noreturn)) void _start(void* start_arg, void* vdso_base) {
             }
         }
 
-        zx_handle_t session_job = ZX_HANDLE_INVALID;
+        typedef struct user_session_slot {
+            bool        active;
+            uint32_t    session_id;
+            bool        is_guest;
+            char        username[64];
+            zx_handle_t job;
+        } user_session_slot_t;
+        user_session_slot_t sessions[8];
+        iris_memset(sessions, 0, sizeof(sessions));
+        for (size_t s = 0; s < 8; ++s) sessions[s].job = ZX_HANDLE_INVALID;
+        int      active_session  = -1;
+        uint32_t next_session_id = 1u;
         zx_handle_t proc_session_term = ZX_HANDLE_INVALID;
-        bool session_is_guest = false;
-        char session_username[64];
-        iris_memset(session_username, 0, sizeof(session_username));
 
         /* ======================================================================
          * Service Supervision & Graceful Shutdown Loop (Zircon Port — Zero Caps)
@@ -2207,40 +2217,46 @@ __attribute__((noreturn)) void _start(void* start_arg, void* vdso_base) {
                                 safe_username[3] = 'i'; safe_username[4] = 'n'; safe_username[5] = '\0';
                             }
 
-                            bool resuming_same_user = (session_job != ZX_HANDLE_INVALID &&
-                                                       session_is_guest == is_guest &&
-                                                       session_username[0] != '\0' &&
-                                                       iris_strcmp(session_username, safe_username) == 0);
-                            if (resuming_same_user) {
-                                if (opt_comp_cli != ZX_HANDLE_INVALID) {
-                                    g_zx_handle_close(opt_comp_cli);
+                            /* Find existing concurrent session for this user (fast user switching) */
+                            int existing_slot = -1;
+                            for (int s = 0; s < 8; ++s) {
+                                if (sessions[s].active && iris_strcmp(sessions[s].username, safe_username) == 0) {
+                                    existing_slot = s;
+                                    break;
                                 }
-                                log_status(STATUS_OKAY, "init", "Resumed existing session (user=%s).",
-                                           session_is_guest ? "guest" : session_username);
+                            }
+                            uint32_t assigned_sid = 0;
+                            if (existing_slot >= 0) {
+                                if (opt_comp_cli != ZX_HANDLE_INVALID) g_zx_handle_close(opt_comp_cli);
+                                active_session = existing_slot;
+                                assigned_sid   = sessions[existing_slot].session_id;
+                                log_status(STATUS_OKAY, "init", "Switched to existing concurrent session (user=%s, sid=%u).",
+                                           sessions[existing_slot].username, assigned_sid);
                             } else {
-                                if (proc_session_term != ZX_HANDLE_INVALID) {
-                                    stop_process_gracefully("terminal", &proc_session_term, NULL, true);
+                                int free_slot = -1;
+                                for (int s = 0; s < 8; ++s) {
+                                    if (!sessions[s].active) { free_slot = s; break; }
                                 }
-                                kill_and_wait_job(&session_job);
-
-                                session_is_guest = is_guest;
-                                iris_memset(session_username, 0, sizeof(session_username));
-                                iris_memcpy(session_username, safe_username, sizeof(session_username));
-
-                                if (g_zx_job_create && g_job_apps != ZX_HANDLE_INVALID) {
-                                    zx_status_t jst = g_zx_job_create(g_job_apps, 0, &session_job);
-                                    if (jst != ZX_OK) session_job = ZX_HANDLE_INVALID;
-                                }
-                                zx_handle_t term_job = (session_job != ZX_HANDLE_INVALID) ? session_job : g_job_apps;
-
-                                if (has_display && pty_client != ZX_HANDLE_INVALID &&
-                                    (opt_comp_cli != ZX_HANDLE_INVALID || comp_client != ZX_HANDLE_INVALID)) {
-                                    if (opt_comp_cli != ZX_HANDLE_INVALID) {
-                                        g_zx_handle_close(opt_comp_cli);
+                                if (free_slot >= 0) {
+                                    sessions[free_slot].active     = true;
+                                    sessions[free_slot].session_id = next_session_id++;
+                                    sessions[free_slot].is_guest   = is_guest;
+                                    iris_memset(sessions[free_slot].username, 0, sizeof(sessions[free_slot].username));
+                                    iris_memcpy(sessions[free_slot].username, safe_username, sizeof(sessions[free_slot].username));
+                                    sessions[free_slot].job        = ZX_HANDLE_INVALID;
+                                    if (g_zx_job_create && g_job_apps != ZX_HANDLE_INVALID) {
+                                        zx_status_t jst = g_zx_job_create(g_job_apps, 0, &sessions[free_slot].job);
+                                        if (jst != ZX_OK) sessions[free_slot].job = ZX_HANDLE_INVALID;
                                     }
-                                    /* Spawn standalone Wayland desktop shell (/System/Bin/shell) with
-                                     * per-user isolation arguments (--guest or --user <username>). */
-                                    {
+                                    active_session = free_slot;
+                                    assigned_sid   = sessions[free_slot].session_id;
+                                    zx_handle_t term_job = (sessions[free_slot].job != ZX_HANDLE_INVALID)
+                                                               ? sessions[free_slot].job
+                                                               : g_job_apps;
+
+                                    if (has_display && pty_client != ZX_HANDLE_INVALID &&
+                                        (opt_comp_cli != ZX_HANDLE_INVALID || comp_client != ZX_HANDLE_INVALID)) {
+                                        if (opt_comp_cli != ZX_HANDLE_INVALID) g_zx_handle_close(opt_comp_cli);
                                         zx_handle_t sh_fs  = request_fs_client_channel(fshost_client);
                                         zx_handle_t sh_net = request_net_client_channel(net_client);
                                         zx_handle_t sh_sys = create_sys_ctrl_client();
@@ -2254,21 +2270,25 @@ __attribute__((noreturn)) void _start(void* start_arg, void* vdso_base) {
                                         zx_status_t sst = spawn_vfs_binary(term_job, fshost_client, "shell", "/System/Bin/shell",
                                                                            1, sh_argv, sh_hnds, num_sh_hnds, &spawned_shell);
                                         if (sst == ZX_OK) {
-                                            track_session_app(spawned_shell, "Desktop Shell", "/System/Bin/shell");
-                                            log_status(STATUS_OKAY, "init", "Started standalone Wayland shell (user=%s).",
-                                                       session_is_guest ? "guest" : session_username);
+                                            track_session_app(spawned_shell, assigned_sid, "Desktop Shell", "/System/Bin/shell");
+                                            log_status(STATUS_OKAY, "init", "Started concurrent session (user=%s, sid=%u).",
+                                                       sessions[free_slot].username, assigned_sid);
                                         } else {
                                             if (spawned_shell != ZX_HANDLE_INVALID) g_zx_handle_close(spawned_shell);
                                             log_status(STATUS_WARN, "init", "Standalone /System/Bin/shell unavailable (status=%d).", sst);
                                         }
+                                    } else if (opt_comp_cli != ZX_HANDLE_INVALID) {
+                                        g_zx_handle_close(opt_comp_cli);
                                     }
                                 } else if (opt_comp_cli != ZX_HANDLE_INVALID) {
                                     g_zx_handle_close(opt_comp_cli);
                                 }
                             }
-                            iris_msg_hdr_t rep;
-                            iris_msg_hdr_init_reply(&rep, req, ZX_OK, 0);
-                            g_zx_channel_write(active_srv, 0, &rep, sizeof(rep), NULL, 0);
+                            uint8_t srep[sizeof(iris_msg_hdr_t) + sizeof(iris_sys_session_login_resp_t)] __attribute__((aligned(8)));
+                            iris_sys_session_login_resp_t* lrp = (iris_sys_session_login_resp_t*)(srep + sizeof(iris_msg_hdr_t));
+                            lrp->session_id = assigned_sid;
+                            iris_msg_hdr_init_reply((iris_msg_hdr_t*)srep, req, ZX_OK, sizeof(iris_sys_session_login_resp_t));
+                            g_zx_channel_write(active_srv, 0, srep, sizeof(srep), NULL, 0);
                         } else if (req->opcode == IRIS_SYS_OP_SPAWN_APP) {
                             zx_handle_t opt_comp_cli = (ah >= 1u) ? in_hnds[0] : ZX_HANDLE_INVALID;
                             for (uint32_t hi = 1u; hi < ah && hi < 4u; ++hi) {
@@ -2278,7 +2298,19 @@ __attribute__((noreturn)) void _start(void* start_arg, void* vdso_base) {
                             ah = 0;
 
                             zx_status_t spawn_st = ZX_ERR_INVALID_ARGS;
-                            zx_handle_t target_job = (session_job != ZX_HANDLE_INVALID) ? session_job : g_job_apps;
+                            zx_handle_t cur_sjob = (active_session >= 0 && sessions[active_session].active)
+                                                       ? sessions[active_session].job
+                                                       : ZX_HANDLE_INVALID;
+                            uint32_t    cur_sid  = (active_session >= 0 && sessions[active_session].active)
+                                                       ? sessions[active_session].session_id
+                                                       : 0u;
+                            bool        session_is_guest = (active_session >= 0 && sessions[active_session].active)
+                                                               ? sessions[active_session].is_guest
+                                                               : false;
+                            const char* session_username = (active_session >= 0 && sessions[active_session].active)
+                                                               ? sessions[active_session].username
+                                                               : "admin";
+                            zx_handle_t target_job = (cur_sjob != ZX_HANDLE_INVALID) ? cur_sjob : g_job_apps;
                             iris_sys_mem_stats_t mem_stats;
                             bool low_mem = query_kmem_stats(&mem_stats) &&
                                            (mem_stats.free_bytes < mem_stats.low_mem_threshold);
@@ -2325,7 +2357,7 @@ __attribute__((noreturn)) void _start(void* start_arg, void* vdso_base) {
                                                                  sys_ctrl_cli, net_client, opt_comp_cli, safe_app_id, safe_bin_path,
                                                                  session_is_guest, session_username, &spawned_proc);
                                     if (spawn_st == ZX_OK) {
-                                        track_session_app(spawned_proc, safe_app_id, safe_bin_path);
+                                        track_session_app(spawned_proc, cur_sid, safe_app_id, safe_bin_path);
                                     } else {
                                         if (spawned_proc != ZX_HANDLE_INVALID) g_zx_handle_close(spawned_proc);
                                         log_status(STATUS_FAIL, "init", "Failed to start %s (%s, status=%d).",
@@ -2344,9 +2376,13 @@ __attribute__((noreturn)) void _start(void* start_arg, void* vdso_base) {
                             ah = 0;
                             uint8_t rep_buf[sizeof(iris_msg_hdr_t) + 32 * sizeof(iris_sys_app_info_t)] __attribute__((aligned(8)));
                             iris_sys_app_info_t* out_list = (iris_sys_app_info_t*)(rep_buf + sizeof(iris_msg_hdr_t));
+                            uint32_t active_sid = (active_session >= 0 && sessions[active_session].active)
+                                                      ? sessions[active_session].session_id
+                                                      : 0u;
                             uint32_t count = 0;
                             for (size_t ta = 0; ta < g_tracked_apps_cap && count < 32u; ++ta) {
-                                if (g_tracked_apps[ta].proc != ZX_HANDLE_INVALID) {
+                                if (g_tracked_apps[ta].proc != ZX_HANDLE_INVALID &&
+                                    (active_sid == 0u || g_tracked_apps[ta].session_id == active_sid)) {
                                     out_list[count].pid = g_tracked_apps[ta].pid;
                                     iris_memcpy(out_list[count].name, g_tracked_apps[ta].name, sizeof(out_list[count].name));
                                     iris_memcpy(out_list[count].path, g_tracked_apps[ta].path, sizeof(out_list[count].path));
@@ -2450,20 +2486,44 @@ __attribute__((noreturn)) void _start(void* start_arg, void* vdso_base) {
                             g_zx_channel_write(active_srv, 0, rep_buf,
                                                (uint32_t)(sizeof(iris_msg_hdr_t) + sizeof(iris_sys_cpu_stats_t)),
                                                NULL, 0);
+                        } else if (req->opcode == IRIS_SYS_OP_LIST_SESSIONS) {
+                            for (uint32_t hi = 0; hi < ah && hi < 4u; ++hi) {
+                                if (in_hnds[hi] != ZX_HANDLE_INVALID) g_zx_handle_close(in_hnds[hi]);
+                                in_hnds[hi] = ZX_HANDLE_INVALID;
+                            }
+                            ah = 0;
+                            uint8_t sbuf[sizeof(iris_msg_hdr_t) + sizeof(iris_sys_session_list_resp_t)] __attribute__((aligned(8)));
+                            iris_sys_session_list_resp_t* sr = (iris_sys_session_list_resp_t*)(sbuf + sizeof(iris_msg_hdr_t));
+                            iris_memset(sr, 0, sizeof(*sr));
+                            sr->active_session_id = (active_session >= 0 && sessions[active_session].active)
+                                                        ? sessions[active_session].session_id
+                                                        : 0u;
+                            for (int s = 0; s < 8; ++s) {
+                                if (!sessions[s].active) continue;
+                                iris_sys_session_info_t* dst = &sr->sessions[sr->count++];
+                                dst->session_id = sessions[s].session_id;
+                                dst->is_guest   = sessions[s].is_guest ? 1u : 0u;
+                                for (size_t k = 0; k < sizeof(dst->username) - 1 && sessions[s].username[k] != '\0'; ++k) {
+                                    dst->username[k] = sessions[s].username[k];
+                                }
+                            }
+                            iris_msg_hdr_init_reply((iris_msg_hdr_t*)sbuf, req, ZX_OK, sizeof(iris_sys_session_list_resp_t));
+                            g_zx_channel_write(active_srv, 0, sbuf, sizeof(sbuf), NULL, 0);
                         } else if (req->opcode == IRIS_SYS_OP_SWITCH_USER) {
                             for (uint32_t hi = 0; hi < ah && hi < 4u; ++hi) {
                                 if (in_hnds[hi] != ZX_HANDLE_INVALID) g_zx_handle_close(in_hnds[hi]);
                                 in_hnds[hi] = ZX_HANDLE_INVALID;
                             }
                             ah = 0;
-                            /* Keep current session_job & apps alive while showing login screen */
+                            /* Keep ALL active user sessions alive while showing login screen */
                             if (comp_client != ZX_HANDLE_INVALID && g_zx_channel_write) {
                                 iris_msg_hdr_t lreq;
                                 iris_msg_hdr_init(&lreq, IRIS_PROTO_COMPOSITOR, IRIS_COMPOSITOR_OP_SHOW_LOGIN, 0x7101u, 0);
                                 g_zx_channel_write(comp_client, 0, &lreq, sizeof(lreq), NULL, 0);
                             }
                             log_status(STATUS_INFO, "init", "Switched to login screen (keeping user=%s signed in).",
-                                       session_is_guest ? "guest" : (session_username[0] ? session_username : "none"));
+                                       (active_session >= 0 && sessions[active_session].active)
+                                           ? sessions[active_session].username : "none");
                             iris_msg_hdr_t rep;
                             iris_msg_hdr_init_reply(&rep, req, ZX_OK, 0);
                             g_zx_channel_write(active_srv, 0, &rep, sizeof(rep), NULL, 0);
@@ -2476,12 +2536,14 @@ __attribute__((noreturn)) void _start(void* start_arg, void* vdso_base) {
                             if (proc_session_term != ZX_HANDLE_INVALID) {
                                 stop_process_gracefully("terminal", &proc_session_term, NULL, true);
                             }
-                            if (session_job != ZX_HANDLE_INVALID) {
-                                kill_and_wait_job(&session_job);
-                                log_status(STATUS_OKAY, "init", "Terminated session processes on logout.");
+                            if (active_session >= 0 && sessions[active_session].active) {
+                                kill_and_wait_job(&sessions[active_session].job);
+                                log_status(STATUS_OKAY, "init", "Logged out user=%s (sid=%u).",
+                                           sessions[active_session].username, sessions[active_session].session_id);
+                                sessions[active_session].active = false;
+                                sessions[active_session].username[0] = '\0';
+                                active_session = -1;
                             }
-                            session_is_guest = false;
-                            iris_memset(session_username, 0, sizeof(session_username));
                             send_fshost_user_logout(fshost_client);
                             if (comp_client != ZX_HANDLE_INVALID && g_zx_channel_write) {
                                 iris_msg_hdr_t lreq;
@@ -2695,7 +2757,11 @@ __attribute__((noreturn)) void _start(void* start_arg, void* vdso_base) {
             if (proc_session_term != ZX_HANDLE_INVALID) {
                 stop_process_gracefully("terminal", &proc_session_term, NULL, true);
             }
-            kill_and_wait_job(&session_job);
+            for (int s = 0; s < 8; ++s) {
+                if (sessions[s].job != ZX_HANDLE_INVALID) {
+                    kill_and_wait_job(&sessions[s].job);
+                }
+            }
             if (g_job_apps != ZX_HANDLE_INVALID && g_job_apps != g_root_job && g_zx_task_kill) {
                 g_zx_task_kill(g_job_apps);
                 if (g_zx_object_wait_one) {

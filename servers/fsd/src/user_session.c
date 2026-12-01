@@ -823,10 +823,6 @@ zx_status_t user_session_login(struct uufsd* data_disk,
                                iris_user_session_state_t* state) {
     if (!data_disk || !req || !state) return ZX_ERR_INVALID_ARGS;
 
-    if (state->session_active) {
-        user_session_logout(data_disk, crypt_ch, state);
-    }
-
     iris_fs_user_list_resp_t list;
     zx_status_t st = user_session_list_users(data_disk, &list);
     if (st != ZX_OK) return st;
@@ -848,18 +844,30 @@ zx_status_t user_session_login(struct uufsd* data_disk,
     }
     if (!profile) return ZX_ERR_NOT_FOUND;
 
-    /* Ephemeral account policy (e.g. Guest): mount clean wiped RAMFS home */
+    /* Ephemeral account policy (e.g. Guest): preserve any concurrently mounted persistent vault! */
     if (profile->policy_flags & IRIS_USER_POLICY_EPHEMERAL_HOME) {
-        ramfs_reset_guest();
+        if (!state->guest_active) {
+            ramfs_reset_guest();
+            state->guest_active = true;
+        }
         state->session_active = true;
         state->is_guest       = true;
-        state->crypt_slot_id  = 0;
         state->active_profile = *profile;
         snprintf(state->active_user, sizeof(state->active_user), "%s", profile->username);
         return ZX_OK;
     }
 
     if (profile->vault_path[0] == '\0') return ZX_ERR_NOT_FOUND;
+
+    /* Fast path: switching back to an already-unlocked concurrent persistent user */
+    bool already_mounted = (state->vault_mounted && strcmp(state->vault_user, profile->username) == 0);
+    if (!already_mounted && state->vault_mounted) {
+        /* Unmount previous persistent vault before mounting a different persistent user */
+        bool saved_guest = state->guest_active;
+        state->is_guest = false;
+        user_session_logout(data_disk, crypt_ch, state);
+        state->guest_active = saved_guest;
+    }
 
     ufs_ino_t vault_ino = 0;
     st = ufs2_lookup_abs(data_disk, profile->vault_path, &vault_ino);
@@ -910,6 +918,24 @@ zx_status_t user_session_login(struct uufsd* data_disk,
     if (act_bytes < sizeof(rep_buf)) return ZX_ERR_IO;
 
     const iris_crypt_user_slot_msg_t* smsg = (const iris_crypt_user_slot_msg_t*)(rep_buf + sizeof(iris_msg_hdr_t));
+    if (already_mounted) {
+        /* Password verified! Release temporary slot and keep existing mounted vault & open FDs intact. */
+        uint8_t lbuf[sizeof(iris_msg_hdr_t) + sizeof(iris_crypt_user_slot_msg_t)] __attribute__((aligned(8)));
+        iris_msg_hdr_init((iris_msg_hdr_t*)lbuf, IRIS_PROTO_CRYPT, IRIS_CRYPT_OP_LOCK_USER, 9550u,
+                          sizeof(iris_crypt_user_slot_msg_t));
+        ((iris_crypt_user_slot_msg_t*)(lbuf + sizeof(iris_msg_hdr_t)))->slot_id = smsg->slot_id;
+        zx_channel_write(crypt_ch, 0, lbuf, sizeof(lbuf), NULL, 0);
+        zx_signals_t lobs = 0;
+        if (zx_object_wait_one(crypt_ch, ZX_CHANNEL_READABLE, zx_clock_get_monotonic() + 2000000000ULL, &lobs) == ZX_OK) {
+            uint8_t lrep[64]; uint32_t lab = 0, lah = 0;
+            zx_channel_read(crypt_ch, 0, lrep, NULL, sizeof(lrep), 0, &lab, &lah);
+        }
+        state->session_active = true;
+        state->is_guest       = false;
+        state->active_profile = *profile;
+        snprintf(state->active_user, sizeof(state->active_user), "%s", profile->username);
+        return ZX_OK;
+    }
     g_vault_slot_id = smsg->slot_id;
 
     uint64_t logical_sectors = (g_vault_file_size / 512u) - 8u;
@@ -939,6 +965,8 @@ zx_status_t user_session_login(struct uufsd* data_disk,
 
     state->session_active = true;
     state->is_guest       = false;
+    state->vault_mounted  = true;
+    snprintf(state->vault_user, sizeof(state->vault_user), "%s", profile->username);
     state->crypt_slot_id  = g_vault_slot_id;
     state->active_profile = *profile;
     snprintf(state->active_user, sizeof(state->active_user), "%s", profile->username);
@@ -953,11 +981,14 @@ zx_status_t user_session_logout(struct uufsd* data_disk,
 
     if (state->is_guest) {
         ramfs_reset_guest();
-    } else {
+        state->guest_active = false;
+    } else if (state->vault_mounted) {
         if (state->ufs_user.d_fs.fs_magic == FS_UFS2_MAGIC) {
             cgwrite1(&state->ufs_user, 0);
             sbwrite(&state->ufs_user, 0);
         }
+        state->vault_mounted = false;
+        state->vault_user[0] = '\0';
         iris_ufs_unregister_device(DEV_ID_USER_VAULT);
 
         if (crypt_ch != ZX_HANDLE_INVALID) {
@@ -983,16 +1014,16 @@ zx_status_t user_session_logout(struct uufsd* data_disk,
         memset(g_vault_lbn_frags, 0, sizeof(g_vault_lbn_frags));
         g_vault_num_blocks = 0;
         g_vault_file_size  = 0;
+        state->crypt_slot_id = 0;
     }
 
     state->session_active = false;
     state->is_guest       = false;
-    state->crypt_slot_id  = 0;
     state->active_user[0] = '\0';
     return ZX_OK;
 }
 
 struct uufsd* user_session_get_disk(iris_user_session_state_t* state) {
-    if (!state || !state->session_active || state->is_guest) return NULL;
+    if (!state || !state->vault_mounted) return NULL;
     return &state->ufs_user;
 }
