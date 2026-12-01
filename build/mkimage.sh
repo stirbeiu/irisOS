@@ -118,9 +118,8 @@ fi
             -e "bin/iris_crypt=${BUILD_DIR}/bin/iris_crypt" \
             -e "bin/iris_fshost=${BUILD_DIR}/bin/iris_fshost" \
             -e "bin/iris_pty=${BUILD_DIR}/bin/iris_pty" \
-            -e "resources/eye_dark.svg=${ROOT_DIR}/resources/icons/eye_dark.svg" \
-            -e "resources/light_text_vertical.svg=${ROOT_DIR}/resources/icons/light_text_vertical.svg" \
-            -e "resources/InterDisplay-Regular.otf=${ROOT_DIR}/resources/fonts/InterDisplay-Regular.otf" \
+            -e "resources/FiraSans-Regular.ttf=${ROOT_DIR}/resources/fonts/FiraSans-Regular.ttf" \
+            -e "resources/InstrumentSerif-Regular.ttf=${ROOT_DIR}/resources/fonts/InstrumentSerif-Regular.ttf" \
             -e "resources/MaterialIcons-Regular.ttf=${ROOT_DIR}/resources/fonts/MaterialIcons-Regular.ttf"
 
 cp -f "${IRIS_ZBI_A}" "${IRIS_ZBI_B}"

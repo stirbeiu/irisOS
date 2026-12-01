@@ -290,6 +290,7 @@ extern uint32_t          g_boot_stage;
 zx_status_t init_font_subsystem(void);
 zx_status_t init_material_icons_from_memory(const uint8_t* ttf_bytes, size_t len);
 zx_status_t init_ui_font_from_memory(const uint8_t* otf_bytes, size_t len);
+zx_status_t init_display_font_from_memory(const uint8_t* ttf_bytes, size_t len);
 void font_flush_glyph_cache(void);
 void cleanup_font_subsystem(void);
 void draw_string_8x8(uint32_t* pixels, uint32_t buf_w, uint32_t buf_h,

@@ -46,14 +46,17 @@ static void load_boot_splash_assets_from_vmo(void) {
             uint32_t rec_sz = (uint32_t)((sizeof(iris_bootfs_dirent_t) + de->name_len + 3u) & ~3u);
             if (rec_sz == 0 || off + rec_sz > end) break;
             if (de->data_off + de->data_len <= bsize) {
-                if (strcmp(de->name, "resources/light_text_vertical.svg") == 0) {
-                    set_boot_splash_eye_svg((const char*)(base + de->data_off), de->data_len);
-                    log_status(STATUS_OKAY, "displayd", "Loaded boot logo SVG (%u bytes).", de->data_len);
-                } else if (strcmp(de->name, "resources/InterDisplay-Regular.otf") == 0) {
-                    uint8_t* otf_copy = (uint8_t*)malloc(de->data_len);
-                    if (otf_copy) {
-                        memcpy(otf_copy, base + de->data_off, de->data_len);
-                        init_ui_font_from_memory(otf_copy, de->data_len);
+                if (strcmp(de->name, "resources/FiraSans-Regular.ttf") == 0) {
+                    uint8_t* copy = (uint8_t*)malloc(de->data_len);
+                    if (copy) {
+                        memcpy(copy, base + de->data_off, de->data_len);
+                        init_ui_font_from_memory(copy, de->data_len);
+                    }
+                } else if (strcmp(de->name, "resources/InstrumentSerif-Regular.ttf") == 0) {
+                    uint8_t* copy = (uint8_t*)malloc(de->data_len);
+                    if (copy) {
+                        memcpy(copy, base + de->data_off, de->data_len);
+                        init_display_font_from_memory(copy, de->data_len);
                     }
                 } else if (strcmp(de->name, "resources/MaterialIcons-Regular.ttf") == 0) {
                     uint8_t* ttf_copy = (uint8_t*)malloc(de->data_len);
@@ -203,7 +206,11 @@ static void on_wl_surface_commit(void* user, const wl_srv_surface_info_t* surf,
         le->exclusive_zone = surf->exclusive_zone;
         le->x = (surf->anchor & ZWLR_ANCHOR_LEFT) ? 0 : (int32_t)(g_fb_width - surf->width) / 2;
         if (surf->anchor & ZWLR_ANCHOR_BOTTOM) {
-            le->y = (int32_t)g_fb_height - (int32_t)surf->height;
+            /* Overlay layers anchored bottom (e.g. Start menu) sit cleanly ABOVE the taskbar */
+            int32_t bottom_offset = (surf->layer == ZWLR_LAYER_OVERLAY && surf->exclusive_zone == 0)
+                                        ? (int32_t)UI_TASKBAR_H
+                                        : 0;
+            le->y = (int32_t)g_fb_height - bottom_offset - (int32_t)surf->height;
         } else if (surf->anchor & ZWLR_ANCHOR_TOP) {
             le->y = 0;
         } else {

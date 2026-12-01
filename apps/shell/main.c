@@ -316,24 +316,24 @@ static void show_transition_screen_and_send(const char* message, uint32_t sys_op
         int32_t cx = (int32_t)curtain.w / 2;
         int32_t cy = (int32_t)curtain.h / 2;
 
-        /* Spin Metro loading circle for 1.5s (power) or 1.0s (log off) at ~25 FPS */
+        /* Spin Metro loading circle on full-screen Metro Cobalt for 1.5s (power) or 1.0s (log off) */
         int frames = is_power_off ? 38 : 25;
         for (int f = 0; f < frames; ++f) {
-            fill_rect(curtain.backbuf, curtain.w, curtain.h, 0, 0, curtain.w, curtain.h, UI_COLOR_BG_SURFACE);
-            /* Draw 5 trailing dots orbiting around (cx, cy - 34) */
+            fill_rect(curtain.backbuf, curtain.w, curtain.h, 0, 0, curtain.w, curtain.h, UI_COLOR_ACCENT);
+            /* Draw 5 trailing white dots orbiting around (cx, cy - 34) */
             for (int d = 0; d < 5; ++d) {
                 int idx = (f - d + 120) % 12;
                 int32_t rad = (d == 0) ? 4 : ((d < 3) ? 3 : 2);
-                uint32_t col = (d == 0) ? UI_COLOR_ACCENT :
-                               (d == 1) ? 0xFF3385D0u :
-                               (d == 2) ? 0xFF66A3E0u :
-                               (d == 3) ? 0xFF99C2ECu : 0xFFCCDFF5u;
+                uint32_t col = (d == 0) ? 0xFFFFFFFFu :
+                               (d == 1) ? 0xFFD9EBFAu :
+                               (d == 2) ? 0xFFB3D6F5u :
+                               (d == 3) ? 0xFF80BCEEu : 0xFF4DA3E8u;
                 draw_filled_circle(curtain.backbuf, curtain.w, curtain.h,
                                    cx + k_dx[idx], (cy - 34) + k_dy[idx], rad, col);
             }
             draw_text(curtain.backbuf, curtain.w, curtain.h, title_face,
                       UI_FONT_SIZE_DISPLAY, cx - tw / 2, cy + 8,
-                      message, UI_COLOR_TEXT_PRIMARY);
+                      message, 0xFFFFFFFFu);
             shm_surface_commit(&curtain);
             wl_display_roundtrip(g_dpy);
             zx_nanosleep(zx_deadline_after(40000000ULL)); /* 40ms */
@@ -370,8 +370,14 @@ static void request_spawn_app(const char* app_id, const char* bin_path) {
 }
 
 /* ==============================================================================
- * Light Metro Taskbar & Launcher Rendering
+ * Modern UI (Metro) Taskbar & Start Menu Rendering
  * ============================================================================== */
+
+#define METRO_BAR_BG          0xFF101216u
+#define METRO_BAR_HOVER       0xFF232832u
+#define METRO_MENU_BG         0xFF171B22u
+#define METRO_MENU_BORDER     0xFF2B313Cu
+#define METRO_TILE_COBALT     0xFF0078D7u
 
 static void render_bar(void) {
     if (!g_bar.backbuf) return;
@@ -379,42 +385,35 @@ static void render_bar(void) {
     uint32_t h = g_bar.h;
     uint32_t* buf = g_bar.backbuf;
 
-    /* Flat Light Metro surface + crisp 1px top border */
-    fill_rect(buf, w, h, 0, 0, w, h, UI_COLOR_BG_SURFACE);
-    fill_rect(buf, w, h, 0, 0, w, UI_BORDER_PX, UI_COLOR_BORDER);
+    /* Authentic Modern UI flat dark taskbar */
+    fill_rect(buf, w, h, 0, 0, w, h, METRO_BAR_BG);
 
-    /* Left: Apps Launcher button (x = 0..84) */
-    bool hover_apps = (g_bar_hover_zone == 1);
-    if (g_launcher_open || hover_apps) {
-        fill_rect(buf, w, h, 0, 1, 84, h - 1, g_launcher_open ? UI_COLOR_ACCENT : UI_COLOR_BG_HOVER);
+    /* Left: 48px Start button (4-tile Metro grid icon, Cobalt on hover/open) */
+    bool hover_start = (g_bar_hover_zone == 1);
+    if (g_launcher_open || hover_start) {
+        fill_rect(buf, w, h, 0, 0, 48, h, g_launcher_open ? METRO_TILE_COBALT : METRO_BAR_HOVER);
     }
-    uint32_t apps_fg = g_launcher_open ? UI_COLOR_ACCENT_TEXT : UI_COLOR_TEXT_PRIMARY;
-    draw_icon(buf, w, h, ICON_APPS, 18, 12, 13, apps_fg);
-    draw_text(buf, w, h, g_face_bold ? g_face_bold : g_face_sans,
-              UI_FONT_SIZE_BODY, 36, 14, "Apps", apps_fg);
+    draw_icon(buf, w, h, ICON_APPS, 20, 14, 12, 0xFFFFFFFFu);
 
-    /* Center: Pinned Terminal button */
-    int32_t term_x = (int32_t)(w / 2u) - 52;
+    /* Left-adjacent pinned Terminal button (x = 52..100) */
     bool hover_term = (g_bar_hover_zone == 2);
     if (hover_term) {
-        fill_rect(buf, w, h, term_x, 1, 104, h - 1, UI_COLOR_BG_HOVER);
+        fill_rect(buf, w, h, 52, 0, 48, h, METRO_BAR_HOVER);
     }
-    draw_icon(buf, w, h, ICON_TERMINAL, 18, term_x + 10, 13, UI_COLOR_TEXT_PRIMARY);
-    draw_text(buf, w, h, g_face_sans, UI_FONT_SIZE_BODY, term_x + 34, 14, "Terminal", UI_COLOR_TEXT_PRIMARY);
-    fill_rect(buf, w, h, term_x + 16, (int32_t)h - UI_ACCENT_BAR_H, 72, UI_ACCENT_BAR_H, UI_COLOR_ACCENT);
+    draw_icon(buf, w, h, ICON_TERMINAL, 20, 66, 12, 0xFFFFFFFFu);
+    fill_rect(buf, w, h, 56, (int32_t)h - 2, 40, 2, METRO_TILE_COBALT);
 
-    /* Right: Live Network indicator + Clock & Date (Fira Sans Condensed) */
-    int32_t net_x = (int32_t)w - 118;
-    draw_icon(buf, w, h, ICON_NETWORK, 18, net_x, 13,
-              g_net_online ? UI_COLOR_TEXT_PRIMARY : UI_COLOR_DANGER);
+    /* Right: Live Network indicator + crisp 2-line white Clock & Date */
+    int32_t net_x = (int32_t)w - 114;
+    draw_icon(buf, w, h, ICON_NETWORK, 18, net_x, 13, 0xFFFFFFFFu);
     fill_rect(buf, w, h, net_x + 15, 11, 5, 5,
               g_net_online ? UI_COLOR_SUCCESS : UI_COLOR_DANGER);
 
-    int32_t clk_x = (int32_t)w - 84;
+    int32_t clk_x = (int32_t)w - 82;
     draw_text(buf, w, h, g_face_bold ? g_face_bold : g_face_cond,
-              UI_FONT_SIZE_CAPTION, clk_x, 8, g_time_str, UI_COLOR_TEXT_PRIMARY);
+              UI_FONT_SIZE_CAPTION, clk_x, 8, g_time_str, 0xFFFFFFFFu);
     draw_text(buf, w, h, g_face_cond ? g_face_cond : g_face_sans,
-              11, clk_x, 23, g_date_str, UI_COLOR_TEXT_SECONDARY);
+              11, clk_x, 23, g_date_str, 0xFFB8C0CCu);
 
     shm_surface_commit(&g_bar);
 }
@@ -425,36 +424,38 @@ static void render_launcher(void) {
     uint32_t h = g_launcher.h;
     uint32_t* buf = g_launcher.backbuf;
 
-    fill_rect(buf, w, h, 0, 0, w, h, UI_COLOR_BG_CANVAS);
-    fill_rect(buf, w, h, 0, 0, w, 1, UI_COLOR_BORDER);
-    fill_rect(buf, w, h, 0, (int32_t)h - 1, w, 1, UI_COLOR_BORDER);
-    fill_rect(buf, w, h, 0, 0, 1, h, UI_COLOR_BORDER);
-    fill_rect(buf, w, h, (int32_t)w - 1, 0, 1, h, UI_COLOR_BORDER);
+    /* Modern UI Start Menu (500x340) sitting cleanly ABOVE the taskbar */
+    fill_rect(buf, w, h, 0, 0, w, h, METRO_MENU_BG);
+    fill_rect(buf, w, h, 0, 0, w, 1, METRO_MENU_BORDER);
+    fill_rect(buf, w, h, (int32_t)w - 1, 0, 1, h, METRO_MENU_BORDER);
 
-    /* Instrument Serif display title */
-    draw_text(buf, w, h, g_face_disp ? g_face_disp : g_face_bold,
-              28, 20, 16, "Applications", UI_COLOR_TEXT_PRIMARY);
+    /* Left Rail (x = 0..210): Most used + Power actions */
+    draw_text(buf, w, h, g_face_sans, 12, 16, 18, "Most used", 0xFF9AA3B2u);
 
-    /* Terminal app row (y = 68..108) */
-    fill_rect(buf, w, h, 16, 68, w - 32, 40, UI_COLOR_BG_SURFACE);
-    draw_icon(buf, w, h, ICON_TERMINAL, 20, 26, 78, UI_COLOR_ACCENT);
-    draw_text(buf, w, h, g_face_bold ? g_face_bold : g_face_sans,
-              UI_FONT_SIZE_BODY, 56, 74, "Terminal", UI_COLOR_TEXT_PRIMARY);
-    draw_text(buf, w, h, g_face_sans,
-              11, 56, 91, "Command line & shell", UI_COLOR_TEXT_SECONDARY);
+    /* Terminal list row with 28x28 Metro Cobalt square icon badge (y = 44..84) */
+    fill_rect(buf, w, h, 16, 48, 28, 28, METRO_TILE_COBALT);
+    draw_icon(buf, w, h, ICON_TERMINAL, 16, 22, 54, 0xFFFFFFFFu);
+    draw_text(buf, w, h, g_face_sans, UI_FONT_SIZE_BODY, 54, 55, "Terminal", 0xFFFFFFFFu);
 
-    /* Bottom Power bar (y = h - 48..h) */
-    fill_rect(buf, w, h, 1, (int32_t)h - 48, w - 2, 47, UI_COLOR_BG_SURFACE);
-    fill_rect(buf, w, h, 1, (int32_t)h - 48, w - 2, 1, UI_COLOR_BORDER);
+    /* Bottom Left Rail Power Actions (y = h - 120..h) */
+    fill_rect(buf, w, h, 16, (int32_t)h - 124, 178, 1, METRO_MENU_BORDER);
 
-    draw_icon(buf, w, h, ICON_LOGOUT, 16, 16, (int32_t)h - 33, UI_COLOR_TEXT_PRIMARY);
-    draw_text(buf, w, h, g_face_sans, 12, 36, (int32_t)h - 32, "Log off", UI_COLOR_TEXT_PRIMARY);
+    draw_icon(buf, w, h, ICON_LOGOUT, 18, 16, (int32_t)h - 108, 0xFFFFFFFFu);
+    draw_text(buf, w, h, g_face_sans, UI_FONT_SIZE_BODY, 46, (int32_t)h - 106, "Log off", 0xFFFFFFFFu);
 
-    draw_icon(buf, w, h, ICON_RESTART, 16, 108, (int32_t)h - 33, UI_COLOR_TEXT_PRIMARY);
-    draw_text(buf, w, h, g_face_sans, 12, 128, (int32_t)h - 32, "Restart", UI_COLOR_TEXT_PRIMARY);
+    draw_icon(buf, w, h, ICON_RESTART, 18, 16, (int32_t)h - 72, 0xFFFFFFFFu);
+    draw_text(buf, w, h, g_face_sans, UI_FONT_SIZE_BODY, 46, (int32_t)h - 70, "Restart", 0xFFFFFFFFu);
 
-    draw_icon(buf, w, h, ICON_POWER, 16, 200, (int32_t)h - 33, UI_COLOR_DANGER);
-    draw_text(buf, w, h, g_face_sans, 12, 220, (int32_t)h - 32, "Shut down", UI_COLOR_DANGER);
+    draw_icon(buf, w, h, ICON_POWER, 18, 16, (int32_t)h - 36, 0xFFFFFFFFu);
+    draw_text(buf, w, h, g_face_sans, UI_FONT_SIZE_BODY, 46, (int32_t)h - 34, "Shut down", 0xFFFFFFFFu);
+
+    /* Right Tile Grid (x = 220..w): Authentic Flat Metro Live Tiles */
+    draw_text(buf, w, h, g_face_sans, 13, 228, 18, "Applications", 0xFFFFFFFFu);
+
+    /* 100x100 Cobalt Blue Terminal Metro Tile (x = 228..328, y = 48..148) */
+    fill_rect(buf, w, h, 228, 48, 100, 100, METRO_TILE_COBALT);
+    draw_icon(buf, w, h, ICON_TERMINAL, 34, 261, 74, 0xFFFFFFFFu);
+    draw_text(buf, w, h, g_face_sans, 12, 236, 126, "Terminal", 0xFFFFFFFFu);
 
     shm_surface_commit(&g_launcher);
 }
@@ -464,7 +465,7 @@ static void toggle_launcher(void) {
         shm_surface_destroy(&g_launcher);
         g_launcher_open = false;
     } else {
-        if (shm_surface_create(&g_launcher, 300u, 220u, ZWLR_LAYER_OVERLAY,
+        if (shm_surface_create(&g_launcher, 500u, 340u, ZWLR_LAYER_OVERLAY,
                                ZWLR_ANCHOR_LEFT | ZWLR_ANCHOR_BOTTOM, 0, "launcher")) {
             g_launcher_open = true;
             render_launcher();
@@ -489,9 +490,8 @@ static void on_pointer_motion(void* user, uint32_t sid, int32_t x, int32_t y) {
     (void)user; (void)y;
     int new_zone = 0;
     if (sid == g_bar.surface_id) {
-        int32_t term_x = (int32_t)(g_bar.w / 2u) - 52;
-        if (x >= 0 && x < 84) new_zone = 1;
-        else if (x >= term_x && x < term_x + 104) new_zone = 2;
+        if (x >= 0 && x < 48) new_zone = 1;
+        else if (x >= 52 && x < 100) new_zone = 2;
     }
     if (new_zone != g_bar_hover_zone) {
         g_bar_hover_zone = new_zone;
@@ -505,28 +505,30 @@ static void on_pointer_button(void* user, uint32_t sid, uint32_t button, uint32_
     if (state != 1u) return;
 
     if (sid == g_bar.surface_id) {
-        if (x >= 0 && x < 84) {
+        if (x >= 0 && x < 48) {
             toggle_launcher();
             return;
         }
-        int32_t term_x = (int32_t)(g_bar.w / 2u) - 52;
-        if (x >= term_x && x < term_x + 104) {
+        if (x >= 52 && x < 100) {
             if (g_launcher_open) toggle_launcher();
             request_spawn_app("terminal", "/System/Bin/terminal");
             return;
         }
     } else if (g_launcher_open && sid == g_launcher.surface_id) {
-        if (y >= 68 && y < 108) {
+        /* Left rail Terminal row or Right grid Terminal Metro tile */
+        if ((x < 210 && y >= 42 && y < 86) || (x >= 228 && x < 328 && y >= 48 && y < 148)) {
             toggle_launcher();
             request_spawn_app("terminal", "/System/Bin/terminal");
             return;
         }
-        if (y >= (int32_t)g_launcher.h - 48) {
-            if (x < 100) {
+        /* Left rail Power actions */
+        if (x < 210) {
+            int32_t h = (int32_t)g_launcher.h;
+            if (y >= h - 116 && y < h - 80) {
                 show_transition_screen_and_send("Logging off...", IRIS_SYS_OP_SESSION_LOGOUT);
-            } else if (x < 192) {
+            } else if (y >= h - 80 && y < h - 44) {
                 show_transition_screen_and_send("Restarting...", IRIS_SYS_OP_REBOOT);
-            } else {
+            } else if (y >= h - 44 && y < h) {
                 show_transition_screen_and_send("Shutting down...", IRIS_SYS_OP_SHUTDOWN);
             }
         }

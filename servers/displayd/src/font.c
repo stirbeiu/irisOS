@@ -370,6 +370,21 @@ zx_status_t init_ui_font_from_memory(const uint8_t* otf_bytes, size_t len) {
     return ZX_OK;
 }
 
+zx_status_t init_display_font_from_memory(const uint8_t* ttf_bytes, size_t len) {
+    if (!ttf_bytes || len == 0) return ZX_ERR_INVALID_ARGS;
+    if (!g_ft_lib && FT_Init_FreeType(&g_ft_lib) != 0) {
+        return ZX_ERR_INTERNAL;
+    }
+    FT_Face face = NULL;
+    if (FT_New_Memory_Face(g_ft_lib, ttf_bytes, (FT_Long)len, 0, &face) != 0) {
+        return ZX_ERR_IO;
+    }
+    g_family_faces[FONT_FAMILY_INSTRUMENT_SERIF][0] = face;
+    g_family_faces[FONT_FAMILY_INSTRUMENT_SERIF][1] = face;
+    font_flush_glyph_cache();
+    return ZX_OK;
+}
+
 zx_status_t init_font_subsystem(void) {
     if (!g_ft_lib && FT_Init_FreeType(&g_ft_lib) != 0) {
         log_status(STATUS_FAIL, "displayd", "Failed to initialize FreeType 2 engine.");

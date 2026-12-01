@@ -648,69 +648,7 @@ zx_status_t connect_to_virtio_gpu(void) {
 
 static bool g_hw_cursor_active   = false;
 static bool g_hw_cursor_uploaded = false;
-
-static zx_status_t upload_hw_cursor(void) {
-    if (g_gpu_channel == ZX_HANDLE_INVALID || !g_cursor_pixels) {
-        return ZX_ERR_BAD_STATE;
-    }
-
-    const size_t pixel_bytes = (size_t)CURSOR_SPRITE_W * CURSOR_SPRITE_H * sizeof(uint32_t);
-    const size_t payload_len = sizeof(iris_gpu_set_cursor_req_t) + pixel_bytes;
-    uint8_t buf[sizeof(iris_gpu_set_cursor_req_t) + (CURSOR_SPRITE_W * CURSOR_SPRITE_H * 4u)];
-
-    iris_gpu_set_cursor_req_t* sreq = (iris_gpu_set_cursor_req_t*)buf;
-    sreq->width  = CURSOR_SPRITE_W;
-    sreq->height = CURSOR_SPRITE_H;
-    sreq->hot_x  = CURSOR_HOTSPOT_X;
-    sreq->hot_y  = CURSOR_HOTSPOT_Y;
-    sreq->x      = (g_cursor_x >= 0) ? (uint32_t)g_cursor_x : 0u;
-    sreq->y      = (g_cursor_y >= 0) ? (uint32_t)g_cursor_y : 0u;
-    memcpy(buf + sizeof(iris_gpu_set_cursor_req_t), g_cursor_pixels, pixel_bytes);
-
-    iris_msg_hdr_t req_hdr;
-    iris_msg_hdr_t resp_hdr;
-    iris_msg_hdr_init(&req_hdr, IRIS_PROTO_DRIVER, IRIS_GPU_OP_SET_CURSOR,
-                      ++g_gpu_txid, (uint32_t)payload_len);
-
-    zx_status_t st = iris_channel_call(g_gpu_channel,
-                                       &req_hdr, buf,
-                                       NULL, 0,
-                                       &resp_hdr, NULL, 0, NULL,
-                                       NULL, 0, NULL,
-                                       ZX_TIME_INFINITE);
-    if (st != ZX_OK) {
-        return st;
-    }
-    return resp_hdr.status;
-}
-
-static zx_status_t move_hw_cursor(int32_t x, int32_t y) {
-    if (g_gpu_channel == ZX_HANDLE_INVALID) {
-        return ZX_ERR_BAD_HANDLE;
-    }
-
-    iris_gpu_move_cursor_req_t creq;
-    creq.x     = (x >= 0) ? (uint32_t)x : 0u;
-    creq.y     = (y >= 0) ? (uint32_t)y : 0u;
-    creq.hot_x = CURSOR_HOTSPOT_X;
-    creq.hot_y = CURSOR_HOTSPOT_Y;
-
-    iris_msg_hdr_t req_hdr;
-    iris_msg_hdr_t resp_hdr;
-    iris_msg_hdr_init(&req_hdr, IRIS_PROTO_DRIVER, IRIS_GPU_OP_MOVE_CURSOR,
-                      ++g_gpu_txid, sizeof(creq));
-
-    zx_status_t st = iris_channel_call(g_gpu_channel,
-                                       &req_hdr, &creq,
-                                       NULL, 0,
-                                       &resp_hdr, NULL, 0, NULL,
-                                       NULL, 0, NULL,
-                                       ZX_TIME_INFINITE);
-    if (st != ZX_OK) {
-        return st;
-    }
-    return resp_hdr.status;
-}
+/* Software cursor sprite is used directly in update_screen() to prevent QEMU Cocoa cursorq stretching. */
 
 zx_status_t flush_gpu_scanout(uint32_t x, uint32_t y, uint32_t w, uint32_t h) {
     if (g_gpu_channel == ZX_HANDLE_INVALID) {
@@ -1937,12 +1875,11 @@ void composite_window(const comp_window_t* win, bool is_focused) {
                                      (int32_t)g_active_clip.w, (int32_t)g_active_clip.h);
 
     if (!client_only) {
-        uint32_t border_color   = is_focused ? 0xFFD0D5DDu : 0xFF9CA3AFu;
-        uint32_t tb_top_color   = is_focused ? 0xFFFFFFFFu : 0xF2F4F5F7u;
-        uint32_t tb_bot_color   = is_focused ? 0xBFFFFFFFu : 0xB3E5E7EBu;
-        uint32_t title_fg_color = is_focused ? 0xFF141418u : 0xFF6B7280u;
+        uint32_t border_color   = is_focused ? UI_COLOR_BORDER_FOCUS : UI_COLOR_BORDER;
+        uint32_t tb_bg_color    = is_focused ? UI_COLOR_BG_CANVAS : UI_COLOR_BG_SURFACE;
+        uint32_t title_fg_color = is_focused ? UI_COLOR_TEXT_PRIMARY : UI_COLOR_TEXT_SECONDARY;
 
-        /* 1. Outer 1px border around entire window frame */
+        /* 1. Outer 1px crisp Modern UI border around entire window frame */
         fill_rect_pixman(g_backbuf_surface, win->x, win->y, frame_w, IRIS_WIN_BORDER_PX, border_color);
         fill_rect_pixman(g_backbuf_surface, win->x, win->y + (int32_t)frame_h - IRIS_WIN_BORDER_PX,
                          frame_w, IRIS_WIN_BORDER_PX, border_color);
@@ -1950,7 +1887,7 @@ void composite_window(const comp_window_t* win, bool is_focused) {
         fill_rect_pixman(g_backbuf_surface, win->x + (int32_t)frame_w - IRIS_WIN_BORDER_PX, win->y,
                          IRIS_WIN_BORDER_PX, frame_h, border_color);
 
-        /* 2. 30px Gradient Light Title Bar (Figma topbarlightbg: #FFFFFF 100% -> 75%) */
+        /* 2. Flat 30px Modern UI Title Bar (0px radius, crisp 1px bottom hairline) */
         int32_t tb_x = win->x + IRIS_WIN_BORDER_PX;
         int32_t tb_y = win->y + IRIS_WIN_BORDER_PX;
         bool tb_intersects = (g_active_clip.w == 0 || g_active_clip.h == 0) ||
@@ -1958,68 +1895,64 @@ void composite_window(const comp_window_t* win, bool is_focused) {
                                              g_active_clip.x, g_active_clip.y,
                                              (int32_t)g_active_clip.w, (int32_t)g_active_clip.h);
         if (tb_intersects) {
-            fill_rect_vgradient_over(g_backbuf_pixels, g_fb_width, g_fb_height,
-                                     tb_x, tb_y, win->client_w, IRIS_WIN_TITLEBAR_H,
-                                     tb_top_color, tb_bot_color);
-            fill_rect_vgradient_over(g_backbuf_pixels, g_fb_width, g_fb_height,
-                                     tb_x, tb_y + IRIS_WIN_TITLEBAR_H - 1, win->client_w, 1u,
-                                     0x22141418u, 0x22141418u);
+            fill_rect_pixman(g_backbuf_surface, tb_x, tb_y, win->client_w, IRIS_WIN_TITLEBAR_H, tb_bg_color);
+            fill_rect_pixman(g_backbuf_surface, tb_x, tb_y + IRIS_WIN_TITLEBAR_H - 1, win->client_w, 1u, UI_COLOR_BORDER);
 
-            /* Left-aligned window title string in Inter Display */
+            /* Left-aligned window title in Fira Sans */
             draw_text_ft_ex(g_backbuf_pixels, g_fb_width, g_fb_height,
                             tb_x + 12, tb_y + 8, 13,
                             FONT_FAMILY_INTER_DISPLAY,
                             is_focused ? FONT_WEIGHT_MEDIUM : FONT_WEIGHT_REGULAR,
                             false, win->title, title_fg_color);
 
-            /* Right-aligned modern Material caption buttons (26x22 hit targets) */
+            /* Right-aligned sharp Modern UI caption buttons (30x29 flat rectangles, 0px radius) */
             if (win->client_w >= 110u) {
-                int32_t btn_y     = tb_y + 4;
-                int32_t btn_min_x = tb_x + (int32_t)win->client_w - 88;
-                int32_t btn_max_x = tb_x + (int32_t)win->client_w - 58;
-                int32_t btn_cls_x = tb_x + (int32_t)win->client_w - 28;
+                int32_t btn_min_x = tb_x + (int32_t)win->client_w - 90;
+                int32_t btn_max_x = tb_x + (int32_t)win->client_w - 60;
+                int32_t btn_cls_x = tb_x + (int32_t)win->client_w - 30;
+                uint32_t btn_h    = (uint32_t)(IRIS_WIN_TITLEBAR_H - 1);
 
-                bool can_hover = is_focused && !taskbar_has_active_flyout() &&
+                bool can_hover = is_focused &&
                                  (g_cursor_y >= tb_y && g_cursor_y < tb_y + IRIS_WIN_TITLEBAR_H);
-                bool hover_min = can_hover && (g_cursor_x >= btn_min_x - 2 && g_cursor_x < btn_min_x + 28);
-                bool hover_max = can_hover && (g_cursor_x >= btn_max_x - 2 && g_cursor_x < btn_max_x + 28);
-                bool hover_cls = can_hover && (g_cursor_x >= btn_cls_x - 2 && g_cursor_x < btn_cls_x + 28);
+                bool hover_min = can_hover && (g_cursor_x >= btn_min_x && g_cursor_x < btn_max_x);
+                bool hover_max = can_hover && (g_cursor_x >= btn_max_x && g_cursor_x < btn_cls_x);
+                bool hover_cls = can_hover && (g_cursor_x >= btn_cls_x && g_cursor_x < tb_x + (int32_t)win->client_w);
 
-                uint32_t glyph_fg = is_focused ? 0xFF374151u : 0xFF6B7280u;
+                uint32_t glyph_fg = is_focused ? UI_COLOR_TEXT_PRIMARY : UI_COLOR_TEXT_SECONDARY;
 
-                /* Minimize button */
-                fill_rounded_rect_over(g_backbuf_pixels, g_fb_width, g_fb_height,
-                                       btn_min_x, btn_y, 26, 22, 6,
-                                       hover_min ? 0x22141418u : 0x0A141418u);
+                /* Minimize */
+                if (hover_min) {
+                    fill_rect_pixman(g_backbuf_surface, btn_min_x, tb_y, 30, btn_h, UI_COLOR_BG_HOVER);
+                }
                 if (!draw_material_icon(g_backbuf_pixels, g_fb_width, g_fb_height,
-                                        btn_min_x + 5, btn_y + 3, 15, MAT_ICON_REMOVE, glyph_fg)) {
-                    fill_rect_pixman(g_backbuf_surface, btn_min_x + 7, btn_y + 13, 12, 2, glyph_fg);
+                                        btn_min_x + 7, tb_y + 7, 15, MAT_ICON_REMOVE, glyph_fg)) {
+                    fill_rect_pixman(g_backbuf_surface, btn_min_x + 9, tb_y + 16, 12, 2, glyph_fg);
                 }
 
-                /* Maximize / Restore button */
-                fill_rounded_rect_over(g_backbuf_pixels, g_fb_width, g_fb_height,
-                                       btn_max_x, btn_y, 26, 22, 6,
-                                       hover_max ? 0x22141418u : 0x0A141418u);
+                /* Maximize / Restore */
+                if (hover_max) {
+                    fill_rect_pixman(g_backbuf_surface, btn_max_x, tb_y, 30, btn_h, UI_COLOR_BG_HOVER);
+                }
                 uint32_t max_icon = win->is_maximized ? MAT_ICON_FILTER_NONE : MAT_ICON_CROP_SQUARE;
                 if (!draw_material_icon(g_backbuf_pixels, g_fb_width, g_fb_height,
-                                        btn_max_x + 6, btn_y + 4, 14, max_icon, glyph_fg)) {
-                    fill_rect_pixman(g_backbuf_surface, btn_max_x + 8, btn_y + 5, 10, 2, glyph_fg);
-                    fill_rect_pixman(g_backbuf_surface, btn_max_x + 8, btn_y + 15, 10, 2, glyph_fg);
-                    fill_rect_pixman(g_backbuf_surface, btn_max_x + 8, btn_y + 5, 2, 12, glyph_fg);
-                    fill_rect_pixman(g_backbuf_surface, btn_max_x + 16, btn_y + 5, 2, 12, glyph_fg);
+                                        btn_max_x + 8, tb_y + 8, 14, max_icon, glyph_fg)) {
+                    fill_rect_pixman(g_backbuf_surface, btn_max_x + 10, tb_y + 9, 10, 2, glyph_fg);
+                    fill_rect_pixman(g_backbuf_surface, btn_max_x + 10, tb_y + 19, 10, 2, glyph_fg);
+                    fill_rect_pixman(g_backbuf_surface, btn_max_x + 10, tb_y + 9, 2, 12, glyph_fg);
+                    fill_rect_pixman(g_backbuf_surface, btn_max_x + 18, tb_y + 9, 2, 12, glyph_fg);
                 }
 
-                /* Close button */
-                fill_rounded_rect_over(g_backbuf_pixels, g_fb_width, g_fb_height,
-                                       btn_cls_x, btn_y, 26, 22, 6,
-                                       hover_cls ? 0xFFEF4444u : 0x0A141418u);
+                /* Close (solid Metro Danger red on hover) */
+                if (hover_cls) {
+                    fill_rect_pixman(g_backbuf_surface, btn_cls_x, tb_y, 30, btn_h, UI_COLOR_DANGER);
+                }
                 uint32_t cls_fg = hover_cls ? 0xFFFFFFFFu : glyph_fg;
                 if (!draw_material_icon(g_backbuf_pixels, g_fb_width, g_fb_height,
-                                        btn_cls_x + 5, btn_y + 3, 15, MAT_ICON_CLOSE, cls_fg)) {
-                    draw_line_thick(g_backbuf_surface, btn_cls_x + 8, btn_y + 6,
-                                    btn_cls_x + 17, btn_y + 15, cls_fg);
-                    draw_line_thick(g_backbuf_surface, btn_cls_x + 17, btn_y + 6,
-                                    btn_cls_x + 8, btn_y + 15, cls_fg);
+                                        btn_cls_x + 7, tb_y + 7, 15, MAT_ICON_CLOSE, cls_fg)) {
+                    draw_line_thick(g_backbuf_surface, btn_cls_x + 10, tb_y + 10,
+                                    btn_cls_x + 19, tb_y + 19, cls_fg);
+                    draw_line_thick(g_backbuf_surface, btn_cls_x + 19, tb_y + 10,
+                                    btn_cls_x + 10, tb_y + 19, cls_fg);
                 }
             }
         }
@@ -2101,47 +2034,10 @@ void update_screen(int32_t dmg_x, int32_t dmg_y, uint32_t dmg_w, uint32_t dmg_h)
         return;
     }
 
-    /* Fast path: VirtIO-GPU hardware cursor plane (zero CPU scanout copies on pointer motion) */
-    if (!g_boot_splash_active && g_cursor_pixels != NULL) {
-        if (!g_hw_cursor_uploaded) {
-            g_hw_cursor_uploaded = true;
-            if (upload_hw_cursor() == ZX_OK) {
-                g_hw_cursor_active = true;
-                g_cursor_visible   = true;
-                g_last_cursor_x    = g_cursor_x;
-                g_last_cursor_y    = g_cursor_y;
-                log_status(STATUS_OKAY, "displayd", "Hardware cursor plane active (cursorq).");
-            }
-        }
-        if (g_hw_cursor_active) {
-            if (g_cursor_x != g_last_cursor_x || g_cursor_y != g_last_cursor_y || !g_cursor_visible) {
-                if (move_hw_cursor(g_cursor_x, g_cursor_y) == ZX_OK) {
-                    g_last_cursor_x  = g_cursor_x;
-                    g_last_cursor_y  = g_cursor_y;
-                    g_cursor_visible = true;
-                }
-            }
-            if (dmg_w == 0 || dmg_h == 0) {
-                return;
-            }
-            int32_t dx = dmg_x;
-            int32_t dy = dmg_y;
-            int32_t dw = (int32_t)dmg_w;
-            int32_t dh = (int32_t)dmg_h;
-            if (clamp_rect_to_screen(&dx, &dy, &dw, &dh, (int32_t)g_fb_width, (int32_t)g_fb_height)) {
-                pixman_image_composite32(PIXMAN_OP_SRC,
-                                         g_backbuf_surface,
-                                         NULL,
-                                         g_scanout_surface,
-                                         dx, dy,
-                                         0, 0,
-                                         dx, dy,
-                                         dw, dh);
-                flush_gpu_scanout((uint32_t)dx, (uint32_t)dy, (uint32_t)dw, (uint32_t)dh);
-            }
-            return;
-        }
-    }
+    /* Software cursor plane is used instead of VirtIO-GPU hardware cursorq to avoid
+     * QEMU macOS Cocoa non-uniform cursor stretching on host window resize. */
+    (void)g_hw_cursor_uploaded;
+    (void)g_hw_cursor_active;
 
     int32_t flush_min_x = 0;
     int32_t flush_min_y = 0;
@@ -2374,8 +2270,8 @@ void composite_and_flush(int32_t dmg_x, int32_t dmg_y, uint32_t dmg_w, uint32_t 
     }
 
     if (login_is_active()) {
-        /* Clean Light Metro full-screen login backdrop (no legacy taskbar flyouts) */
-        fill_rect_pixman(g_backbuf_surface, dmg_x, dmg_y, dmg_w, dmg_h, UI_COLOR_BG_SURFACE);
+        /* Full-screen solid Modern UI Metro Cobalt backdrop */
+        fill_rect_pixman(g_backbuf_surface, dmg_x, dmg_y, dmg_w, dmg_h, UI_COLOR_ACCENT);
         login_render(g_backbuf_pixels, g_backbuf_surface, g_fb_width, g_fb_height);
     } else {
         /* 2. Composite visible windows in Z-order starting from first non-occluded layer */
