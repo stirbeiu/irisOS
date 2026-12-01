@@ -9,6 +9,7 @@
 
 #include <iris/pty.h>
 #include <iris/channel.h>
+#include <zircon/syscalls.h>
 
 static void* iris_memcpy(void* dest, const void* src, size_t n) {
     uint8_t* d = (uint8_t*)dest;
@@ -203,5 +204,33 @@ zx_status_t iris_pty_read_output(zx_handle_t pty_ch, void* buf, size_t max_len, 
             if (out_read) *out_read = copy_cnt;
         }
     }
+    return ZX_OK;
+}
+
+zx_status_t iris_pty_new_session(zx_handle_t pty_ch, zx_handle_t* out_session_ch, uint32_t* out_tty_id) {
+    if (pty_ch == ZX_HANDLE_INVALID || !out_session_ch) return ZX_ERR_INVALID_ARGS;
+    *out_session_ch = ZX_HANDLE_INVALID;
+    if (out_tty_id) *out_tty_id = 0;
+
+    iris_msg_hdr_t req_hdr;
+    iris_msg_hdr_init(&req_hdr, IRIS_PROTO_PTY, IRIS_PTY_OP_NEW_SESSION, ++s_pty_txid, 0);
+
+    iris_msg_hdr_t resp_hdr;
+    iris_pty_new_session_resp_t resp = {0};
+    uint32_t act_len = 0;
+    zx_handle_t hnd = ZX_HANDLE_INVALID;
+    uint32_t act_hnds = 0;
+    zx_status_t st = iris_channel_call(pty_ch, &req_hdr, NULL, NULL, 0,
+                                       &resp_hdr, &resp, sizeof(resp), &act_len,
+                                       &hnd, 1, &act_hnds, ZX_TIME_INFINITE);
+    if (st != ZX_OK) {
+        if (hnd != ZX_HANDLE_INVALID) zx_handle_close(hnd);
+        return st;
+    }
+    if (act_hnds < 1 || hnd == ZX_HANDLE_INVALID) {
+        return ZX_ERR_IO;
+    }
+    *out_session_ch = hnd;
+    if (out_tty_id) *out_tty_id = resp.tty_id;
     return ZX_OK;
 }

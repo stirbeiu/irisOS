@@ -24,18 +24,16 @@ static void uart_unlock(void) {
 
 static void uart_rx_thread_entry(uintptr_t arg) {
     zx_handle_t rsrc = (zx_handle_t)arg;
-    char rx_buf[64];
     while (!g_shutdown) {
-        size_t len = sizeof(rx_buf);
-        zx_status_t st = zx_debug_read(rsrc, rx_buf, &len);
+        char rx_c = 0;
+        size_t len = 1;
+        zx_status_t st = zx_debug_read(rsrc, &rx_c, &len);
         if (st == ZX_OK && len > 0) {
             uart_lock();
-            for (size_t i = 0; i < len; ++i) {
-                if (g_uart_count < sizeof(g_uart_fifo)) {
-                    g_uart_fifo[g_uart_tail] = rx_buf[i];
-                    g_uart_tail = (g_uart_tail + 1u) % sizeof(g_uart_fifo);
-                    g_uart_count++;
-                }
+            if (g_uart_count < sizeof(g_uart_fifo)) {
+                g_uart_fifo[g_uart_tail] = rx_c;
+                g_uart_tail = (g_uart_tail + 1u) % sizeof(g_uart_fifo);
+                g_uart_count++;
             }
             uart_unlock();
         } else {
@@ -109,6 +107,7 @@ void init_input_subsystems(void) {
 
 void route_key_to_focused_window(char ch) {
     if (taskbar_wake_from_sleep()) {
+        compositor_invalidate_crossfade_target();
         return;
     }
 
@@ -127,26 +126,6 @@ void route_key_to_focused_window(char ch) {
     if (g_num_windows > 0) {
         comp_window_t* focused = &g_windows[g_num_windows - 1];
         window_push_key(focused, ch);
-    } else if (g_welcome_surface != NULL) {
-        window_push_key(&g_welcome_win, ch);
-        if (ch == '\b' || (uint8_t)ch == 0x7Fu) {
-            if (g_welcome_typed_len > 0) {
-                g_welcome_typed[--g_welcome_typed_len] = '\0';
-            }
-        } else if (ch == '\r' || ch == '\n') {
-            g_welcome_typed_len = 0;
-            g_welcome_typed[0] = '\0';
-        } else if ((uint8_t)ch >= 32 && (uint8_t)ch <= 126) {
-            if (g_welcome_typed_len + 1 < sizeof(g_welcome_typed)) {
-                g_welcome_typed[g_welcome_typed_len++] = ch;
-                g_welcome_typed[g_welcome_typed_len] = '\0';
-            } else {
-                memmove(g_welcome_typed, g_welcome_typed + 1, g_welcome_typed_len - 1);
-                g_welcome_typed[g_welcome_typed_len - 1] = ch;
-            }
-        }
-        /* ONLY redraw the 32px input box strip and mark dirty (no full flush!) */
-        redraw_welcome_input_strip();
     }
 }
 
@@ -158,13 +137,13 @@ void handle_mouse_button(bool pressed) {
     g_btn_left_down = pressed;
     if (!pressed) {
         g_drag_window_id = 0;
-        g_drag_welcome   = false;
         g_drag_crash     = false;
         taskbar_handle_mouse_up(g_cursor_x, g_cursor_y);
         return;
     }
 
     if (taskbar_wake_from_sleep()) {
+        compositor_invalidate_crossfade_target();
         return;
     }
 
@@ -188,9 +167,13 @@ void handle_mouse_button(bool pressed) {
             return;
         }
 
-        /* Check "OK" button in client area (btn_x = cw - 110, btn_y = ch - 44, size 90x28) */
+        /* Check "OK" / "Close" button in client area (btn_x = cw - 110, btn_y = ch - 44, size 90x28) */
         int32_t client_top_x = g_crash_win.x + IRIS_WIN_BORDER_PX;
         int32_t client_top_y = g_crash_win.y + IRIS_WIN_BORDER_PX + IRIS_WIN_TITLEBAR_H;
+        if (g_oom_dialog_active &&
+            oom_dialog_handle_click(g_cursor_x - client_top_x, g_cursor_y - client_top_y)) {
+            return;
+        }
         int32_t btn_x = client_top_x + (int32_t)g_crash_win.client_w - 110;
         int32_t btn_y_ok = client_top_y + (int32_t)g_crash_win.client_h - 44;
         if (g_cursor_x >= btn_x && g_cursor_x < btn_x + 90 &&
@@ -211,46 +194,6 @@ void handle_mouse_button(bool pressed) {
 
     /* Check taskbar, dock drag/click, tray, and active flyout */
     if (taskbar_handle_mouse_down(g_cursor_x, g_cursor_y)) {
-        return;
-    }
-
-    if (g_num_windows == 0 && g_welcome_surface != NULL && !g_welcome_win.is_minimized) {
-        uint32_t fw = g_welcome_win.client_w + (2u * IRIS_WIN_BORDER_PX);
-        int32_t  tb_x = g_welcome_win.x + IRIS_WIN_BORDER_PX;
-        int32_t  tb_y = g_welcome_win.y + IRIS_WIN_BORDER_PX;
-        int32_t  tb_bottom = tb_y + IRIS_WIN_TITLEBAR_H;
-        if (g_cursor_x >= g_welcome_win.x && g_cursor_x < g_welcome_win.x + (int32_t)fw &&
-            g_cursor_y >= g_welcome_win.y && g_cursor_y < tb_bottom) {
-            int32_t btn_min_x = tb_x + (int32_t)g_welcome_win.client_w - 88;
-            int32_t btn_max_x = tb_x + (int32_t)g_welcome_win.client_w - 58;
-            int32_t btn_cls_x = tb_x + (int32_t)g_welcome_win.client_w - 28;
-            if (g_cursor_y >= tb_y && g_cursor_y < tb_bottom) {
-                if ((g_cursor_x >= btn_min_x - 2 && g_cursor_x < btn_min_x + 28) ||
-                    (g_cursor_x >= btn_cls_x - 2 && g_cursor_x < btn_cls_x + 28)) {
-                    g_welcome_win.is_minimized = true;
-                    dirty_rect_union(0, 0, g_fb_width, g_fb_height);
-                    return;
-                }
-                if (g_cursor_x >= btn_max_x - 2 && g_cursor_x < btn_max_x + 28) {
-                    if (!g_welcome_win.is_maximized) {
-                        g_welcome_win.saved_x = g_welcome_win.x;
-                        g_welcome_win.saved_y = g_welcome_win.y;
-                        g_welcome_win.is_maximized = true;
-                        g_welcome_win.x = ((int32_t)g_fb_width - (int32_t)fw) / 2;
-                        g_welcome_win.y = 0;
-                    } else {
-                        g_welcome_win.is_maximized = false;
-                        g_welcome_win.x = g_welcome_win.saved_x;
-                        g_welcome_win.y = g_welcome_win.saved_y;
-                    }
-                    dirty_rect_union(0, 0, g_fb_width, g_fb_height);
-                    return;
-                }
-            }
-            g_drag_welcome = true;
-            g_drag_off_x   = g_cursor_x - g_welcome_win.x;
-            g_drag_off_y   = g_cursor_y - g_welcome_win.y;
-        }
         return;
     }
 
@@ -304,9 +247,18 @@ void handle_mouse_button(bool pressed) {
                         break;
                     }
                     if (g_cursor_x >= btn_cls_x - 2 && g_cursor_x < btn_cls_x + 28) {
-                        /* Push Ctrl+D / EOF to terminal or minimize window */
-                        window_push_key(w, 0x04);
-                        w->is_minimized = true;
+                        /* Close and destroy the window cleanly (signals PEER_CLOSED on event_channel) */
+                        if (g_drag_window_id == w->window_id) {
+                            g_drag_window_id = 0;
+                        }
+                        size_t widx = 0;
+                        if (find_window(w->window_id, &widx) != NULL) {
+                            release_window_resources(&g_windows[widx]);
+                            for (size_t j = widx; j + 1 < g_num_windows; ++j) {
+                                g_windows[j] = g_windows[j + 1];
+                            }
+                            g_num_windows--;
+                        }
                         dirty_rect_union(0, 0, g_fb_width, g_fb_height);
                         break;
                     }
@@ -456,13 +408,6 @@ void poll_input_devices(void) {
             if (g_crash_win.y < 0) g_crash_win.y = 0;
             if (g_crash_win.y > max_win_y) g_crash_win.y = max_win_y;
             dirty_rect_union_window(&g_crash_win);
-        } else if (g_btn_left_down && g_drag_welcome && g_num_windows == 0 && g_welcome_surface != NULL) {
-            dirty_rect_union_window(&g_welcome_win);
-            g_welcome_win.x = g_cursor_x - g_drag_off_x;
-            g_welcome_win.y = g_cursor_y - g_drag_off_y;
-            if (g_welcome_win.y < 0) g_welcome_win.y = 0;
-            if (g_welcome_win.y > max_win_y) g_welcome_win.y = max_win_y;
-            dirty_rect_union_window(&g_welcome_win);
         } else if (g_btn_left_down && g_drag_window_id != 0) {
             comp_window_t* win = find_window(g_drag_window_id, NULL);
             if (win) {
@@ -485,8 +430,6 @@ void poll_input_devices(void) {
             const comp_window_t* top_w = NULL;
             if (g_num_windows > 0 && !g_windows[g_num_windows - 1].is_minimized) {
                 top_w = &g_windows[g_num_windows - 1];
-            } else if (g_num_windows == 0 && g_welcome_surface != NULL && !g_welcome_win.is_minimized) {
-                top_w = &g_welcome_win;
             }
 
             int     cur_cap_btn = -1;

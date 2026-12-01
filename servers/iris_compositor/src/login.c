@@ -112,25 +112,39 @@ static void fetch_user_list(void) {
     load_user_avatars();
 }
 
-static zx_status_t send_sys_op(uint32_t opcode, const void* payload, uint32_t plen) {
-    if (g_login_sys_ch == ZX_HANDLE_INVALID) return ZX_ERR_UNAVAILABLE;
+static zx_status_t send_sys_op_with_handle(uint32_t opcode, const void* payload, uint32_t plen, zx_handle_t hnd) {
+    if (g_login_sys_ch == ZX_HANDLE_INVALID) {
+        if (hnd != ZX_HANDLE_INVALID) zx_handle_close(hnd);
+        return ZX_ERR_UNAVAILABLE;
+    }
+    if (plen > 256) {
+        if (hnd != ZX_HANDLE_INVALID) zx_handle_close(hnd);
+        return ZX_ERR_INVALID_ARGS;
+    }
     static uint32_t txid = 3200;
-    uint8_t buf[sizeof(iris_msg_hdr_t) + 128] __attribute__((aligned(8)));
-    if (plen > 128) return ZX_ERR_INVALID_ARGS;
+    uint8_t buf[sizeof(iris_msg_hdr_t) + 256] __attribute__((aligned(8)));
     iris_msg_hdr_t* hdr = (iris_msg_hdr_t*)buf;
     iris_msg_hdr_init(hdr, IRIS_PROTO_SYSTEM, opcode, txid++, plen);
     if (plen > 0 && payload) memcpy(buf + sizeof(iris_msg_hdr_t), payload, plen);
-    zx_status_t st = zx_channel_write(g_login_sys_ch, 0, buf, (uint32_t)(sizeof(iris_msg_hdr_t) + plen), NULL, 0);
+    uint32_t nh = (hnd != ZX_HANDLE_INVALID) ? 1u : 0u;
+    zx_status_t st = zx_channel_write(g_login_sys_ch, 0, buf,
+                                      (uint32_t)(sizeof(iris_msg_hdr_t) + plen),
+                                      nh ? &hnd : NULL, nh);
     if (st != ZX_OK) return st;
 
     zx_signals_t obs = 0;
     st = zx_object_wait_one(g_login_sys_ch, ZX_CHANNEL_READABLE | ZX_CHANNEL_PEER_CLOSED,
-                            zx_clock_get_monotonic() + 3000000000ULL, &obs);
-    if (st != ZX_OK || !(obs & ZX_CHANNEL_READABLE)) return ZX_ERR_PEER_CLOSED;
+                            zx_clock_get_monotonic() + 10000000000ULL, &obs);
+    if (st != ZX_OK) return st;
+    if (!(obs & ZX_CHANNEL_READABLE)) return ZX_ERR_PEER_CLOSED;
     iris_msg_hdr_t rep;
     uint32_t ab = 0, ah = 0;
     st = zx_channel_read(g_login_sys_ch, 0, &rep, NULL, sizeof(rep), 0, &ab, &ah);
     return (st == ZX_OK) ? rep.status : st;
+}
+
+static zx_status_t send_sys_op(uint32_t opcode, const void* payload, uint32_t plen) {
+    return send_sys_op_with_handle(opcode, payload, plen, ZX_HANDLE_INVALID);
 }
 
 static zx_status_t attempt_user_login(int idx, const char* passphrase, size_t plen) {
@@ -160,7 +174,8 @@ static zx_status_t attempt_user_login(int idx, const char* passphrase, size_t pl
     zx_signals_t obs = 0;
     st = zx_object_wait_one(g_login_fs_ch, ZX_CHANNEL_READABLE | ZX_CHANNEL_PEER_CLOSED,
                             zx_clock_get_monotonic() + 10000000000ULL, &obs);
-    if (st != ZX_OK || !(obs & ZX_CHANNEL_READABLE)) return ZX_ERR_PEER_CLOSED;
+    if (st != ZX_OK) return st;
+    if (!(obs & ZX_CHANNEL_READABLE)) return ZX_ERR_PEER_CLOSED;
 
     iris_msg_hdr_t rep;
     uint32_t ab = 0, ah = 0;
@@ -179,7 +194,17 @@ static zx_status_t attempt_user_login(int idx, const char* passphrase, size_t pl
     memset(&sreq, 0, sizeof(sreq));
     sreq.is_guest = u->is_guest;
     snprintf(sreq.username, sizeof(sreq.username), "%s", u->username);
-    send_sys_op(IRIS_SYS_OP_SESSION_LOGIN, &sreq, sizeof(sreq));
+    zx_handle_t term_comp_cli = compositor_create_local_client_channel();
+    zx_status_t login_spawn_st = send_sys_op_with_handle(IRIS_SYS_OP_SESSION_LOGIN, &sreq, sizeof(sreq), term_comp_cli);
+    if (login_spawn_st == ZX_ERR_NO_MEMORY) {
+        compositor_show_oom_dialog();
+    } else if (login_spawn_st != ZX_OK) {
+        char details[256];
+        snprintf(details, sizeof(details),
+                 "%s\n\nAccount: %s",
+                 os_status_message(login_spawn_st), u->username);
+        compositor_show_error_dialog("Session Startup Failed", "Unable to start desktop session", details);
+    }
 
     /* Load user's personal or profile wallpaper if present */
     char user_wp[160];
@@ -245,6 +270,56 @@ void login_trigger_logout(void) {
     load_qoi_wallpaper_aspect_fill(WALLPAPER_QOI_PATH, g_wallpaper_surface, g_fb_width, g_fb_height);
     login_show();
     compositor_begin_boot_to_login_crossfade();
+}
+
+zx_status_t login_spawn_session_app(const char* app_id, const char* bin_path) {
+    if (!app_id || app_id[0] == '\0' || !bin_path || bin_path[0] == '\0') {
+        return ZX_ERR_INVALID_ARGS;
+    }
+    if (g_login_sys_ch == ZX_HANDLE_INVALID) {
+        return ZX_ERR_UNAVAILABLE;
+    }
+    iris_sys_spawn_app_req_t req;
+    memset(&req, 0, sizeof(req));
+    snprintf(req.app_id, sizeof(req.app_id), "%s", app_id);
+    snprintf(req.bin_path, sizeof(req.bin_path), "%s", bin_path);
+    zx_handle_t comp_cli = compositor_create_local_client_channel();
+    return send_sys_op_with_handle(IRIS_SYS_OP_SPAWN_APP, &req, sizeof(req), comp_cli);
+}
+
+zx_status_t login_list_running_apps(iris_sys_app_info_t* out, uint32_t max_count, uint32_t* out_count) {
+    if (out_count) *out_count = 0;
+    if (!out || max_count == 0 || g_login_sys_ch == ZX_HANDLE_INVALID) return ZX_ERR_INVALID_ARGS;
+    static uint32_t txid = 3500;
+    iris_msg_hdr_t req;
+    iris_msg_hdr_init(&req, IRIS_PROTO_SYSTEM, IRIS_SYS_OP_LIST_APPS, txid++, 0);
+    zx_status_t st = zx_channel_write(g_login_sys_ch, 0, &req, sizeof(req), NULL, 0);
+    if (st != ZX_OK) return st;
+    zx_signals_t obs = 0;
+    st = zx_object_wait_one(g_login_sys_ch, ZX_CHANNEL_READABLE | ZX_CHANNEL_PEER_CLOSED,
+                            zx_clock_get_monotonic() + 3000000000ULL, &obs);
+    if (st != ZX_OK) return st;
+    if (!(obs & ZX_CHANNEL_READABLE)) return ZX_ERR_PEER_CLOSED;
+    uint8_t buf[sizeof(iris_msg_hdr_t) + 32 * sizeof(iris_sys_app_info_t)] __attribute__((aligned(8)));
+    uint32_t ab = 0, ah = 0;
+    st = zx_channel_read(g_login_sys_ch, 0, buf, NULL, sizeof(buf), 0, &ab, &ah);
+    if (st != ZX_OK || ab < sizeof(iris_msg_hdr_t)) return (st != ZX_OK) ? st : ZX_ERR_IO;
+    const iris_msg_hdr_t* rep = (const iris_msg_hdr_t*)buf;
+    if (rep->status != ZX_OK) return rep->status;
+    uint32_t avail = (ab - (uint32_t)sizeof(iris_msg_hdr_t)) / (uint32_t)sizeof(iris_sys_app_info_t);
+    if (avail > max_count) avail = max_count;
+    if (avail > 0) {
+        memcpy(out, buf + sizeof(iris_msg_hdr_t), avail * sizeof(iris_sys_app_info_t));
+    }
+    if (out_count) *out_count = avail;
+    return ZX_OK;
+}
+
+zx_status_t login_kill_app(uint64_t pid) {
+    if (pid == 0 || g_login_sys_ch == ZX_HANDLE_INVALID) return ZX_ERR_INVALID_ARGS;
+    iris_sys_kill_app_req_t req;
+    req.pid = pid;
+    return send_sys_op(IRIS_SYS_OP_KILL_APP, &req, sizeof(req));
 }
 
 static void draw_circular_avatar(uint32_t* dst, uint32_t fb_w, uint32_t fb_h,
@@ -388,7 +463,10 @@ void login_render(uint32_t* dst_pixels, pixman_image_t* dst_surface,
 }
 
 bool login_handle_click(int32_t mx, int32_t my, uint32_t fb_w, uint32_t fb_h) {
-    if (taskbar_wake_from_sleep()) return true;
+    if (taskbar_wake_from_sleep()) {
+        compositor_invalidate_crossfade_target();
+        return true;
+    }
     if (!g_login_active) return false;
 
     int32_t card_x = ((int32_t)fb_w - (int32_t)LOGIN_CARD_W) / 2;
@@ -415,6 +493,7 @@ bool login_handle_click(int32_t mx, int32_t my, uint32_t fb_w, uint32_t fb_h) {
                     g_status_msg[0] = '\0';
                     g_status_col = 0xFF374151u;
                     dirty_rect_union(card_x, card_y, LOGIN_CARD_W, LOGIN_CARD_H);
+                    compositor_invalidate_crossfade_target();
                 }
                 return true;
             }
@@ -429,6 +508,7 @@ bool login_handle_click(int32_t mx, int32_t my, uint32_t fb_w, uint32_t fb_h) {
         if (mx >= ax - 36 && mx <= ax + 36 && my >= act_y - 4 && my <= act_y + 46) {
             if (a == 0) {
                 taskbar_enter_sleep();
+                compositor_invalidate_crossfade_target();
             } else if (a == 1) {
                 send_sys_op(IRIS_SYS_OP_REBOOT, NULL, 0);
             } else if (a == 2) {
@@ -453,18 +533,21 @@ void login_handle_key(char ch) {
         g_pw_len = 0;
         g_status_msg[0] = '\0';
         dirty_rect_union(card_x, card_y, LOGIN_CARD_W, LOGIN_CARD_H);
+        compositor_invalidate_crossfade_target();
         return;
     }
 
     if (ch == '\b' || ch == 0x7F) {
         if (g_pw_len > 0) g_pw[--g_pw_len] = '\0';
         dirty_rect_union(card_x, card_y, LOGIN_CARD_W, LOGIN_CARD_H);
+        compositor_invalidate_crossfade_target();
         return;
     }
 
     if (ch == '\r' || ch == '\n') {
         snprintf(g_status_msg, sizeof(g_status_msg), "Deriving key (Argon2id)...");
         g_status_col = 0xFF2563EBu;
+        compositor_invalidate_crossfade_target();
         composite_and_flush(card_x, card_y, LOGIN_CARD_W, LOGIN_CARD_H);
 
         zx_status_t st = attempt_user_login(g_selected_idx, g_pw, g_pw_len);
@@ -480,6 +563,7 @@ void login_handle_key(char ch) {
             }
             g_status_col = 0xFFDC2626u;
             dirty_rect_union(card_x, card_y, LOGIN_CARD_W, LOGIN_CARD_H);
+            compositor_invalidate_crossfade_target();
         }
         return;
     }
@@ -488,5 +572,6 @@ void login_handle_key(char ch) {
         g_pw[g_pw_len++] = ch;
         g_pw[g_pw_len] = '\0';
         dirty_rect_union(card_x, card_y, LOGIN_CARD_W, LOGIN_CARD_H);
+        compositor_invalidate_crossfade_target();
     }
 }

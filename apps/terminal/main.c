@@ -15,6 +15,7 @@
 #include <iris/gui.h>
 #include <iris/ipc.h>
 #include <iris/pty.h>
+#include <iris/fd_table.h>
 
 #include <zircon/process.h>
 #include <zircon/processargs.h>
@@ -25,6 +26,7 @@
 #include FT_MULTIPLE_MASTERS_H
 
 #include <fcntl.h>
+#include <signal.h>
 #include <spawn.h>
 #include <stdbool.h>
 #include <stdint.h>
@@ -68,6 +70,9 @@
 
 extern char** environ;
 
+static char g_session_user[64] = "admin";
+static char g_session_home[128] = "/Users/admin";
+
 /* ==============================================================================
  * ANSI 16-Color Palette (ARGB8888)
  * ============================================================================== */
@@ -92,7 +97,7 @@ static const uint32_t k_ansi_colors[16] = {
 };
 
 /* ==============================================================================
- * Embedded 8x8 Fallback Font & Blocky "codename:alexia" Header Glyphs
+ * Embedded 8x8 Fallback Font
  * ============================================================================== */
 
 static const uint8_t k_font8x8[95][8] = {
@@ -192,37 +197,6 @@ static const uint8_t k_font8x8[95][8] = {
     {0x70,0x18,0x18,0x0E,0x18,0x18,0x70,0x00}, /* '}' */
     {0x76,0xDC,0x00,0x00,0x00,0x00,0x00,0x00}, /* '~' */
 };
-
-static const uint8_t k_block_glyphs[11][9] = {
-    /* 0: 'c' */ {0x00, 0x00, 0x1F, 0x18, 0x18, 0x18, 0x18, 0x1F, 0x00},
-    /* 1: 'o' */ {0x00, 0x00, 0x1F, 0x1B, 0x1B, 0x1B, 0x1B, 0x1F, 0x00},
-    /* 2: 'd' */ {0x03, 0x03, 0x1F, 0x1B, 0x1B, 0x1B, 0x1B, 0x1F, 0x00},
-    /* 3: 'e' */ {0x00, 0x00, 0x1F, 0x1B, 0x1F, 0x18, 0x18, 0x1F, 0x00},
-    /* 4: 'n' */ {0x00, 0x00, 0x1F, 0x1B, 0x1B, 0x1B, 0x1B, 0x1B, 0x00},
-    /* 5: 'a' */ {0x00, 0x00, 0x1F, 0x03, 0x1F, 0x1B, 0x1B, 0x1F, 0x00},
-    /* 6: 'm' */ {0x00, 0x00, 0x1F, 0x15, 0x15, 0x15, 0x15, 0x15, 0x00},
-    /* 7: ':' */ {0x00, 0x00, 0x0C, 0x0C, 0x00, 0x0C, 0x0C, 0x00, 0x00},
-    /* 8: 'l' */ {0x0C, 0x0C, 0x0C, 0x0C, 0x0C, 0x0C, 0x0C, 0x0E, 0x00},
-    /* 9: 'x' */ {0x00, 0x00, 0x1B, 0x1B, 0x0E, 0x0E, 0x1B, 0x1B, 0x00},
-    /* 10:'i' */ {0x0C, 0x00, 0x0C, 0x0C, 0x0C, 0x0C, 0x0C, 0x0C, 0x00}
-};
-
-static int block_glyph_index(char ch) {
-    switch (ch) {
-        case 'c': return 0;
-        case 'o': return 1;
-        case 'd': return 2;
-        case 'e': return 3;
-        case 'n': return 4;
-        case 'a': return 5;
-        case 'm': return 6;
-        case ':': return 7;
-        case 'l': return 8;
-        case 'x': return 9;
-        case 'i': return 10;
-        default:  return -1;
-    }
-}
 
 /* ==============================================================================
  * O(1) FreeType 2 Glyph Cache
@@ -351,7 +325,6 @@ static int         g_cur_col      = 0;
 static uint32_t    g_cur_fg       = TERM_FG_DEFAULT;
 static uint32_t    g_cur_bg       = TERM_BG_DEFAULT;
 static uint8_t     g_cur_bold     = 0;
-static int         g_banner_rows  = 3; /* Top 3 rows reserved for codename:alexia until scrolled/cleared */
 
 static vt_state_t  g_vt_state     = VT_STATE_GROUND;
 static int         g_csi_params[8];
@@ -372,14 +345,14 @@ static void mark_all_rows_dirty(void) {
 }
 
 static void term_reset_grid(bool show_banner) {
+    (void)show_banner;
     for (int r = 0; r < TERM_ROWS; ++r) {
         for (int c = 0; c < TERM_COLS; ++c) {
             clear_cell(&g_grid[r][c]);
         }
         g_row_dirty[r] = true;
     }
-    g_banner_rows = show_banner ? 3 : 0;
-    g_cur_row     = show_banner ? 3 : 0;
+    g_cur_row     = 0;
     g_cur_col     = 0;
     g_cur_fg      = TERM_FG_DEFAULT;
     g_cur_bg      = TERM_BG_DEFAULT;
@@ -387,9 +360,6 @@ static void term_reset_grid(bool show_banner) {
 }
 
 static void term_scroll_up(void) {
-    if (g_banner_rows > 0) {
-        g_banner_rows--;
-    }
     for (int r = 0; r < TERM_ROWS - 1; ++r) {
         memcpy(g_grid[r], g_grid[r + 1], sizeof(g_grid[r]));
         g_row_dirty[r] = true;
@@ -478,7 +448,7 @@ static void handle_csi_dispatch(char final_ch) {
     switch (final_ch) {
         case 'A': /* Cursor Up */
             g_cur_row -= p0;
-            if (g_cur_row < g_banner_rows) g_cur_row = g_banner_rows;
+            if (g_cur_row < 0) g_cur_row = 0;
             break;
         case 'B': /* Cursor Down */
             g_cur_row += p0;
@@ -500,7 +470,7 @@ static void handle_csi_dispatch(char final_ch) {
         case 'H':
         case 'f': /* Cursor Position */
             if (g_csi_num == 0 || (g_csi_params[0] <= 1 && (g_csi_num < 2 || g_csi_params[1] <= 1))) {
-                g_cur_row = g_banner_rows;
+                g_cur_row = 0;
                 g_cur_col = 0;
             } else {
                 g_cur_row = p0 - 1;
@@ -658,31 +628,6 @@ static void fill_rect_raw(uint32_t* pixels, uint32_t buf_w, uint32_t buf_h,
         for (uint32_t rx = 0; rx < w; ++rx) {
             row[rx] = color;
         }
-    }
-}
-
-static void draw_codename_banner_raw(uint32_t* pixels, uint32_t buf_w, uint32_t buf_h,
-                                     int32_t x, int32_t y) {
-    const char* text = "codename:alexia";
-    const uint32_t sx = 3u;
-    const uint32_t sy = 4u;
-    int32_t pen_x = x;
-    for (size_t i = 0; text[i] != '\0'; ++i) {
-        int idx = block_glyph_index(text[i]);
-        if (idx >= 0) {
-            for (int r = 0; r < 9; ++r) {
-                uint8_t row_bits = k_block_glyphs[idx][r];
-                for (int c = 0; c < 5; ++c) {
-                    if (row_bits & (0x10u >> c)) {
-                        fill_rect_raw(pixels, buf_w, buf_h,
-                                      pen_x + c * (int32_t)sx,
-                                      y + r * (int32_t)sy,
-                                      sx, sy, 0xFFFFFFFFu);
-                    }
-                }
-            }
-        }
-        pen_x += (text[i] == ':' || text[i] == 'i' || text[i] == 'l') ? 14 : 18;
     }
 }
 
@@ -868,25 +813,7 @@ static bool render_terminal_surface(iris_window_t* win, bool force_full) {
         mark_all_rows_dirty();
     }
 
-    /* If the blocky codename:alexia header banner is visible, render it in the top rows */
-    if (g_banner_rows > 0 && (force_full || g_row_dirty[0] || g_row_dirty[1] || g_row_dirty[2])) {
-        uint32_t banner_h = (uint32_t)g_banner_rows * TERM_CELL_H + 8u;
-        fill_rect_raw(win->pixels, win->width, win->height,
-                      0, 0, win->width, banner_h, TERM_BG_DEFAULT);
-        /* Vertical offset scrolls smoothly if banner_rows < 3 */
-        int32_t banner_y = 16 - (3 - g_banner_rows) * TERM_CELL_H;
-        draw_codename_banner_raw(win->pixels, win->width, win->height, TERM_PAD_X, banner_y);
-        for (int r = 0; r < g_banner_rows; ++r) {
-            g_row_dirty[r] = false;
-        }
-        min_dirty_y = 0;
-        if ((int32_t)banner_h > max_dirty_y) {
-            max_dirty_y = (int32_t)banner_h;
-        }
-        any_dirty = true;
-    }
-
-    for (int r = g_banner_rows; r < TERM_ROWS; ++r) {
+    for (int r = 0; r < TERM_ROWS; ++r) {
         if (!g_row_dirty[r]) {
             continue;
         }
@@ -953,6 +880,32 @@ static bool render_terminal_surface(iris_window_t* win, bool force_full) {
  * Shell Spawning Helper
  * ============================================================================== */
 
+static bool is_valid_username(const char* name) {
+    if (!name || name[0] == '\0' || name[0] == '-') {
+        return false;
+    }
+    if (strcmp(name, ".") == 0 || strcmp(name, "..") == 0) {
+        return false;
+    }
+    if (strchr(name, '/') != NULL || strchr(name, '\\') != NULL || strstr(name, "..") != NULL) {
+        return false;
+    }
+    size_t len = 0;
+    for (const unsigned char* p = (const unsigned char*)name; *p; ++p) {
+        if (*p < 0x20u || *p == 0x7Fu) {
+            return false;
+        }
+        if (*p == '$' || *p == '`') {
+            return false;
+        }
+        ++len;
+        if (len >= sizeof(g_session_user)) {
+            return false;
+        }
+    }
+    return true;
+}
+
 static pid_t spawn_interactive_shell(zx_handle_t pty_ch) {
     /* Drain any leftover bytes in the PTY output buffer before launching sh */
     if (pty_ch != ZX_HANDLE_INVALID) {
@@ -965,11 +918,18 @@ static pid_t spawn_interactive_shell(zx_handle_t pty_ch) {
         }
     }
 
-    /* Ensure /Users/admin exists and start in the user's home directory */
-    mkdir("/Users", 0755);
-    mkdir("/Users/admin", 0755);
-    if (chdir("/Users/admin") != 0) {
-        chdir("/");
+    /* Ensure user's home directory exists and start in it */
+    struct stat dir_st;
+    if (stat("/Users", &dir_st) != 0) {
+        (void)mkdir("/Users", 0755);
+    }
+    if (stat(g_session_home, &dir_st) != 0) {
+        (void)mkdir(g_session_home, 0755);
+    }
+    const char* active_pwd = g_session_home;
+    if (chdir(g_session_home) != 0) {
+        (void)chdir("/");
+        active_pwd = "/";
     }
 
     char hostname[64];
@@ -978,19 +938,17 @@ static pid_t spawn_interactive_shell(zx_handle_t pty_ch) {
         strcpy(hostname, "irisOS-dev");
     }
 
-    const char* user = getenv("USER");
-    if (!user || user[0] == '\0') {
-        user = "admin";
-    }
-
-    static char env_home[] = "HOME=/Users/admin";
+    static char env_home[160];
     static char env_path[] = "PATH=/System/Bin:/bin";
     static char env_term[] = "TERM=vt100";
-    static char env_user[64];
-    static char env_ps1[128];
+    static char env_user[80];
+    static char env_ps1[140];
+    static char env_pwd[160];
 
-    snprintf(env_user, sizeof(env_user), "USER=%s", user);
-    snprintf(env_ps1, sizeof(env_ps1), "PS1=%s@\\h [\\w] $ ", user);
+    snprintf(env_home, sizeof(env_home), "HOME=%s", g_session_home);
+    snprintf(env_user, sizeof(env_user), "USER=%s", g_session_user);
+    snprintf(env_ps1, sizeof(env_ps1), "PS1=%s@\\h [\\w] $ ", g_session_user);
+    snprintf(env_pwd, sizeof(env_pwd), "PWD=%s", active_pwd);
 
     char* sh_argv[] = { (char*)"sh", (char*)"-is", NULL };
     char* sh_envp[] = {
@@ -999,6 +957,7 @@ static pid_t spawn_interactive_shell(zx_handle_t pty_ch) {
         env_term,
         env_user,
         env_ps1,
+        env_pwd,
         NULL
     };
 
@@ -1021,28 +980,96 @@ static pid_t spawn_interactive_shell(zx_handle_t pty_ch) {
  * ============================================================================== */
 
 int main(int argc, char** argv) {
-    (void)argc;
-    (void)argv;
+    const char* user_arg = NULL;
+    bool guest_arg = false;
+    if (argv) {
+        for (int i = 1; i < argc; ++i) {
+            if (!argv[i]) continue;
+            if (strcmp(argv[i], "--") == 0) {
+                break;
+            } else if (strcmp(argv[i], "--guest") == 0) {
+                guest_arg = true;
+                user_arg = NULL;
+            } else if (strcmp(argv[i], "--user") == 0) {
+                if (i + 1 < argc && argv[i + 1] && argv[i + 1][0] != '\0' && argv[i + 1][0] != '-') {
+                    user_arg = argv[++i];
+                    guest_arg = false;
+                }
+            } else if (strncmp(argv[i], "--user=", 7) == 0) {
+                const char* val = argv[i] + 7;
+                if (val[0] != '\0') {
+                    user_arg = val;
+                    guest_arg = false;
+                }
+            }
+        }
+    }
+
+    if (guest_arg) {
+        snprintf(g_session_user, sizeof(g_session_user), "guest");
+        snprintf(g_session_home, sizeof(g_session_home), "/Users/guest");
+    } else {
+        if (!is_valid_username(user_arg)) {
+            user_arg = getenv("USER");
+        }
+        if (!is_valid_username(user_arg)) {
+            user_arg = "admin";
+        }
+        snprintf(g_session_user, sizeof(g_session_user), "%s", user_arg);
+        snprintf(g_session_home, sizeof(g_session_home), "/Users/%s", g_session_user);
+    }
+    setenv("USER", g_session_user, 1);
+    setenv("HOME", g_session_home, 1);
+    {
+        char ps1_init[140];
+        snprintf(ps1_init, sizeof(ps1_init), "%s@\\h [\\w] $ ", g_session_user);
+        setenv("PS1", ps1_init, 1);
+    }
 
     /*
-     * Retrieve the PTY channel from mlibc's process environment or PA_USER0(0).
-     * Notice that mlibc's `_start` consumes PA_HND(PA_USER0, 0) into FD 0/1/2,
-     * OR `iris_init` can pass a dedicated PTY handle in PA_HND(PA_USER0, 2).
+     * Retrieve the base PTY channel, then allocate a brand-new isolated TTY
+     * session (`TTY1`, `TTY2`, ...) via IRIS_PTY_OP_NEW_SESSION so multiple
+     * terminal windows never share input or output streams.
      */
-    zx_handle_t pty_ch = zx_take_startup_handle(PA_HND(PA_USER0, 2));
-    if (pty_ch == ZX_HANDLE_INVALID) {
-        pty_ch = zx_take_startup_handle(PA_HND(PA_USER0, 0));
+    extern zx_handle_t iris_get_pty_channel(void);
+    extern void iris_set_pty_channel(zx_handle_t handle);
+    zx_handle_t base_pty_ch = zx_take_startup_handle(PA_HND(PA_USER0, 2));
+    if (base_pty_ch == ZX_HANDLE_INVALID) {
+        base_pty_ch = zx_take_startup_handle(PA_HND(PA_USER0, 0));
+    }
+    if (base_pty_ch == ZX_HANDLE_INVALID) {
+        base_pty_ch = iris_get_pty_channel();
+    }
+
+    zx_handle_t pty_ch = base_pty_ch;
+    uint32_t tty_id = 1;
+    if (base_pty_ch != ZX_HANDLE_INVALID) {
+        zx_handle_t sess_ch = ZX_HANDLE_INVALID;
+        uint32_t assigned_tty = 0;
+        if (iris_pty_new_session(base_pty_ch, &sess_ch, &assigned_tty) == ZX_OK &&
+            sess_ch != ZX_HANDLE_INVALID) {
+            pty_ch = sess_ch;
+            tty_id = assigned_tty ? assigned_tty : 1u;
+            iris_set_pty_channel(pty_ch);
+            iris_fd_bind(0, pty_ch, IRIS_FD_PTY, O_RDONLY);
+            iris_fd_bind(1, pty_ch, IRIS_FD_PTY, O_WRONLY);
+            iris_fd_bind(2, pty_ch, IRIS_FD_PTY, O_WRONLY);
+            zx_handle_close(base_pty_ch);
+        }
     }
 
     init_terminal_font();
     term_reset_grid(true);
 
-    iris_window_t* win = iris_window_create_ex("toybox - ~/",
+    char win_title[64];
+    snprintf(win_title, sizeof(win_title), "TTY%u - toybox (~)", tty_id);
+    int32_t cascade = (int32_t)((tty_id > 0 ? (tty_id - 1u) : 0u) % 6u) * 28;
+    iris_window_t* win = iris_window_create_ex(win_title,
                                                TERM_WIN_W,
                                                TERM_WIN_H,
                                                IRIS_WIN_FLAG_TRANSLUCENT,
-                                               TERM_WIN_X,
-                                               TERM_WIN_Y);
+                                               TERM_WIN_X + cascade,
+                                               TERM_WIN_Y + cascade);
     if (!win) {
         return 1;
     }
@@ -1057,10 +1084,15 @@ int main(int argc, char** argv) {
     while (running) {
         bool did_work = false;
 
-        /* 1. Poll compositor input events (keyboard & mouse) */
+        /* 1. Drain pushed compositor input events directly from win->event_channel (zero RPCs) */
         iris_compositor_poll_event_resp_t ev;
         memset(&ev, 0, sizeof(ev));
-        if (iris_window_poll_event(win, &ev) == ZX_OK && ev.num_chars > 0) {
+        zx_status_t ev_st = iris_window_read_event(win, &ev);
+        if (ev_st == ZX_ERR_PEER_CLOSED) {
+            running = false;
+            break;
+        }
+        if (ev_st == ZX_OK && ev.num_chars > 0) {
             did_work = true;
             if (pty_ch != ZX_HANDLE_INVALID) {
                 for (uint32_t i = 0; i < ev.num_chars && i < sizeof(ev.chars); ++i) {
@@ -1107,10 +1139,25 @@ int main(int argc, char** argv) {
         }
 
         if (!did_work) {
-            zx_nanosleep(zx_deadline_after(ZX_MSEC(8)));
+            if (win->event_channel != ZX_HANDLE_INVALID) {
+                zx_signals_t obs = 0;
+                zx_status_t wst = zx_object_wait_one(win->event_channel,
+                                                     ZX_CHANNEL_READABLE | ZX_CHANNEL_PEER_CLOSED,
+                                                     zx_deadline_after(ZX_MSEC(8)),
+                                                     &obs);
+                if (wst == ZX_OK && (obs & ZX_CHANNEL_PEER_CLOSED) && !(obs & ZX_CHANNEL_READABLE)) {
+                    running = false;
+                }
+            } else {
+                zx_nanosleep(zx_deadline_after(ZX_MSEC(8)));
+            }
         }
     }
 
+    if (sh_pid > 0) {
+        kill(sh_pid, SIGKILL);
+        (void)waitpid(sh_pid, NULL, WNOHANG);
+    }
     iris_window_destroy(win);
     return 0;
 }

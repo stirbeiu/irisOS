@@ -14,7 +14,9 @@
 /* FreeType 2 State */
 static FT_Library g_ft_lib = NULL;
 static FT_Face    g_family_faces[FONT_FAMILY_COUNT][2]; /* [family][0=upright, 1=italic] */
-static FT_Face    g_ft_material_face = NULL;
+static FT_Face    g_ft_material_face       = NULL;
+static FT_Face    g_fallback_ui_face       = NULL;
+static FT_Face    g_fallback_material_face = NULL;
 
 /* ==============================================================================
  * Embedded 8x8 Bitmap Font (Fallback)
@@ -155,10 +157,23 @@ void draw_string_8x8(uint32_t* pixels, uint32_t buf_w, uint32_t buf_h,
  * FreeType 2 Subsystem Initialization, Variable Axes & Anti-Aliased Rendering
  * ============================================================================== */
 
+static FT_Face       g_last_var_face   = NULL;
+static font_family_t g_last_var_family = FONT_FAMILY_INTER_DISPLAY;
+static uint16_t      g_last_var_weight = 0;
+static FT_Face       g_last_px_face    = NULL;
+static uint32_t      g_last_px_size    = 0;
+
 static void apply_variable_axes(FT_Face face, font_family_t family, uint16_t weight) {
     if (!face || !g_ft_lib) {
         return;
     }
+    if (face == g_last_var_face && family == g_last_var_family && weight == g_last_var_weight) {
+        return;
+    }
+    g_last_var_face   = face;
+    g_last_var_family = family;
+    g_last_var_weight = weight;
+
     FT_MM_Var* mm_var = NULL;
     if (FT_Get_MM_Var(face, &mm_var) != 0 || !mm_var) {
         return;
@@ -190,6 +205,18 @@ static void apply_variable_axes(FT_Face face, font_family_t family, uint16_t wei
     FT_Done_MM_Var(g_ft_lib, mm_var);
 }
 
+static void set_pixel_size_cached(FT_Face face, uint32_t pixel_size) {
+    if (!face || pixel_size == 0) {
+        return;
+    }
+    if (face == g_last_px_face && pixel_size == g_last_px_size) {
+        return;
+    }
+    FT_Set_Pixel_Sizes(face, 0, pixel_size);
+    g_last_px_face = face;
+    g_last_px_size = pixel_size;
+}
+
 static FT_Face load_face_with_fallback(const char* primary, const char* fallback1, const char* fallback2) {
     FT_Face face = NULL;
     if (primary && FT_New_Face(g_ft_lib, primary, 0, &face) == 0) {
@@ -204,111 +231,6 @@ static FT_Face load_face_with_fallback(const char* primary, const char* fallback
     return NULL;
 }
 
-zx_status_t init_material_icons_from_memory(const uint8_t* ttf_bytes, size_t len) {
-    if (!ttf_bytes || len == 0) return ZX_ERR_INVALID_ARGS;
-    if (!g_ft_lib && FT_Init_FreeType(&g_ft_lib) != 0) {
-        return ZX_ERR_INTERNAL;
-    }
-    if (g_ft_material_face) {
-        FT_Done_Face(g_ft_material_face);
-        g_ft_material_face = NULL;
-    }
-    if (FT_New_Memory_Face(g_ft_lib, ttf_bytes, (FT_Long)len, 0, &g_ft_material_face) != 0) {
-        g_ft_material_face = NULL;
-        return ZX_ERR_IO;
-    }
-    return ZX_OK;
-}
-
-zx_status_t init_ui_font_from_memory(const uint8_t* otf_bytes, size_t len) {
-    if (!otf_bytes || len == 0) return ZX_ERR_INVALID_ARGS;
-    if (!g_ft_lib && FT_Init_FreeType(&g_ft_lib) != 0) {
-        return ZX_ERR_INTERNAL;
-    }
-    FT_Face face = NULL;
-    if (FT_New_Memory_Face(g_ft_lib, otf_bytes, (FT_Long)len, 0, &face) != 0) {
-        return ZX_ERR_IO;
-    }
-    g_family_faces[FONT_FAMILY_INTER_DISPLAY][0] = face;
-    g_family_faces[FONT_FAMILY_INTER_DISPLAY][1] = face;
-    g_family_faces[FONT_FAMILY_INTER][0]         = face;
-    g_family_faces[FONT_FAMILY_INTER][1]         = face;
-    return ZX_OK;
-}
-
-zx_status_t init_font_subsystem(void) {
-    memset(g_family_faces, 0, sizeof(g_family_faces));
-
-    if (!g_ft_lib && FT_Init_FreeType(&g_ft_lib) != 0) {
-        log_status(STATUS_FAIL, "iris_compositor", "Failed to initialize FreeType 2 engine.");
-        return ZX_ERR_INTERNAL;
-    }
-
-    /* 1. Inter / Inter Display Variable (same VF with opsz=32 vs opsz=14) */
-    g_family_faces[FONT_FAMILY_INTER_DISPLAY][0] =
-        load_face_with_fallback(INTER_VAR_PATH, INTER_REGULAR_PATH, INTER_LEGACY_PATH);
-    g_family_faces[FONT_FAMILY_INTER_DISPLAY][1] =
-        load_face_with_fallback(INTER_IT_VAR_PATH, INTER_ITALIC_PATH, NULL);
-    if (!g_family_faces[FONT_FAMILY_INTER_DISPLAY][1]) {
-        g_family_faces[FONT_FAMILY_INTER_DISPLAY][1] = g_family_faces[FONT_FAMILY_INTER_DISPLAY][0];
-    }
-
-    g_family_faces[FONT_FAMILY_INTER][0] = g_family_faces[FONT_FAMILY_INTER_DISPLAY][0];
-    g_family_faces[FONT_FAMILY_INTER][1] = g_family_faces[FONT_FAMILY_INTER_DISPLAY][1];
-
-    /* 2. Inter Tight Variable */
-    g_family_faces[FONT_FAMILY_INTER_TIGHT][0] =
-        load_face_with_fallback(INTER_TIGHT_VAR_PATH, NULL, NULL);
-    if (!g_family_faces[FONT_FAMILY_INTER_TIGHT][0]) {
-        g_family_faces[FONT_FAMILY_INTER_TIGHT][0] = g_family_faces[FONT_FAMILY_INTER_DISPLAY][0];
-    }
-    g_family_faces[FONT_FAMILY_INTER_TIGHT][1] =
-        load_face_with_fallback(INTER_TIGHT_IT_VAR_PATH, NULL, NULL);
-    if (!g_family_faces[FONT_FAMILY_INTER_TIGHT][1]) {
-        g_family_faces[FONT_FAMILY_INTER_TIGHT][1] = g_family_faces[FONT_FAMILY_INTER_DISPLAY][1];
-    }
-
-    /* 3. JetBrains Mono Variable */
-    g_family_faces[FONT_FAMILY_JETBRAINS][0] =
-        load_face_with_fallback(JETBRAINS_VAR_PATH, "/System/Resources/Fonts/JetBrainsMono-Regular.ttf", NULL);
-    if (!g_family_faces[FONT_FAMILY_JETBRAINS][0]) {
-        g_family_faces[FONT_FAMILY_JETBRAINS][0] = g_family_faces[FONT_FAMILY_INTER_DISPLAY][0];
-    }
-    g_family_faces[FONT_FAMILY_JETBRAINS][1] =
-        load_face_with_fallback(JETBRAINS_IT_VAR_PATH, NULL, NULL);
-    if (!g_family_faces[FONT_FAMILY_JETBRAINS][1]) {
-        g_family_faces[FONT_FAMILY_JETBRAINS][1] = g_family_faces[FONT_FAMILY_JETBRAINS][0];
-    }
-
-    /* 4. Instrument Serif (Display Headers) */
-    g_family_faces[FONT_FAMILY_INSTRUMENT_SERIF][0] =
-        load_face_with_fallback(INSTRUMENT_SERIF_REG_PATH, NULL, NULL);
-    if (!g_family_faces[FONT_FAMILY_INSTRUMENT_SERIF][0]) {
-        g_family_faces[FONT_FAMILY_INSTRUMENT_SERIF][0] = g_family_faces[FONT_FAMILY_INTER_DISPLAY][0];
-    }
-    g_family_faces[FONT_FAMILY_INSTRUMENT_SERIF][1] =
-        load_face_with_fallback(INSTRUMENT_SERIF_IT_PATH, NULL, NULL);
-    if (!g_family_faces[FONT_FAMILY_INSTRUMENT_SERIF][1]) {
-        g_family_faces[FONT_FAMILY_INSTRUMENT_SERIF][1] = g_family_faces[FONT_FAMILY_INSTRUMENT_SERIF][0];
-    }
-
-    /* 5. Material Icons (keep memory face if already loaded from BOOTFS) */
-    if (!g_ft_material_face) {
-        g_ft_material_face = load_face_with_fallback(MATERIAL_ICONS_PATH, NULL, NULL);
-    }
-
-    if (!g_family_faces[FONT_FAMILY_INTER_DISPLAY][0]) {
-        log_status(STATUS_WARN, "iris_compositor",
-                   "Could not load Inter fonts; using 8x8 fallback.");
-        return ZX_OK;
-    }
-
-    log_status(STATUS_OKAY, "iris_compositor",
-               "Initialized FreeType 2 variable typography (Inter Display/Tight, JetBrains Mono, Material Icons=%s).",
-               g_ft_material_face ? "yes" : "no");
-    return ZX_OK;
-}
-
 /* ==============================================================================
  * O(1) FreeType Glyph Bitmap & Metrics Cache
  * ============================================================================== */
@@ -318,6 +240,7 @@ zx_status_t init_font_subsystem(void) {
 #define GLYPH_CACHE_NUM_CHARS  (GLYPH_CACHE_MAX_CHAR - GLYPH_CACHE_MIN_CHAR + 1u)
 #define GLYPH_CACHE_BUCKETS    32u
 #define MAT_ICON_CACHE_SLOTS   64u
+#define UNICODE_CACHE_SLOTS    32u
 
 typedef struct cached_glyph {
     bool     valid;
@@ -348,8 +271,20 @@ typedef struct cached_mat_icon {
     cached_glyph_t glyph;
 } cached_mat_icon_t;
 
+typedef struct unicode_glyph_entry {
+    bool           in_use;
+    font_family_t  family;
+    uint16_t       weight;
+    bool           italic;
+    uint32_t       pixel_size;
+    uint32_t       codepoint;
+    uint32_t       last_used;
+    cached_glyph_t glyph;
+} unicode_glyph_entry_t;
+
 static cached_glyph_bucket_t g_glyph_buckets[GLYPH_CACHE_BUCKETS];
 static cached_mat_icon_t     g_mat_icon_cache[MAT_ICON_CACHE_SLOTS];
+static unicode_glyph_entry_t g_unicode_cache[UNICODE_CACHE_SLOTS];
 static uint32_t              g_cache_use_seq = 1u;
 
 static void free_bucket_glyphs(cached_glyph_bucket_t* bucket) {
@@ -360,6 +295,209 @@ static void free_bucket_glyphs(cached_glyph_bucket_t* bucket) {
         }
     }
     memset(bucket, 0, sizeof(*bucket));
+}
+
+void font_flush_glyph_cache(void) {
+    for (uint32_t b = 0; b < GLYPH_CACHE_BUCKETS; ++b) {
+        free_bucket_glyphs(&g_glyph_buckets[b]);
+    }
+    for (uint32_t i = 0; i < MAT_ICON_CACHE_SLOTS; ++i) {
+        if (g_mat_icon_cache[i].glyph.alpha != NULL) {
+            free(g_mat_icon_cache[i].glyph.alpha);
+            g_mat_icon_cache[i].glyph.alpha = NULL;
+        }
+    }
+    memset(g_mat_icon_cache, 0, sizeof(g_mat_icon_cache));
+    for (uint32_t i = 0; i < UNICODE_CACHE_SLOTS; ++i) {
+        if (g_unicode_cache[i].glyph.alpha != NULL) {
+            free(g_unicode_cache[i].glyph.alpha);
+            g_unicode_cache[i].glyph.alpha = NULL;
+        }
+    }
+    memset(g_unicode_cache, 0, sizeof(g_unicode_cache));
+    g_cache_use_seq = 1u;
+}
+
+zx_status_t init_material_icons_from_memory(const uint8_t* ttf_bytes, size_t len) {
+    if (!ttf_bytes || len == 0) return ZX_ERR_INVALID_ARGS;
+    if (!g_ft_lib && FT_Init_FreeType(&g_ft_lib) != 0) {
+        return ZX_ERR_INTERNAL;
+    }
+    FT_Face face = NULL;
+    if (FT_New_Memory_Face(g_ft_lib, ttf_bytes, (FT_Long)len, 0, &face) != 0) {
+        return ZX_ERR_IO;
+    }
+    FT_Face old = g_fallback_material_face;
+    g_fallback_material_face = face;
+    if (!g_ft_material_face || g_ft_material_face == old) {
+        g_ft_material_face = face;
+    }
+    if (old != NULL) {
+        font_flush_glyph_cache();
+        FT_Done_Face(old);
+    }
+    return ZX_OK;
+}
+
+zx_status_t init_ui_font_from_memory(const uint8_t* otf_bytes, size_t len) {
+    if (!otf_bytes || len == 0) return ZX_ERR_INVALID_ARGS;
+    if (!g_ft_lib && FT_Init_FreeType(&g_ft_lib) != 0) {
+        return ZX_ERR_INTERNAL;
+    }
+    FT_Face face = NULL;
+    if (FT_New_Memory_Face(g_ft_lib, otf_bytes, (FT_Long)len, 0, &face) != 0) {
+        return ZX_ERR_IO;
+    }
+    FT_Face old = g_fallback_ui_face;
+    g_fallback_ui_face = face;
+    if (old != NULL) {
+        for (int f = 0; f < FONT_FAMILY_COUNT; ++f) {
+            for (int s = 0; s < 2; ++s) {
+                if (g_family_faces[f][s] == old) {
+                    g_family_faces[f][s] = face;
+                }
+            }
+        }
+    }
+    if (!g_family_faces[FONT_FAMILY_INTER_DISPLAY][0]) g_family_faces[FONT_FAMILY_INTER_DISPLAY][0] = face;
+    if (!g_family_faces[FONT_FAMILY_INTER_DISPLAY][1]) g_family_faces[FONT_FAMILY_INTER_DISPLAY][1] = face;
+    if (!g_family_faces[FONT_FAMILY_INTER][0])         g_family_faces[FONT_FAMILY_INTER][0]         = face;
+    if (!g_family_faces[FONT_FAMILY_INTER][1])         g_family_faces[FONT_FAMILY_INTER][1]         = face;
+    if (old != NULL) {
+        font_flush_glyph_cache();
+        FT_Done_Face(old);
+    }
+    return ZX_OK;
+}
+
+zx_status_t init_font_subsystem(void) {
+    if (!g_ft_lib && FT_Init_FreeType(&g_ft_lib) != 0) {
+        log_status(STATUS_FAIL, "iris_compositor", "Failed to initialize FreeType 2 engine.");
+        return ZX_ERR_INTERNAL;
+    }
+
+    /* Flush all cached glyphs prior to loading/reloading faces */
+    font_flush_glyph_cache();
+
+    /* Candidate face array for atomic swap */
+    FT_Face new_faces[FONT_FAMILY_COUNT][2];
+    memset(new_faces, 0, sizeof(new_faces));
+
+    /* 1. Inter / Inter Display Variable */
+    new_faces[FONT_FAMILY_INTER_DISPLAY][0] =
+        load_face_with_fallback(INTER_VAR_PATH, INTER_REGULAR_PATH, INTER_LEGACY_PATH);
+    new_faces[FONT_FAMILY_INTER_DISPLAY][1] =
+        load_face_with_fallback(INTER_IT_VAR_PATH, INTER_ITALIC_PATH, NULL);
+
+    /* Fall back to resident in-memory Inter face if disk font missing */
+    if (!new_faces[FONT_FAMILY_INTER_DISPLAY][0] && g_fallback_ui_face) {
+        new_faces[FONT_FAMILY_INTER_DISPLAY][0] = g_fallback_ui_face;
+    }
+    if (!new_faces[FONT_FAMILY_INTER_DISPLAY][1]) {
+        new_faces[FONT_FAMILY_INTER_DISPLAY][1] = new_faces[FONT_FAMILY_INTER_DISPLAY][0];
+    }
+    new_faces[FONT_FAMILY_INTER][0] = new_faces[FONT_FAMILY_INTER_DISPLAY][0];
+    new_faces[FONT_FAMILY_INTER][1] = new_faces[FONT_FAMILY_INTER_DISPLAY][1];
+
+    /* 2. Inter Tight Variable */
+    new_faces[FONT_FAMILY_INTER_TIGHT][0] =
+        load_face_with_fallback(INTER_TIGHT_VAR_PATH, NULL, NULL);
+    if (!new_faces[FONT_FAMILY_INTER_TIGHT][0]) {
+        new_faces[FONT_FAMILY_INTER_TIGHT][0] = new_faces[FONT_FAMILY_INTER_DISPLAY][0];
+    }
+    new_faces[FONT_FAMILY_INTER_TIGHT][1] =
+        load_face_with_fallback(INTER_TIGHT_IT_VAR_PATH, NULL, NULL);
+    if (!new_faces[FONT_FAMILY_INTER_TIGHT][1]) {
+        new_faces[FONT_FAMILY_INTER_TIGHT][1] = new_faces[FONT_FAMILY_INTER_DISPLAY][1];
+    }
+
+    /* 3. JetBrains Mono Variable */
+    new_faces[FONT_FAMILY_JETBRAINS][0] =
+        load_face_with_fallback(JETBRAINS_VAR_PATH, "/System/Resources/Fonts/JetBrainsMono-Regular.ttf", NULL);
+    if (!new_faces[FONT_FAMILY_JETBRAINS][0]) {
+        new_faces[FONT_FAMILY_JETBRAINS][0] = new_faces[FONT_FAMILY_INTER_DISPLAY][0];
+    }
+    new_faces[FONT_FAMILY_JETBRAINS][1] =
+        load_face_with_fallback(JETBRAINS_IT_VAR_PATH, NULL, NULL);
+    if (!new_faces[FONT_FAMILY_JETBRAINS][1]) {
+        new_faces[FONT_FAMILY_JETBRAINS][1] = new_faces[FONT_FAMILY_JETBRAINS][0];
+    }
+
+    /* 4. Instrument Serif (Display Headers) */
+    new_faces[FONT_FAMILY_INSTRUMENT_SERIF][0] =
+        load_face_with_fallback(INSTRUMENT_SERIF_REG_PATH, NULL, NULL);
+    if (!new_faces[FONT_FAMILY_INSTRUMENT_SERIF][0]) {
+        new_faces[FONT_FAMILY_INSTRUMENT_SERIF][0] = new_faces[FONT_FAMILY_INTER_DISPLAY][0];
+    }
+    new_faces[FONT_FAMILY_INSTRUMENT_SERIF][1] =
+        load_face_with_fallback(INSTRUMENT_SERIF_IT_PATH, NULL, NULL);
+    if (!new_faces[FONT_FAMILY_INSTRUMENT_SERIF][1]) {
+        new_faces[FONT_FAMILY_INSTRUMENT_SERIF][1] = new_faces[FONT_FAMILY_INSTRUMENT_SERIF][0];
+    }
+
+    /* 5. Material Icons: load from disk; fall back to memory face if disk load fails */
+    FT_Face disk_mat = load_face_with_fallback(MATERIAL_ICONS_PATH, NULL, NULL);
+    FT_Face new_mat = disk_mat ? disk_mat : (g_fallback_material_face ? g_fallback_material_face : g_ft_material_face);
+
+    /* Deduplicate and release old disk faces that are NOT reused and NOT fallback faces */
+    FT_Face old_faces[FONT_FAMILY_COUNT * 2 + 2];
+    size_t num_old = 0;
+    for (int f = 0; f < FONT_FAMILY_COUNT; ++f) {
+        for (int s = 0; s < 2; ++s) {
+            FT_Face face = g_family_faces[f][s];
+            if (!face || face == g_fallback_ui_face || face == g_fallback_material_face) {
+                continue;
+            }
+            bool kept = false;
+            for (int nf = 0; nf < FONT_FAMILY_COUNT && !kept; ++nf) {
+                for (int ns = 0; ns < 2; ++ns) {
+                    if (new_faces[nf][ns] == face) {
+                        kept = true;
+                        break;
+                    }
+                }
+            }
+            if (kept) continue;
+
+            bool seen = false;
+            for (size_t u = 0; u < num_old; ++u) {
+                if (old_faces[u] == face) {
+                    seen = true;
+                    break;
+                }
+            }
+            if (!seen) old_faces[num_old++] = face;
+        }
+    }
+    if (g_ft_material_face && g_ft_material_face != new_mat &&
+        g_ft_material_face != g_fallback_material_face && g_ft_material_face != g_fallback_ui_face) {
+        bool seen = false;
+        for (size_t u = 0; u < num_old; ++u) {
+            if (old_faces[u] == g_ft_material_face) {
+                seen = true;
+                break;
+            }
+        }
+        if (!seen) old_faces[num_old++] = g_ft_material_face;
+    }
+    for (size_t u = 0; u < num_old; ++u) {
+        FT_Done_Face(old_faces[u]);
+    }
+
+    /* Commit new faces */
+    memcpy(g_family_faces, new_faces, sizeof(g_family_faces));
+    g_ft_material_face = new_mat;
+
+    if (!g_family_faces[FONT_FAMILY_INTER_DISPLAY][0]) {
+        log_status(STATUS_WARN, "iris_compositor",
+                   "Could not load Inter fonts; using 8x8 fallback.");
+        return ZX_OK;
+    }
+
+    log_status(STATUS_OKAY, "iris_compositor",
+               "Initialized FreeType 2 variable typography (Inter Display/Tight, JetBrains Mono, Material Icons=%s).",
+               g_ft_material_face ? "yes" : "no");
+    return ZX_OK;
 }
 
 static FT_Face resolve_face(font_family_t family, bool italic) {
@@ -418,7 +556,7 @@ static const cached_glyph_t* get_cached_glyph(font_family_t family, uint16_t wei
 
     g->valid = true;
     apply_variable_axes(face, family, weight);
-    FT_Set_Pixel_Sizes(face, 0, pixel_size);
+    set_pixel_size_cached(face, pixel_size);
     if (FT_Load_Char(face, (FT_ULong)ch, FT_LOAD_RENDER) != 0) {
         g->load_failed = true;
         return NULL;
@@ -490,7 +628,7 @@ static const cached_glyph_t* get_cached_material_glyph(uint32_t codepoint, uint3
     cached_glyph_t* g = &slot_entry->glyph;
     g->valid = true;
 
-    FT_Set_Pixel_Sizes(g_ft_material_face, 0, pixel_size);
+    set_pixel_size_cached(g_ft_material_face, pixel_size);
     if (FT_Load_Char(g_ft_material_face, (FT_ULong)codepoint, FT_LOAD_RENDER) != 0) {
         g->load_failed = true;
         return NULL;
@@ -522,41 +660,13 @@ static const cached_glyph_t* get_cached_material_glyph(uint32_t codepoint, uint3
     return g;
 }
 
-typedef struct unicode_glyph_entry {
-    bool           in_use;
-    font_family_t  family;
-    uint16_t       weight;
-    bool           italic;
-    uint32_t       pixel_size;
-    uint32_t       codepoint;
-    uint32_t       last_used;
-    cached_glyph_t glyph;
-} unicode_glyph_entry_t;
-
-#define UNICODE_CACHE_SLOTS 32u
-static unicode_glyph_entry_t g_unicode_cache[UNICODE_CACHE_SLOTS];
-
 void cleanup_font_subsystem(void) {
-    for (uint32_t b = 0; b < GLYPH_CACHE_BUCKETS; ++b) {
-        free_bucket_glyphs(&g_glyph_buckets[b]);
-    }
-    for (uint32_t i = 0; i < MAT_ICON_CACHE_SLOTS; ++i) {
-        if (g_mat_icon_cache[i].glyph.alpha != NULL) {
-            free(g_mat_icon_cache[i].glyph.alpha);
-            g_mat_icon_cache[i].glyph.alpha = NULL;
-        }
-    }
-    memset(g_mat_icon_cache, 0, sizeof(g_mat_icon_cache));
-    for (uint32_t i = 0; i < UNICODE_CACHE_SLOTS; ++i) {
-        if (g_unicode_cache[i].glyph.alpha != NULL) {
-            free(g_unicode_cache[i].glyph.alpha);
-            g_unicode_cache[i].glyph.alpha = NULL;
-        }
-    }
-    memset(g_unicode_cache, 0, sizeof(g_unicode_cache));
+    g_last_var_face = NULL;
+    g_last_px_face  = NULL;
+    g_last_px_size  = 0;
+    font_flush_glyph_cache();
 
-    /* Deduplicate FT_Face pointers before calling FT_Done_Face */
-    FT_Face unique_faces[FONT_FAMILY_COUNT * 2 + 1];
+    FT_Face unique_faces[FONT_FAMILY_COUNT * 2 + 3];
     size_t num_unique = 0;
     for (int f = 0; f < FONT_FAMILY_COUNT; ++f) {
         for (int s = 0; s < 2; ++s) {
@@ -570,15 +680,26 @@ void cleanup_font_subsystem(void) {
                     break;
                 }
             }
-            if (!seen) {
-                unique_faces[num_unique++] = face;
-            }
+            if (!seen) unique_faces[num_unique++] = face;
         }
     }
-    if (g_ft_material_face) {
-        unique_faces[num_unique++] = g_ft_material_face;
-        g_ft_material_face = NULL;
+    FT_Face extra[3] = { g_ft_material_face, g_fallback_ui_face, g_fallback_material_face };
+    g_ft_material_face       = NULL;
+    g_fallback_ui_face       = NULL;
+    g_fallback_material_face = NULL;
+
+    for (int i = 0; i < 3; ++i) {
+        if (!extra[i]) continue;
+        bool seen = false;
+        for (size_t u = 0; u < num_unique; ++u) {
+            if (unique_faces[u] == extra[i]) {
+                seen = true;
+                break;
+            }
+        }
+        if (!seen) unique_faces[num_unique++] = extra[i];
     }
+
     for (size_t u = 0; u < num_unique; ++u) {
         FT_Done_Face(unique_faces[u]);
     }
@@ -733,7 +854,7 @@ static const cached_glyph_t* get_cached_unicode_glyph(font_family_t family, uint
     cached_glyph_t* g = &slot_entry->glyph;
     g->valid = true;
     apply_variable_axes(face, family, weight);
-    FT_Set_Pixel_Sizes(face, 0, pixel_size);
+    set_pixel_size_cached(face, pixel_size);
     if (FT_Load_Char(face, (FT_ULong)cp, FT_LOAD_RENDER) != 0) {
         g->load_failed = true;
         return NULL;

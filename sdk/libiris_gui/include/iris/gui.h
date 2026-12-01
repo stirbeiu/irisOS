@@ -71,17 +71,23 @@ extern "C" {
  * @brief Client window object managing a shared Zircon VMO and Pixman 2D surface.
  */
 typedef struct iris_window {
-    uint32_t        window_id;    /**< Server-assigned window identifier (> 0) */
-    uint32_t        width;        /**< Client surface width in pixels */
-    uint32_t        height;       /**< Client surface height in pixels */
-    uint32_t        stride;       /**< Row stride in bytes (width * 4) */
-    zx_handle_t     vmo;          /**< Shared Zircon VMO handle backing pixel surface */
-    zx_vaddr_t      vaddr;        /**< Mapped virtual address in client address space */
-    uint64_t        vmo_size;     /**< Page-aligned mapped VMO byte size */
-    uint32_t*       pixels;       /**< Pointer to 32-bit ARGB8888 pixel array */
-    pixman_image_t* surface;      /**< 32-bit Pixman image (PIXMAN_a8r8g8b8) wrapping pixels */
-    zx_handle_t     comp_channel; /**< Borrowed IPC channel endpoint to iris_compositor */
-    char            title[64];    /**< Null-terminated window title string */
+    uint32_t        window_id;       /**< Server-assigned window identifier (> 0) */
+    uint32_t        width;           /**< Client surface width in pixels */
+    uint32_t        height;          /**< Client surface height in pixels */
+    uint32_t        stride;          /**< Row stride in bytes (width * 4) */
+    zx_handle_t     vmo;             /**< Shared Zircon VMO handle backing pixel surface(s) */
+    zx_vaddr_t      vaddr;           /**< Mapped virtual address in client address space */
+    uint64_t        vmo_size;        /**< Page-aligned mapped VMO byte size */
+    uint64_t        frame_size;      /**< Page-aligned single frame byte size */
+    uint32_t*       pixels;          /**< Pointer to active back-buffer 32-bit ARGB8888 pixels */
+    pixman_image_t* surface;         /**< Active back-buffer Pixman image (PIXMAN_a8r8g8b8) */
+    uint32_t*       buffers[2];      /**< Double-buffered pixel pointers (0 and 1) */
+    pixman_image_t* surfaces[2];     /**< Double-buffered Pixman images (0 and 1) */
+    uint32_t        back_idx;        /**< Current back buffer index (0 or 1) */
+    bool            double_buffered; /**< True when backed by 2-buffer swapchain VMO */
+    zx_handle_t     comp_channel;    /**< Borrowed IPC channel endpoint to iris_compositor */
+    zx_handle_t     event_channel;   /**< Dedicated push-event channel from iris_compositor */
+    char            title[64];       /**< Null-terminated window title string */
 } iris_window_t;
 
 /**
@@ -187,6 +193,27 @@ zx_status_t iris_window_move(iris_window_t *win, int32_t x, int32_t y);
  * @return `ZX_OK` on success, or negative `zx_status_t` error code.
  */
 zx_status_t iris_window_poll_event(iris_window_t *win, iris_compositor_poll_event_resp_t *out_event);
+
+/**
+ * @brief Non-blocking read of pushed input events from `win->event_channel` (zero RPC overhead).
+ *        Falls back to `iris_window_poll_event()` if no dedicated event channel is present.
+ *
+ * @param win       Pointer to target `iris_window_t`.
+ * @param out_event Output event structure populated on success.
+ * @return `ZX_OK` if an event was read, `ZX_ERR_SHOULD_WAIT` if none pending, or negative error.
+ */
+zx_status_t iris_window_read_event(iris_window_t *win, iris_compositor_poll_event_resp_t *out_event);
+
+/**
+ * @brief Block until a pushed input event arrives on `win->event_channel` or `deadline` expires.
+ *
+ * @param win       Pointer to target `iris_window_t`.
+ * @param out_event Output event structure populated on success.
+ * @param deadline  Zircon monotonic deadline (e.g. `zx_deadline_after(ZX_MSEC(16))` or `ZX_TIME_INFINITE`).
+ * @return `ZX_OK` if an event was received, `ZX_ERR_TIMED_OUT` on timeout, or negative error.
+ */
+zx_status_t iris_window_wait_event(iris_window_t *win, iris_compositor_poll_event_resp_t *out_event,
+                                   zx_time_t deadline);
 
 #ifdef __cplusplus
 }

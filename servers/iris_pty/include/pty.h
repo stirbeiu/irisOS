@@ -24,14 +24,18 @@ extern "C" {
 #define PTY_LINE_BUF_MAX   4096
 #define PTY_READY_BUF_MAX  16384
 #define PTY_OUT_BUF_MAX    16384
-#define PTY_MAX_CLIENTS    32
+#define PTY_MAX_SESSIONS   16
+#define PTY_MAX_CLIENTS    64
 #define PTY_HIST_MAX       16
 #define PTY_HIST_LINE_MAX  256
 
 /**
- * @brief Terminal line discipline state.
+ * @brief Terminal line discipline state (one isolated instance per TTY).
  */
 typedef struct pty_discipline {
+    bool              in_use;
+    bool              echo_to_serial;
+    uint32_t          tty_id;
     uint32_t          mode_flags;
     iris_pty_window_t window;
     uint32_t          pending_signal;
@@ -75,9 +79,9 @@ typedef struct pty_discipline {
 void pty_feed_char(pty_discipline_t* pty, char c);
 
 /**
- * @brief Output character stream to console / debuglog.
+ * @brief Output character stream to a specific PTY session (and optionally serial console).
  */
-void pty_raw_output(const char* buf, size_t len);
+void pty_raw_output(pty_discipline_t* pty, const char* buf, size_t len);
 
 #ifdef __cplusplus
 }

@@ -11,11 +11,14 @@
 #include <mlibc/debug.hpp>
 #include <mlibc/all-sysdeps.hpp>
 #include <mlibc/tcb.hpp>
+#include <mlibc/thread.hpp>
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
+#include <sys/socket.h>
+#include <netinet/in.h>
 #include <sys/utsname.h>
 #include <sys/wait.h>
 #include <sys/resource.h>
@@ -127,11 +130,24 @@ extern "C" void iris_set_system_channel(zx_handle_t handle) {
     g_system_channel = handle;
 }
 
-static zx_handle_t iris_get_system_channel(void) {
+extern "C" zx_handle_t iris_get_system_channel(void) {
     if (g_system_channel == ZX_HANDLE_INVALID) {
         g_system_channel = zx_take_startup_handle(PA_HND(PA_USER2, 1));
     }
     return g_system_channel;
+}
+
+static zx_handle_t g_net_channel = ZX_HANDLE_INVALID;
+
+extern "C" void iris_set_net_channel(zx_handle_t handle) {
+    g_net_channel = handle;
+}
+
+extern "C" zx_handle_t iris_get_net_channel(void) {
+    if (g_net_channel == ZX_HANDLE_INVALID) {
+        g_net_channel = zx_take_startup_handle(PA_HND(PA_USER2, 2));
+    }
+    return g_net_channel;
 }
 
 extern "C" iris_fd_entry_t* iris_fd_get(int fd);
@@ -524,6 +540,19 @@ static zx_status_t (*pfn_zx_debug_write)(const char* buffer, size_t buffer_size)
 static zx_status_t (*pfn_zx_object_get_info)(zx_handle_t handle, uint32_t topic, void* buffer, size_t buffer_size, size_t* actual, size_t* avail) = nullptr;
 static zx_status_t (*pfn_zx_task_kill)(zx_handle_t handle) = nullptr;
 static zx_status_t (*pfn_zx_system_powerctl)(zx_handle_t rsrc, uint32_t cmd, const zx_system_powerctl_arg_t* arg) = nullptr;
+static zx_status_t (*pfn_zx_framebuffer_get_info)(zx_handle_t resource, uint32_t* format, uint32_t* width, uint32_t* height, uint32_t* stride) = nullptr;
+static zx_status_t (*pfn_zx_framebuffer_set_range)(zx_handle_t resource, zx_handle_t vmo, uint32_t len, uint32_t format, uint32_t width, uint32_t height, uint32_t stride) = nullptr;
+static zx_status_t (*pfn_zx_port_create)(uint32_t options, zx_handle_t* out) = nullptr;
+static zx_status_t (*pfn_zx_port_queue)(zx_handle_t handle, const zx_port_packet_t* packet) = nullptr;
+static zx_status_t (*pfn_zx_port_wait)(zx_handle_t handle, zx_time_t deadline, zx_port_packet_t* packet) = nullptr;
+static zx_status_t (*pfn_zx_object_wait_async)(zx_handle_t handle, zx_handle_t port, uint64_t key, zx_signals_t signals, uint32_t options) = nullptr;
+static zx_status_t (*pfn_zx_fifo_create)(size_t elem_count, size_t elem_size, uint32_t options, zx_handle_t* out0, zx_handle_t* out1) = nullptr;
+static zx_status_t (*pfn_zx_fifo_read)(zx_handle_t handle, size_t elem_size, void* data, size_t count, size_t* actual_count) = nullptr;
+static zx_status_t (*pfn_zx_fifo_write)(zx_handle_t handle, size_t elem_size, const void* data, size_t count, size_t* actual_count) = nullptr;
+static zx_status_t (*pfn_zx_interrupt_create)(zx_handle_t src_obj, uint32_t src_num, uint32_t options, zx_handle_t* out) = nullptr;
+static zx_status_t (*pfn_zx_interrupt_wait)(zx_handle_t handle, zx_time_t* out_timestamp) = nullptr;
+static zx_status_t (*pfn_zx_interrupt_bind)(zx_handle_t handle, zx_handle_t port, uint64_t key, uint32_t options) = nullptr;
+static zx_status_t (*pfn_zx_interrupt_ack)(zx_handle_t handle) = nullptr;
 
 static void* vdso_find(uintptr_t base, const char* name, const char* name_with_underscore) {
     void* ptr = vdso_sym_lookup(base, name_with_underscore);
@@ -580,6 +609,19 @@ extern "C" void iris_vdso_init(uintptr_t base) {
     pfn_zx_socket_read           = (decltype(pfn_zx_socket_read))vdso_find(base, "zx_socket_read", "_zx_socket_read");
     pfn_zx_task_kill             = (decltype(pfn_zx_task_kill))vdso_find(base, "zx_task_kill", "_zx_task_kill");
     pfn_zx_system_powerctl       = (decltype(pfn_zx_system_powerctl))vdso_find(base, "zx_system_powerctl", "_zx_system_powerctl");
+    pfn_zx_framebuffer_get_info  = (decltype(pfn_zx_framebuffer_get_info))vdso_find(base, "zx_framebuffer_get_info", "_zx_framebuffer_get_info");
+    pfn_zx_framebuffer_set_range = (decltype(pfn_zx_framebuffer_set_range))vdso_find(base, "zx_framebuffer_set_range", "_zx_framebuffer_set_range");
+    pfn_zx_port_create           = (decltype(pfn_zx_port_create))vdso_find(base, "zx_port_create", "_zx_port_create");
+    pfn_zx_port_queue            = (decltype(pfn_zx_port_queue))vdso_find(base, "zx_port_queue", "_zx_port_queue");
+    pfn_zx_port_wait             = (decltype(pfn_zx_port_wait))vdso_find(base, "zx_port_wait", "_zx_port_wait");
+    pfn_zx_object_wait_async     = (decltype(pfn_zx_object_wait_async))vdso_find(base, "zx_object_wait_async", "_zx_object_wait_async");
+    pfn_zx_fifo_create           = (decltype(pfn_zx_fifo_create))vdso_find(base, "zx_fifo_create", "_zx_fifo_create");
+    pfn_zx_fifo_read             = (decltype(pfn_zx_fifo_read))vdso_find(base, "zx_fifo_read", "_zx_fifo_read");
+    pfn_zx_fifo_write            = (decltype(pfn_zx_fifo_write))vdso_find(base, "zx_fifo_write", "_zx_fifo_write");
+    pfn_zx_interrupt_create      = (decltype(pfn_zx_interrupt_create))vdso_find(base, "zx_interrupt_create", "_zx_interrupt_create");
+    pfn_zx_interrupt_wait        = (decltype(pfn_zx_interrupt_wait))vdso_find(base, "zx_interrupt_wait", "_zx_interrupt_wait");
+    pfn_zx_interrupt_bind        = (decltype(pfn_zx_interrupt_bind))vdso_find(base, "zx_interrupt_bind", "_zx_interrupt_bind");
+    pfn_zx_interrupt_ack         = (decltype(pfn_zx_interrupt_ack))vdso_find(base, "zx_interrupt_ack", "_zx_interrupt_ack");
 }
 
 extern "C" zx_status_t zx_system_powerctl(zx_handle_t rsrc, uint32_t cmd, const zx_system_powerctl_arg_t* arg) {
@@ -892,6 +934,71 @@ extern "C" zx_status_t zx_task_kill(zx_handle_t handle) {
     return ZX_ERR_NOT_SUPPORTED;
 }
 
+extern "C" zx_status_t zx_framebuffer_get_info(zx_handle_t resource, uint32_t* format, uint32_t* width, uint32_t* height, uint32_t* stride) {
+    if (pfn_zx_framebuffer_get_info) return pfn_zx_framebuffer_get_info(resource, format, width, height, stride);
+    return ZX_ERR_NOT_SUPPORTED;
+}
+
+extern "C" zx_status_t zx_framebuffer_set_range(zx_handle_t resource, zx_handle_t vmo, uint32_t len, uint32_t format, uint32_t width, uint32_t height, uint32_t stride) {
+    if (pfn_zx_framebuffer_set_range) return pfn_zx_framebuffer_set_range(resource, vmo, len, format, width, height, stride);
+    return ZX_ERR_NOT_SUPPORTED;
+}
+
+extern "C" zx_status_t zx_port_create(uint32_t options, zx_handle_t* out) {
+    if (pfn_zx_port_create) return pfn_zx_port_create(options, out);
+    return ZX_ERR_NOT_SUPPORTED;
+}
+
+extern "C" zx_status_t zx_port_queue(zx_handle_t handle, const zx_port_packet_t* packet) {
+    if (pfn_zx_port_queue) return pfn_zx_port_queue(handle, packet);
+    return ZX_ERR_NOT_SUPPORTED;
+}
+
+extern "C" zx_status_t zx_port_wait(zx_handle_t handle, zx_time_t deadline, zx_port_packet_t* packet) {
+    if (pfn_zx_port_wait) return pfn_zx_port_wait(handle, deadline, packet);
+    return ZX_ERR_NOT_SUPPORTED;
+}
+
+extern "C" zx_status_t zx_object_wait_async(zx_handle_t handle, zx_handle_t port, uint64_t key, zx_signals_t signals, uint32_t options) {
+    if (pfn_zx_object_wait_async) return pfn_zx_object_wait_async(handle, port, key, signals, options);
+    return ZX_ERR_NOT_SUPPORTED;
+}
+
+extern "C" zx_status_t zx_fifo_create(size_t elem_count, size_t elem_size, uint32_t options, zx_handle_t* out0, zx_handle_t* out1) {
+    if (pfn_zx_fifo_create) return pfn_zx_fifo_create(elem_count, elem_size, options, out0, out1);
+    return ZX_ERR_NOT_SUPPORTED;
+}
+
+extern "C" zx_status_t zx_fifo_read(zx_handle_t handle, size_t elem_size, void* data, size_t count, size_t* actual_count) {
+    if (pfn_zx_fifo_read) return pfn_zx_fifo_read(handle, elem_size, data, count, actual_count);
+    return ZX_ERR_NOT_SUPPORTED;
+}
+
+extern "C" zx_status_t zx_fifo_write(zx_handle_t handle, size_t elem_size, const void* data, size_t count, size_t* actual_count) {
+    if (pfn_zx_fifo_write) return pfn_zx_fifo_write(handle, elem_size, data, count, actual_count);
+    return ZX_ERR_NOT_SUPPORTED;
+}
+
+extern "C" zx_status_t zx_interrupt_create(zx_handle_t src_obj, uint32_t src_num, uint32_t options, zx_handle_t* out) {
+    if (pfn_zx_interrupt_create) return pfn_zx_interrupt_create(src_obj, src_num, options, out);
+    return ZX_ERR_NOT_SUPPORTED;
+}
+
+extern "C" zx_status_t zx_interrupt_wait(zx_handle_t handle, zx_time_t* out_timestamp) {
+    if (pfn_zx_interrupt_wait) return pfn_zx_interrupt_wait(handle, out_timestamp);
+    return ZX_ERR_NOT_SUPPORTED;
+}
+
+extern "C" zx_status_t zx_interrupt_bind(zx_handle_t handle, zx_handle_t port, uint64_t key, uint32_t options) {
+    if (pfn_zx_interrupt_bind) return pfn_zx_interrupt_bind(handle, port, key, options);
+    return ZX_ERR_NOT_SUPPORTED;
+}
+
+extern "C" zx_status_t zx_interrupt_ack(zx_handle_t handle) {
+    if (pfn_zx_interrupt_ack) return pfn_zx_interrupt_ack(handle);
+    return ZX_ERR_NOT_SUPPORTED;
+}
+
 
 
 /* ==============================================================================
@@ -1025,8 +1132,120 @@ int sys_futex_wait(int *pointer, int expected, const struct timespec *time) {
 }
 
 int sys_futex_wake(int *pointer) {
-    zx_status_t status = zx_futex_wake(reinterpret_cast<const zx_futex_t*>(pointer), 1);
+    zx_status_t status = zx_futex_wake(reinterpret_cast<const zx_futex_t*>(pointer), UINT32_MAX);
     return (status == ZX_OK) ? 0 : -1;
+}
+
+int sys_futex_tid() {
+    auto* tcb = mlibc::get_current_tcb();
+    if (tcb && tcb->tid != 0) {
+        return tcb->tid;
+    }
+    return 1;
+}
+
+[[noreturn]] void sys_thread_exit() {
+    zx_thread_exit();
+    __builtin_unreachable();
+}
+
+struct iris_pthread_bootstrap {
+    void*       entry;
+    void*       user_arg;
+    void*       tcb;
+    zx_handle_t thread_handle;
+};
+
+static int g_iris_next_tid = 2;
+
+static void __iris_pthread_entry(uintptr_t arg1, uintptr_t arg2) {
+    (void)arg2;
+    auto* boot = reinterpret_cast<iris_pthread_bootstrap*>(arg1);
+    void*       entry    = boot->entry;
+    void*       user_arg = boot->user_arg;
+    void*       tcb_ptr  = boot->tcb;
+    zx_handle_t th       = boot->thread_handle;
+
+#if defined(__x86_64__)
+    zx_object_set_property(th, ZX_PROP_REGISTER_FS, &tcb_ptr, sizeof(uintptr_t));
+#elif defined(__aarch64__)
+    uintptr_t tp = reinterpret_cast<uintptr_t>(tcb_ptr) + sizeof(Tcb) - 0x10;
+    asm volatile("msr tpidr_el0, %0" :: "r"(tp) : "memory");
+#endif
+    if (th != ZX_HANDLE_INVALID) {
+        zx_handle_close(th);
+    }
+
+    auto* tcb = reinterpret_cast<Tcb*>(tcb_ptr);
+    while (!__atomic_load_n(&tcb->tid, __ATOMIC_RELAXED)) {
+        mlibc::sys_futex_wait(&tcb->tid, 0, nullptr);
+    }
+
+    tcb->invokeThreadFunc(entry, user_arg);
+
+    __atomic_store_n(&tcb->didExit, 1, __ATOMIC_RELEASE);
+    mlibc::sys_futex_wake(&tcb->didExit);
+    mlibc::sys_thread_exit();
+}
+
+int sys_prepare_stack(void **stack, void *entry, void *user_arg, void *tcb,
+                      size_t *stack_size, size_t *guard_size, void **stack_base) {
+    if (!stack || !stack_size || !guard_size || !stack_base) {
+        return EINVAL;
+    }
+    if (*stack_size == 0) {
+        *stack_size = 0x200000; /* 2 MB demand-paged VMO stack */
+    }
+    *stack_size = (*stack_size + 4095u) & ~4095u;
+    *guard_size = 0;
+
+    void* base = *stack;
+    if (!base) {
+        int err = sys_anon_allocate(*stack_size, &base);
+        if (err != 0 || !base) {
+            return EAGAIN;
+        }
+    }
+
+    *stack_base = base;
+    uintptr_t top = (reinterpret_cast<uintptr_t>(base) + *stack_size) & ~15ULL;
+    top -= ((sizeof(iris_pthread_bootstrap) + 15u) & ~15u);
+
+    auto* boot = reinterpret_cast<iris_pthread_bootstrap*>(top);
+    boot->entry         = entry;
+    boot->user_arg      = user_arg;
+    boot->tcb           = tcb;
+    boot->thread_handle = ZX_HANDLE_INVALID;
+
+    *stack = reinterpret_cast<void*>(top);
+    return 0;
+}
+
+int sys_clone(void *tcb, pid_t *pid_out, void *stack) {
+    if (!tcb || !pid_out || !stack) {
+        return EINVAL;
+    }
+    auto* boot = reinterpret_cast<iris_pthread_bootstrap*>(stack);
+    boot->tcb = tcb;
+
+    zx_handle_t th = ZX_HANDLE_INVALID;
+    zx_status_t st = zx_thread_create(zx_process_self(), "pthread", 7, 0, &th);
+    if (st != ZX_OK || th == ZX_HANDLE_INVALID) {
+        return EAGAIN;
+    }
+    boot->thread_handle = th;
+
+    /* Reserve 16 bytes below bootstrap struct for clean ABI stack alignment */
+    zx_vaddr_t sp = (reinterpret_cast<uintptr_t>(stack) - 16u) & ~15ULL;
+    st = zx_thread_start(th, reinterpret_cast<zx_vaddr_t>(&__iris_pthread_entry),
+                         sp, reinterpret_cast<uintptr_t>(boot), 0);
+    if (st != ZX_OK) {
+        zx_handle_close(th);
+        return EAGAIN;
+    }
+
+    *pid_out = __atomic_fetch_add(&g_iris_next_tid, 1, __ATOMIC_RELAXED);
+    return 0;
 }
 
 static int vfs_status_to_errno(int32_t st) {
@@ -1266,6 +1485,17 @@ static zx_handle_t iris_compositor_create_client_channel(zx_handle_t comp_ch) {
     return child_ch;
 }
 
+static zx_handle_t iris_net_create_client_channel(zx_handle_t net_ch) {
+    zx_handle_t child_ch = ZX_HANDLE_INVALID;
+    uint8_t dummy[64];
+    if (iris_sysdep_ipc_call(net_ch, IRIS_PROTO_NET, IRIS_NET_OP_OPEN_CLIENT,
+                             nullptr, 0, nullptr, 0,
+                             dummy, sizeof(dummy), nullptr, &child_ch, nullptr) != 0) {
+        return ZX_HANDLE_INVALID;
+    }
+    return child_ch;
+}
+
 static void raw_debug_write(const char* buf, size_t count) {
     while (count > 0) {
         size_t n = (count > 256) ? 256 : count;
@@ -1334,6 +1564,25 @@ int sys_write(int fd, const void *buf, size_t count, ssize_t *bytes_written) {
         }
         entry->offset += static_cast<off_t>(resp.bytes_written);
         *bytes_written = static_cast<ssize_t>(resp.bytes_written);
+        return 0;
+    }
+
+    if (entry->type == IRIS_FD_NET_SOCKET) {
+        if (count == 0) {
+            *bytes_written = 0;
+            return 0;
+        }
+        uint32_t chunk = (count > 16384u) ? 16384u : static_cast<uint32_t>(count);
+        iris_net_send_req_t req = {};
+        req.sock_id = entry->vfs_handle;
+        req.len     = chunk;
+        iris_net_send_resp_t resp = {};
+        int err = iris_sysdep_ipc_call(entry->handle, IRIS_PROTO_NET, IRIS_NET_OP_SEND,
+                                       &req, static_cast<uint32_t>(sizeof(req)),
+                                       buf, chunk,
+                                       &resp, sizeof(resp), nullptr, nullptr, nullptr);
+        if (err != 0) return err;
+        *bytes_written = static_cast<ssize_t>(resp.bytes_sent);
         return 0;
     }
 
@@ -1459,6 +1708,45 @@ int sys_read(int fd, void *buf, size_t count, ssize_t *bytes_read) {
         *bytes_read = static_cast<ssize_t>(act_read);
         return 0;
     }
+    if (entry->type == IRIS_FD_NET_SOCKET) {
+        if (count == 0) {
+            *bytes_read = 0;
+            return 0;
+        }
+        uint32_t chunk = (count > 16384u) ? 16384u : static_cast<uint32_t>(count);
+        iris_net_recv_req_t req = { entry->vfs_handle, chunk, 0 };
+        uint32_t rep_max = static_cast<uint32_t>(sizeof(iris_net_recv_resp_t)) + chunk;
+        uint8_t rep_stack[IRIS_SYSDEP_STACK_LIMIT] __attribute__((aligned(8)));
+        zx_handle_t rep_vmo = ZX_HANDLE_INVALID;
+        zx_vaddr_t rep_va = 0;
+        uint8_t* rep_buf = rep_stack;
+        if (rep_max > sizeof(rep_stack)) {
+            if (sysdep_temp_vmo_map(rep_max, &rep_vmo, &rep_va) != ZX_OK) return ENOMEM;
+            rep_buf = reinterpret_cast<uint8_t*>(rep_va);
+        }
+        uint32_t act = 0;
+        int err = iris_sysdep_ipc_call(entry->handle, IRIS_PROTO_NET, IRIS_NET_OP_RECV,
+                                       &req, sizeof(req), nullptr, 0,
+                                       rep_buf, rep_max, &act, nullptr, nullptr);
+        if (err != 0) {
+            if (rep_vmo != ZX_HANDLE_INVALID) sysdep_temp_vmo_unmap(rep_vmo, rep_va, rep_max);
+            return err;
+        }
+        ssize_t got = 0;
+        if (act >= sizeof(iris_net_recv_resp_t)) {
+            const iris_net_recv_resp_t* resp = reinterpret_cast<const iris_net_recv_resp_t*>(rep_buf);
+            uint32_t n = resp->bytes_read;
+            if (n > chunk) n = chunk;
+            if (n > 0 && act >= sizeof(iris_net_recv_resp_t) + n) {
+                memcpy(buf, rep_buf + sizeof(iris_net_recv_resp_t), n);
+                got = static_cast<ssize_t>(n);
+            }
+        }
+        if (rep_vmo != ZX_HANDLE_INVALID) sysdep_temp_vmo_unmap(rep_vmo, rep_va, rep_max);
+        *bytes_read = got;
+        return 0;
+    }
+
     if (entry->type == IRIS_FD_SOCKET) {
         if (entry->handle != ZX_HANDLE_INVALID) {
             if (count == 0) {
@@ -1749,6 +2037,25 @@ int sys_close(int fd) {
         }
         return 0;
     }
+    if (entry->type == IRIS_FD_NET_SOCKET) {
+        uint32_t sock_id = entry->vfs_handle;
+        zx_handle_t ch = entry->handle;
+        entry->handle     = ZX_HANDLE_INVALID;
+        entry->vfs_handle = 0;
+        entry->flags      = 0;
+        entry->offset     = 0;
+        entry->type       = IRIS_FD_CLOSED;
+        if (ch != ZX_HANDLE_INVALID && sock_id != 0) {
+            iris_net_sock_ctl_req_t req = { sock_id, 0 };
+            iris_sysdep_ipc_call(ch, IRIS_PROTO_NET, IRIS_NET_OP_CLOSE,
+                                 &req, sizeof(req), nullptr, 0,
+                                 nullptr, 0, nullptr, nullptr, nullptr);
+        }
+        if (ch != ZX_HANDLE_INVALID && ch != iris_get_net_channel()) {
+            zx_handle_close(ch);
+        }
+        return 0;
+    }
     if (iris_fd_close(fd) != 0) {
         return EBADF;
     }
@@ -2003,6 +2310,8 @@ struct child_proc_entry {
     pid_t pid;
     zx_handle_t handle;
     bool in_use;
+    int term_sig;
+    char path[128];
 };
 
 #define MAX_TRACKED_CHILDREN 64
@@ -2053,18 +2362,27 @@ int sys_waitpid(pid_t pid, int *status, int flags, struct rusage *ru, pid_t *ret
 
                 zx_info_process_t info = {};
                 zx_status_t istatus = zx_object_get_info(proc_handle, ZX_INFO_PROCESS, &info, sizeof(info), nullptr, nullptr);
+                int term_sig = g_child_table[child_idx].term_sig;
                 if (istatus == ZX_OK && info.exited) {
                     if (status) {
-                        *status = static_cast<int>((info.return_code & 0xff) << 8);
+                        if (term_sig > 0) {
+                            *status = (term_sig & 0x7f);
+                        } else if (info.return_code < 0) {
+                            *status = SIGKILL;
+                        } else {
+                            *status = static_cast<int>((info.return_code & 0xff) << 8);
+                        }
                     }
                 } else {
                     if (status) *status = 0;
                 }
 
                 zx_handle_close(proc_handle);
-                g_child_table[child_idx].handle = ZX_HANDLE_INVALID;
-                g_child_table[child_idx].in_use = false;
-                g_child_table[child_idx].pid    = 0;
+                g_child_table[child_idx].handle   = ZX_HANDLE_INVALID;
+                g_child_table[child_idx].in_use   = false;
+                g_child_table[child_idx].pid      = 0;
+                g_child_table[child_idx].term_sig = 0;
+                g_child_table[child_idx].path[0]  = '\0';
 
                 if (ret_pid) *ret_pid = terminated_pid;
                 return 0;
@@ -2109,9 +2427,16 @@ int sys_waitpid(pid_t pid, int *status, int flags, struct rusage *ru, pid_t *ret
 
     zx_info_process_t info = {};
     zx_status_t istatus = zx_object_get_info(proc_handle, ZX_INFO_PROCESS, &info, sizeof(info), nullptr, nullptr);
+    int term_sig = (child_idx >= 0) ? g_child_table[child_idx].term_sig : 0;
     if (istatus == ZX_OK && info.exited) {
         if (status) {
-            *status = static_cast<int>((info.return_code & 0xff) << 8);
+            if (term_sig > 0) {
+                *status = (term_sig & 0x7f);
+            } else if (info.return_code < 0) {
+                *status = SIGKILL;
+            } else {
+                *status = static_cast<int>((info.return_code & 0xff) << 8);
+            }
         }
     } else {
         if (status) *status = 0;
@@ -2119,9 +2444,11 @@ int sys_waitpid(pid_t pid, int *status, int flags, struct rusage *ru, pid_t *ret
 
     zx_handle_close(proc_handle);
     if (child_idx >= 0) {
-        g_child_table[child_idx].handle = ZX_HANDLE_INVALID;
-        g_child_table[child_idx].in_use = false;
-        g_child_table[child_idx].pid    = 0;
+        g_child_table[child_idx].handle   = ZX_HANDLE_INVALID;
+        g_child_table[child_idx].in_use   = false;
+        g_child_table[child_idx].pid      = 0;
+        g_child_table[child_idx].term_sig = 0;
+        g_child_table[child_idx].path[0]  = '\0';
     }
 
     if (ret_pid) *ret_pid = pid;
@@ -2417,6 +2744,18 @@ int sys_spawn(pid_t *__restrict res, const char *__restrict path,
         }
     }
 
+    // Propagate dedicated iris_netstack client channel as PA_HND(PA_USER2, 2) if available
+    zx_handle_t net_ch = iris_get_net_channel();
+    if (net_ch != ZX_HANDLE_INVALID && num_actions < IRIS_SPAWN_MAX_ACTIONS) {
+        zx_handle_t child_net = iris_net_create_client_channel(net_ch);
+        if (child_net != ZX_HANDLE_INVALID) {
+            actions[num_actions].type = IRIS_SPAWN_ACTION_TRANSFER_HANDLE;
+            actions[num_actions].handle = child_net;
+            actions[num_actions].handle_info = PA_HND(PA_USER2, 2);
+            num_actions++;
+        }
+    }
+
     // Process posix_spawn file actions if provided
     if (file_actions && file_actions->__actions) {
         #define IRIS_FDOP_CLOSE 1
@@ -2568,9 +2907,12 @@ int sys_spawn(pid_t *__restrict res, const char *__restrict path,
 
     for (int i = 0; i < MAX_TRACKED_CHILDREN; i++) {
         if (!g_child_table[i].in_use) {
-            g_child_table[i].pid = child_pid;
-            g_child_table[i].handle = child_proc;
-            g_child_table[i].in_use = true;
+            g_child_table[i].pid      = child_pid;
+            g_child_table[i].handle   = child_proc;
+            g_child_table[i].in_use   = true;
+            g_child_table[i].term_sig = 0;
+            iris_strncpy(g_child_table[i].path, exec_path ? exec_path : path, sizeof(g_child_table[i].path) - 1);
+            g_child_table[i].path[sizeof(g_child_table[i].path) - 1] = '\0';
             break;
         }
     }
@@ -3086,6 +3428,9 @@ int sys_kill(int pid, int sig) {
     }
 
     if (sig == SIGKILL || sig == SIGTERM || sig == SIGINT || sig == SIGHUP || sig == SIGQUIT) {
+        if (child_idx >= 0) {
+            g_child_table[child_idx].term_sig = sig;
+        }
         zx_task_kill(proc_handle);
         return 0;
     }
@@ -3203,6 +3548,331 @@ int sys_syncfs(int fd) {
     (void)fd;
     sys_sync();
     return 0;
+}
+
+/* ==============================================================================
+ * BSD Sockets Sysdeps (Routed via IRIS_PROTO_NET to Ring 3 iris_netstack)
+ * ============================================================================== */
+
+static volatile int g_net_ctrl_lock = 0;
+static inline void net_ctrl_lock(void) {
+    while (__sync_lock_test_and_set(&g_net_ctrl_lock, 1)) {
+        zx_nanosleep(zx_deadline_after(ZX_USEC(50)));
+    }
+}
+static inline void net_ctrl_unlock(void) {
+    __sync_lock_release(&g_net_ctrl_lock);
+}
+
+int sys_socket(int family, int type, int protocol, int *fd) {
+    if (!fd) return EINVAL;
+    if (family != AF_INET) return EAFNOSUPPORT;
+    int base_type = type & 0xFF;
+    if (base_type != SOCK_STREAM && base_type != SOCK_DGRAM) return ESOCKTNOSUPPORT;
+
+    zx_handle_t net_ctrl = iris_get_net_channel();
+    if (net_ctrl == ZX_HANDLE_INVALID) return ENETDOWN;
+
+    /* Allocate a dedicated per-socket channel so concurrent threads never collide on accept/recv */
+    net_ctrl_lock();
+    zx_handle_t sock_ch = iris_net_create_client_channel(net_ctrl);
+    net_ctrl_unlock();
+    if (sock_ch == ZX_HANDLE_INVALID) return ENOMEM;
+
+    iris_net_socket_req_t req = {
+        static_cast<uint32_t>(family),
+        static_cast<uint32_t>(base_type),
+        static_cast<uint32_t>(protocol)
+    };
+    iris_net_socket_resp_t resp = {};
+    int err = iris_sysdep_ipc_call(sock_ch, IRIS_PROTO_NET, IRIS_NET_OP_SOCKET,
+                                   &req, sizeof(req), nullptr, 0,
+                                   &resp, sizeof(resp), nullptr, nullptr, nullptr);
+    if (err != 0 || resp.sock_id == 0) {
+        zx_handle_close(sock_ch);
+        return (err != 0) ? err : EIO;
+    }
+
+    int flags = O_RDWR;
+    if (type & SOCK_NONBLOCK) flags |= O_NONBLOCK;
+    if (type & SOCK_CLOEXEC)  flags |= O_CLOEXEC;
+    int new_fd = iris_fd_alloc(sock_ch, IRIS_FD_NET_SOCKET, flags);
+    if (new_fd < 0) {
+        iris_net_sock_ctl_req_t creq = { resp.sock_id, 0 };
+        iris_sysdep_ipc_call(sock_ch, IRIS_PROTO_NET, IRIS_NET_OP_CLOSE,
+                             &creq, sizeof(creq), nullptr, 0,
+                             nullptr, 0, nullptr, nullptr, nullptr);
+        zx_handle_close(sock_ch);
+        return EMFILE;
+    }
+    iris_fd_entry_t* e = iris_fd_get(new_fd);
+    if (e) e->vfs_handle = resp.sock_id;
+    *fd = new_fd;
+    return 0;
+}
+
+int sys_bind(int fd, const struct sockaddr *addr_ptr, socklen_t addr_length) {
+    iris_fd_entry_t* e = iris_fd_get(fd);
+    if (!e || e->type != IRIS_FD_NET_SOCKET) return ENOTSOCK;
+    if (!addr_ptr || addr_length < sizeof(struct sockaddr_in)) return EINVAL;
+    const struct sockaddr_in* sin = reinterpret_cast<const struct sockaddr_in*>(addr_ptr);
+    if (sin->sin_family != AF_INET) return EAFNOSUPPORT;
+
+    iris_net_addr_req_t req = { e->vfs_handle, sin->sin_addr.s_addr, sin->sin_port, 0 };
+    return iris_sysdep_ipc_call(e->handle, IRIS_PROTO_NET, IRIS_NET_OP_BIND,
+                                &req, sizeof(req), nullptr, 0,
+                                nullptr, 0, nullptr, nullptr, nullptr);
+}
+
+int sys_listen(int fd, int backlog) {
+    iris_fd_entry_t* e = iris_fd_get(fd);
+    if (!e || e->type != IRIS_FD_NET_SOCKET) return ENOTSOCK;
+    iris_net_sock_ctl_req_t req = { e->vfs_handle, (backlog > 0) ? static_cast<uint32_t>(backlog) : 8u };
+    return iris_sysdep_ipc_call(e->handle, IRIS_PROTO_NET, IRIS_NET_OP_LISTEN,
+                                &req, sizeof(req), nullptr, 0,
+                                nullptr, 0, nullptr, nullptr, nullptr);
+}
+
+int sys_accept(int fd, int *newfd, struct sockaddr *addr_ptr, socklen_t *addr_length, int flags) {
+    if (!newfd) return EINVAL;
+    iris_fd_entry_t* e = iris_fd_get(fd);
+    if (!e || e->type != IRIS_FD_NET_SOCKET) return ENOTSOCK;
+
+    iris_net_accept_req_t req = { e->vfs_handle, static_cast<uint32_t>(flags) };
+    iris_net_addr_resp_t resp = {};
+    zx_handle_t child_ch = ZX_HANDLE_INVALID;
+    int err = iris_sysdep_ipc_call(e->handle, IRIS_PROTO_NET, IRIS_NET_OP_ACCEPT,
+                                   &req, sizeof(req), nullptr, 0,
+                                   &resp, sizeof(resp), nullptr, &child_ch, nullptr);
+    if (err != 0) {
+        if (child_ch != ZX_HANDLE_INVALID) zx_handle_close(child_ch);
+        return err;
+    }
+
+    zx_handle_t use_ch = (child_ch != ZX_HANDLE_INVALID) ? child_ch : e->handle;
+    int fd_flags = O_RDWR;
+    if (flags & SOCK_NONBLOCK) fd_flags |= O_NONBLOCK;
+    if (flags & SOCK_CLOEXEC)  fd_flags |= O_CLOEXEC;
+    int child_fd = iris_fd_alloc(use_ch, IRIS_FD_NET_SOCKET, fd_flags);
+    if (child_fd < 0) {
+        iris_net_sock_ctl_req_t creq = { resp.sock_id, 0 };
+        iris_sysdep_ipc_call(use_ch, IRIS_PROTO_NET, IRIS_NET_OP_CLOSE,
+                             &creq, sizeof(creq), nullptr, 0,
+                             nullptr, 0, nullptr, nullptr, nullptr);
+        if (child_ch != ZX_HANDLE_INVALID) zx_handle_close(child_ch);
+        return EMFILE;
+    }
+    iris_fd_entry_t* ce = iris_fd_get(child_fd);
+    if (ce) ce->vfs_handle = resp.sock_id;
+
+    if (addr_ptr && addr_length && *addr_length >= sizeof(struct sockaddr_in)) {
+        struct sockaddr_in* sin = reinterpret_cast<struct sockaddr_in*>(addr_ptr);
+        memset(sin, 0, sizeof(*sin));
+        sin->sin_family      = AF_INET;
+        sin->sin_port        = resp.port;
+        sin->sin_addr.s_addr = resp.ipv4_addr;
+        *addr_length = sizeof(struct sockaddr_in);
+    }
+    *newfd = child_fd;
+    return 0;
+}
+
+int sys_connect(int fd, const struct sockaddr *addr_ptr, socklen_t addr_length) {
+    iris_fd_entry_t* e = iris_fd_get(fd);
+    if (!e || e->type != IRIS_FD_NET_SOCKET) return ENOTSOCK;
+    if (!addr_ptr || addr_length < sizeof(struct sockaddr_in)) return EINVAL;
+    const struct sockaddr_in* sin = reinterpret_cast<const struct sockaddr_in*>(addr_ptr);
+    if (sin->sin_family != AF_INET) return EAFNOSUPPORT;
+
+    iris_net_addr_req_t req = { e->vfs_handle, sin->sin_addr.s_addr, sin->sin_port, 0 };
+    return iris_sysdep_ipc_call(e->handle, IRIS_PROTO_NET, IRIS_NET_OP_CONNECT,
+                                &req, sizeof(req), nullptr, 0,
+                                nullptr, 0, nullptr, nullptr, nullptr);
+}
+
+int sys_msg_send(int fd, const struct msghdr *hdr, int flags, ssize_t *length) {
+    if (!hdr || !length) return EINVAL;
+    iris_fd_entry_t* e = iris_fd_get(fd);
+    if (!e || e->type != IRIS_FD_NET_SOCKET) return ENOTSOCK;
+
+    size_t total = 0;
+    for (int i = 0; i < static_cast<int>(hdr->msg_iovlen); ++i) {
+        total += hdr->msg_iov[i].iov_len;
+    }
+    if (total == 0) {
+        *length = 0;
+        return 0;
+    }
+    uint32_t chunk = (total > 16384u) ? 16384u : static_cast<uint32_t>(total);
+    uint8_t stack_buf[4096];
+    zx_handle_t tmp_vmo = ZX_HANDLE_INVALID;
+    zx_vaddr_t tmp_va = 0;
+    uint8_t* flat = stack_buf;
+    if (chunk > sizeof(stack_buf)) {
+        if (sysdep_temp_vmo_map(chunk, &tmp_vmo, &tmp_va) != ZX_OK) return ENOMEM;
+        flat = reinterpret_cast<uint8_t*>(tmp_va);
+    }
+    uint32_t off = 0;
+    for (int i = 0; i < static_cast<int>(hdr->msg_iovlen) && off < chunk; ++i) {
+        size_t take = hdr->msg_iov[i].iov_len;
+        if (take > chunk - off) take = chunk - off;
+        if (take > 0) {
+            memcpy(flat + off, hdr->msg_iov[i].iov_base, take);
+            off += static_cast<uint32_t>(take);
+        }
+    }
+
+    iris_net_send_req_t req = {};
+    req.sock_id = e->vfs_handle;
+    req.len     = off;
+    req.flags   = static_cast<uint32_t>(flags);
+    if (hdr->msg_name && hdr->msg_namelen >= sizeof(struct sockaddr_in)) {
+        const struct sockaddr_in* sin = reinterpret_cast<const struct sockaddr_in*>(hdr->msg_name);
+        if (sin->sin_family == AF_INET) {
+            req.dst_ipv4 = sin->sin_addr.s_addr;
+            req.dst_port = sin->sin_port;
+            req.has_dst  = 1;
+        }
+    }
+
+    iris_net_send_resp_t resp = {};
+    int err = iris_sysdep_ipc_call(e->handle, IRIS_PROTO_NET, IRIS_NET_OP_SEND,
+                                   &req, sizeof(req), flat, off,
+                                   &resp, sizeof(resp), nullptr, nullptr, nullptr);
+    if (tmp_vmo != ZX_HANDLE_INVALID) sysdep_temp_vmo_unmap(tmp_vmo, tmp_va, chunk);
+    if (err != 0) return err;
+    *length = static_cast<ssize_t>(resp.bytes_sent);
+    return 0;
+}
+
+int sys_msg_recv(int fd, struct msghdr *hdr, int flags, ssize_t *length) {
+    if (!hdr || !length) return EINVAL;
+    iris_fd_entry_t* e = iris_fd_get(fd);
+    if (!e || e->type != IRIS_FD_NET_SOCKET) return ENOTSOCK;
+
+    size_t total = 0;
+    for (int i = 0; i < static_cast<int>(hdr->msg_iovlen); ++i) {
+        total += hdr->msg_iov[i].iov_len;
+    }
+    if (total == 0) {
+        *length = 0;
+        return 0;
+    }
+    uint32_t chunk = (total > 16384u) ? 16384u : static_cast<uint32_t>(total);
+    iris_net_recv_req_t req = { e->vfs_handle, chunk, static_cast<uint32_t>(flags) };
+
+    uint32_t rep_max = static_cast<uint32_t>(sizeof(iris_net_recv_resp_t)) + chunk;
+    uint8_t rep_stack[IRIS_SYSDEP_STACK_LIMIT] __attribute__((aligned(8)));
+    zx_handle_t rep_vmo = ZX_HANDLE_INVALID;
+    zx_vaddr_t rep_va = 0;
+    uint8_t* rep_buf = rep_stack;
+    if (rep_max > sizeof(rep_stack)) {
+        if (sysdep_temp_vmo_map(rep_max, &rep_vmo, &rep_va) != ZX_OK) return ENOMEM;
+        rep_buf = reinterpret_cast<uint8_t*>(rep_va);
+    }
+
+    uint32_t act = 0;
+    int err = iris_sysdep_ipc_call(e->handle, IRIS_PROTO_NET, IRIS_NET_OP_RECV,
+                                   &req, sizeof(req), nullptr, 0,
+                                   rep_buf, rep_max, &act, nullptr, nullptr);
+    if (err != 0) {
+        if (rep_vmo != ZX_HANDLE_INVALID) sysdep_temp_vmo_unmap(rep_vmo, rep_va, rep_max);
+        return err;
+    }
+
+    ssize_t got = 0;
+    if (act >= sizeof(iris_net_recv_resp_t)) {
+        const iris_net_recv_resp_t* resp = reinterpret_cast<const iris_net_recv_resp_t*>(rep_buf);
+        uint32_t n = resp->bytes_read;
+        if (n > chunk) n = chunk;
+        if (hdr->msg_name && hdr->msg_namelen >= sizeof(struct sockaddr_in)) {
+            struct sockaddr_in* sin = reinterpret_cast<struct sockaddr_in*>(hdr->msg_name);
+            memset(sin, 0, sizeof(*sin));
+            sin->sin_family      = AF_INET;
+            sin->sin_port        = resp->src_port;
+            sin->sin_addr.s_addr = resp->src_ipv4;
+            hdr->msg_namelen     = sizeof(struct sockaddr_in);
+        }
+        if (n > 0 && act >= sizeof(iris_net_recv_resp_t) + n) {
+            const uint8_t* src = rep_buf + sizeof(iris_net_recv_resp_t);
+            uint32_t off = 0;
+            for (int i = 0; i < static_cast<int>(hdr->msg_iovlen) && off < n; ++i) {
+                size_t take = hdr->msg_iov[i].iov_len;
+                if (take > n - off) take = n - off;
+                if (take > 0) {
+                    memcpy(hdr->msg_iov[i].iov_base, src + off, take);
+                    off += static_cast<uint32_t>(take);
+                }
+            }
+            got = static_cast<ssize_t>(off);
+        }
+    }
+    if (rep_vmo != ZX_HANDLE_INVALID) sysdep_temp_vmo_unmap(rep_vmo, rep_va, rep_max);
+    *length = got;
+    return 0;
+}
+
+int sys_shutdown(int sockfd, int how) {
+    iris_fd_entry_t* e = iris_fd_get(sockfd);
+    if (!e || e->type != IRIS_FD_NET_SOCKET) return ENOTSOCK;
+    iris_net_sock_ctl_req_t req = { e->vfs_handle, static_cast<uint32_t>(how) };
+    return iris_sysdep_ipc_call(e->handle, IRIS_PROTO_NET, IRIS_NET_OP_SHUTDOWN,
+                                &req, sizeof(req), nullptr, 0,
+                                nullptr, 0, nullptr, nullptr, nullptr);
+}
+
+static int net_query_sockname(int fd, uint32_t peer, struct sockaddr *addr_ptr,
+                              socklen_t max_addr_length, socklen_t *actual_length) {
+    iris_fd_entry_t* e = iris_fd_get(fd);
+    if (!e || e->type != IRIS_FD_NET_SOCKET) return ENOTSOCK;
+    iris_net_sockname_req_t req = { e->vfs_handle, peer };
+    iris_net_addr_resp_t resp = {};
+    int err = iris_sysdep_ipc_call(e->handle, IRIS_PROTO_NET, IRIS_NET_OP_SOCKNAME,
+                                   &req, sizeof(req), nullptr, 0,
+                                   &resp, sizeof(resp), nullptr, nullptr, nullptr);
+    if (err != 0) return err;
+    struct sockaddr_in sin = {};
+    sin.sin_family      = AF_INET;
+    sin.sin_port        = resp.port;
+    sin.sin_addr.s_addr = resp.ipv4_addr;
+    if (addr_ptr && max_addr_length > 0) {
+        socklen_t copy_len = (max_addr_length < sizeof(sin)) ? max_addr_length : sizeof(sin);
+        memcpy(addr_ptr, &sin, copy_len);
+    }
+    if (actual_length) *actual_length = sizeof(sin);
+    return 0;
+}
+
+int sys_sockname(int fd, struct sockaddr *addr_ptr, socklen_t max_addr_length,
+                 socklen_t *actual_length) {
+    return net_query_sockname(fd, 0, addr_ptr, max_addr_length, actual_length);
+}
+
+int sys_peername(int fd, struct sockaddr *addr_ptr, socklen_t max_addr_length,
+                 socklen_t *actual_length) {
+    return net_query_sockname(fd, 1, addr_ptr, max_addr_length, actual_length);
+}
+
+int sys_setsockopt(int fd, int layer, int number, const void *buffer, socklen_t size) {
+    (void)buffer; (void)size;
+    iris_fd_entry_t* e = iris_fd_get(fd);
+    if (!e || e->type != IRIS_FD_NET_SOCKET) return ENOTSOCK;
+    if (layer == SOL_SOCKET && (number == SO_REUSEADDR || number == SO_KEEPALIVE ||
+                                number == SO_RCVBUF || number == SO_SNDBUF)) {
+        return 0;
+    }
+    return ENOPROTOOPT;
+}
+
+int sys_getsockopt(int fd, int layer, int number, void *__restrict buffer, socklen_t *__restrict size) {
+    iris_fd_entry_t* e = iris_fd_get(fd);
+    if (!e || e->type != IRIS_FD_NET_SOCKET) return ENOTSOCK;
+    if (layer == SOL_SOCKET && number == SO_ERROR && buffer && size && *size >= sizeof(int)) {
+        *reinterpret_cast<int*>(buffer) = 0;
+        *size = sizeof(int);
+        return 0;
+    }
+    return ENOPROTOOPT;
 }
 
 } // namespace mlibc

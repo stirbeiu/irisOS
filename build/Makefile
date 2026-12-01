@@ -210,6 +210,7 @@ fetch-toybox:
 
 fetch-pixman:
 	@$(ROOT_DIR)/scripts/fetch_pixman.sh
+	@$(ROOT_DIR)/scripts/fetch_lwip.sh
 
 fetch-freetype:
 	@$(ROOT_DIR)/scripts/fetch_freetype.sh
@@ -254,6 +255,10 @@ virtio-blk: virtio-blk-x86_64 virtio-blk-aarch64
 virtio-gpu-x86_64: build-x86_64
 virtio-gpu-aarch64: build-aarch64
 virtio-gpu: virtio-gpu-x86_64 virtio-gpu-aarch64
+
+virtio-input-x86_64: build-x86_64
+virtio-input-aarch64: build-aarch64
+virtio-input: virtio-input-x86_64 virtio-input-aarch64
 
 iris-crypt-x86_64: build-x86_64
 iris-crypt-aarch64: build-aarch64

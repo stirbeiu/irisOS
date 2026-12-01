@@ -8,6 +8,7 @@
  * Licensing: MIT License. Permissive Zone 1 / Ring 3 system server.
  */
 
+#include <iris/gpu_abi.h>
 #include "compositor.h"
 #include "login.h"
 
@@ -217,6 +218,53 @@ void fill_rect_pixman(pixman_image_t* dst, int32_t x, int32_t y,
     pixman_image_fill_rectangles(PIXMAN_OP_SRC, dst, &col, 1, &rect);
 }
 
+static void fill_rect_pixman_over(pixman_image_t* dst, int32_t x, int32_t y,
+                                  uint32_t w, uint32_t h, uint32_t argb) {
+    if (!dst || w == 0 || h == 0) {
+        return;
+    }
+    uint32_t a8 = (argb >> 24) & 0xFFu;
+    if (a8 == 0) {
+        return;
+    }
+    if (a8 >= 255u) {
+        fill_rect_pixman(dst, x, y, w, h, argb);
+        return;
+    }
+
+    int32_t dst_w = pixman_image_get_width(dst);
+    int32_t dst_h = pixman_image_get_height(dst);
+    int32_t rw = (int32_t)w;
+    int32_t rh = (int32_t)h;
+    if (x < 0) {
+        if (-x >= rw) return;
+        rw += x;
+        x = 0;
+    }
+    if (y < 0) {
+        if (-y >= rh) return;
+        rh += y;
+        y = 0;
+    }
+    if (x >= dst_w || y >= dst_h) return;
+    if (x + rw > dst_w) rw = dst_w - x;
+    if (y + rh > dst_h) rh = dst_h - y;
+    if (rw <= 0 || rh <= 0) return;
+
+    /* Pixman PIXMAN_OP_OVER requires premultiplied 16-bit RGBA color channels */
+    uint32_t r8 = (((argb >> 16) & 0xFFu) * a8 + 127u) / 255u;
+    uint32_t g8 = (((argb >>  8) & 0xFFu) * a8 + 127u) / 255u;
+    uint32_t b8 = (((argb >>  0) & 0xFFu) * a8 + 127u) / 255u;
+    pixman_color_t col = {
+        (uint16_t)(r8 * 257u),
+        (uint16_t)(g8 * 257u),
+        (uint16_t)(b8 * 257u),
+        (uint16_t)(a8 * 257u)
+    };
+    pixman_rectangle16_t rect = { (int16_t)x, (int16_t)y, (uint16_t)rw, (uint16_t)rh };
+    pixman_image_fill_rectangles(PIXMAN_OP_OVER, dst, &col, 1, &rect);
+}
+
 static inline uint32_t alpha_blend_pixel(uint32_t bg, uint32_t a, uint32_t r, uint32_t g, uint32_t b) {
     if (a == 0) return bg;
     if (a >= 255u) return 0xFF000000u | (r << 16) | (g << 8) | b;
@@ -319,7 +367,11 @@ void fill_rounded_rect_over(uint32_t* dst_pixels, uint32_t buf_w, uint32_t buf_h
     if (rad * 2 > (int32_t)w) rad = (int32_t)w / 2;
     if (rad * 2 > (int32_t)h) rad = (int32_t)h / 2;
     if (rad <= 0) {
-        fill_rect_vgradient_over(dst_pixels, buf_w, buf_h, x, y, w, h, argb, argb);
+        if (dst_pixels == g_backbuf_pixels && g_backbuf_surface) {
+            fill_rect_pixman_over(g_backbuf_surface, x, y, w, h, argb);
+        } else {
+            fill_rect_vgradient_over(dst_pixels, buf_w, buf_h, x, y, w, h, argb, argb);
+        }
         return;
     }
 
@@ -331,6 +383,52 @@ void fill_rounded_rect_over(uint32_t* dst_pixels, uint32_t buf_w, uint32_t buf_h
     int32_t x1 = (x + (int32_t)w < cx1) ? (x + (int32_t)w) : cx1;
     int32_t y1 = (y + (int32_t)h < cy1) ? (y + (int32_t)h) : cy1;
     if (x0 >= x1 || y0 >= y1) return;
+
+    /* Fast path: fill the 3 rectangular interior bands with SIMD Pixman,
+     * and only run per-pixel anti-aliasing on the 4 small rad x rad corners. */
+    if (dst_pixels == g_backbuf_pixels && g_backbuf_surface) {
+        int32_t inner_w = (int32_t)w - (2 * rad);
+        int32_t inner_h = (int32_t)h - (2 * rad);
+        if (inner_w > 0) {
+            fill_rect_pixman_over(g_backbuf_surface, x + rad, y, (uint32_t)inner_w, (uint32_t)rad, argb);
+            fill_rect_pixman_over(g_backbuf_surface, x + rad, y + (int32_t)h - rad, (uint32_t)inner_w, (uint32_t)rad, argb);
+        }
+        if (inner_h > 0) {
+            fill_rect_pixman_over(g_backbuf_surface, x, y + rad, w, (uint32_t)inner_h, argb);
+        }
+
+        int32_t r2 = rad * rad;
+        int32_t r_outer2 = (rad + 1) * (rad + 1);
+        const int32_t corner_x[4] = { x, x + (int32_t)w - rad, x, x + (int32_t)w - rad };
+        const int32_t corner_y[4] = { y, y, y + (int32_t)h - rad, y + (int32_t)h - rad };
+
+        for (int c = 0; c < 4; ++c) {
+            int32_t bx0 = (corner_x[c] > x0) ? corner_x[c] : x0;
+            int32_t by0 = (corner_y[c] > y0) ? corner_y[c] : y0;
+            int32_t bx1 = (corner_x[c] + rad < x1) ? (corner_x[c] + rad) : x1;
+            int32_t by1 = (corner_y[c] + rad < y1) ? (corner_y[c] + rad) : y1;
+            if (bx0 >= bx1 || by0 >= by1) continue;
+
+            for (int32_t py = by0; py < by1; ++py) {
+                int32_t ly = py - y;
+                int32_t dy = (ly < rad) ? (rad - ly) : (ly - ((int32_t)h - rad - 1));
+                uint32_t* dst_row = dst_pixels + ((size_t)py * buf_w);
+                for (int32_t px = bx0; px < bx1; ++px) {
+                    int32_t lx = px - x;
+                    int32_t dx = (lx < rad) ? (rad - lx) : (lx - ((int32_t)w - rad - 1));
+                    int32_t d2 = dx * dx + dy * dy;
+                    if (d2 <= r2) {
+                        dst_row[px] = alpha_blend_pixel(dst_row[px], a, r, g, b);
+                    } else if (d2 < r_outer2) {
+                        uint32_t fringe = (uint32_t)(((r_outer2 - d2) * 255) / (r_outer2 - r2));
+                        uint32_t eff_a = (a * fringe + 128u) >> 8;
+                        dst_row[px] = alpha_blend_pixel(dst_row[px], eff_a, r, g, b);
+                    }
+                }
+            }
+        }
+        return;
+    }
 
     int32_t r2 = rad * rad;
     int32_t r_outer2 = (rad + 1) * (rad + 1);
@@ -532,7 +630,86 @@ zx_status_t connect_to_virtio_gpu(void) {
 
     log_status(STATUS_OKAY, "iris_compositor", "Connected to virtio_gpu scanout (%ux%u, pitch %u, mapped shared VMO).",
                g_fb_width, g_fb_height, g_fb_pitch);
+
+    /* Query unified GPU driver capabilities via IRIS_GPU_OP_GET_CAPS */
+    iris_gpu_caps_t caps;
+    memset(&caps, 0, sizeof(caps));
+    iris_msg_hdr_init(&req_hdr, IRIS_PROTO_DRIVER, IRIS_GPU_OP_GET_CAPS, ++g_gpu_txid, 0);
+    act_bytes = 0;
+    if (iris_channel_call(g_gpu_channel, &req_hdr, NULL, NULL, 0,
+                          &resp_hdr, &caps, sizeof(caps), &act_bytes,
+                          NULL, 0, NULL, ZX_TIME_INFINITE) == ZX_OK &&
+        resp_hdr.status == ZX_OK && act_bytes >= sizeof(caps)) {
+        log_status(STATUS_OKAY, "iris_compositor", "GPU ABI v%u backend='%s' caps=0x%x cursor=%ux%u.",
+                   caps.abi_version, caps.driver_name, caps.caps, caps.cursor_width, caps.cursor_height);
+    }
     return ZX_OK;
+}
+
+static bool g_hw_cursor_active   = false;
+static bool g_hw_cursor_uploaded = false;
+
+static zx_status_t upload_hw_cursor(void) {
+    if (g_gpu_channel == ZX_HANDLE_INVALID || !g_cursor_pixels) {
+        return ZX_ERR_BAD_STATE;
+    }
+
+    const size_t pixel_bytes = (size_t)CURSOR_SPRITE_W * CURSOR_SPRITE_H * sizeof(uint32_t);
+    const size_t payload_len = sizeof(iris_gpu_set_cursor_req_t) + pixel_bytes;
+    uint8_t buf[sizeof(iris_gpu_set_cursor_req_t) + (CURSOR_SPRITE_W * CURSOR_SPRITE_H * 4u)];
+
+    iris_gpu_set_cursor_req_t* sreq = (iris_gpu_set_cursor_req_t*)buf;
+    sreq->width  = CURSOR_SPRITE_W;
+    sreq->height = CURSOR_SPRITE_H;
+    sreq->hot_x  = CURSOR_HOTSPOT_X;
+    sreq->hot_y  = CURSOR_HOTSPOT_Y;
+    sreq->x      = (g_cursor_x >= 0) ? (uint32_t)g_cursor_x : 0u;
+    sreq->y      = (g_cursor_y >= 0) ? (uint32_t)g_cursor_y : 0u;
+    memcpy(buf + sizeof(iris_gpu_set_cursor_req_t), g_cursor_pixels, pixel_bytes);
+
+    iris_msg_hdr_t req_hdr;
+    iris_msg_hdr_t resp_hdr;
+    iris_msg_hdr_init(&req_hdr, IRIS_PROTO_DRIVER, IRIS_GPU_OP_SET_CURSOR,
+                      ++g_gpu_txid, (uint32_t)payload_len);
+
+    zx_status_t st = iris_channel_call(g_gpu_channel,
+                                       &req_hdr, buf,
+                                       NULL, 0,
+                                       &resp_hdr, NULL, 0, NULL,
+                                       NULL, 0, NULL,
+                                       ZX_TIME_INFINITE);
+    if (st != ZX_OK) {
+        return st;
+    }
+    return resp_hdr.status;
+}
+
+static zx_status_t move_hw_cursor(int32_t x, int32_t y) {
+    if (g_gpu_channel == ZX_HANDLE_INVALID) {
+        return ZX_ERR_BAD_HANDLE;
+    }
+
+    iris_gpu_move_cursor_req_t creq;
+    creq.x     = (x >= 0) ? (uint32_t)x : 0u;
+    creq.y     = (y >= 0) ? (uint32_t)y : 0u;
+    creq.hot_x = CURSOR_HOTSPOT_X;
+    creq.hot_y = CURSOR_HOTSPOT_Y;
+
+    iris_msg_hdr_t req_hdr;
+    iris_msg_hdr_t resp_hdr;
+    iris_msg_hdr_init(&req_hdr, IRIS_PROTO_DRIVER, IRIS_GPU_OP_MOVE_CURSOR,
+                      ++g_gpu_txid, sizeof(creq));
+
+    zx_status_t st = iris_channel_call(g_gpu_channel,
+                                       &req_hdr, &creq,
+                                       NULL, 0,
+                                       &resp_hdr, NULL, 0, NULL,
+                                       NULL, 0, NULL,
+                                       ZX_TIME_INFINITE);
+    if (st != ZX_OK) {
+        return st;
+    }
+    return resp_hdr.status;
 }
 
 zx_status_t flush_gpu_scanout(uint32_t x, uint32_t y, uint32_t w, uint32_t h) {
@@ -603,106 +780,19 @@ void dirty_rect_union_window(const comp_window_t* win) {
  * ============================================================================== */
 
 /* ==============================================================================
- * Blocky Pixel-Art Banner ("codename:alexia") & Translucent Default Terminal
+ * Modal Error & Out-of-Memory Dialogs (Light Metro Style)
  * ============================================================================== */
 
-#define WELCOME_BG_TRANSLUCENT 0xC8101014u /* ~78% opacity premultiplied dark */
-
-/* Tall 5x9 condensed blocky bitmap glyphs for "codename:alexia" */
-static const uint8_t k_block_glyphs[11][9] = {
-    /* 0: 'c' */ {0x00, 0x00, 0x1F, 0x18, 0x18, 0x18, 0x18, 0x1F, 0x00},
-    /* 1: 'o' */ {0x00, 0x00, 0x1F, 0x1B, 0x1B, 0x1B, 0x1B, 0x1F, 0x00},
-    /* 2: 'd' */ {0x03, 0x03, 0x1F, 0x1B, 0x1B, 0x1B, 0x1B, 0x1F, 0x00},
-    /* 3: 'e' */ {0x00, 0x00, 0x1F, 0x1B, 0x1F, 0x18, 0x18, 0x1F, 0x00},
-    /* 4: 'n' */ {0x00, 0x00, 0x1F, 0x1B, 0x1B, 0x1B, 0x1B, 0x1B, 0x00},
-    /* 5: 'a' */ {0x00, 0x00, 0x1F, 0x03, 0x1F, 0x1B, 0x1B, 0x1F, 0x00},
-    /* 6: 'm' */ {0x00, 0x00, 0x1F, 0x15, 0x15, 0x15, 0x15, 0x15, 0x00},
-    /* 7: ':' */ {0x00, 0x00, 0x0C, 0x0C, 0x00, 0x0C, 0x0C, 0x00, 0x00},
-    /* 8: 'l' */ {0x0C, 0x0C, 0x0C, 0x0C, 0x0C, 0x0C, 0x0C, 0x0E, 0x00},
-    /* 9: 'x' */ {0x00, 0x00, 0x1B, 0x1B, 0x0E, 0x0E, 0x1B, 0x1B, 0x00},
-    /* 10:'i' */ {0x0C, 0x00, 0x0C, 0x0C, 0x0C, 0x0C, 0x0C, 0x0C, 0x00}
-};
-
-static int block_glyph_index(char ch) {
-    switch (ch) {
-        case 'c': return 0;
-        case 'o': return 1;
-        case 'd': return 2;
-        case 'e': return 3;
-        case 'n': return 4;
-        case 'a': return 5;
-        case 'm': return 6;
-        case ':': return 7;
-        case 'l': return 8;
-        case 'x': return 9;
-        case 'i': return 10;
-        default:  return -1;
-    }
-}
-
-static void draw_codename_banner(pixman_image_t* surf, int32_t x, int32_t y) {
-    const char* text = "codename:alexia";
-    const uint32_t sx = 3u;
-    const uint32_t sy = 4u;
-    int32_t pen_x = x;
-    for (size_t i = 0; text[i] != '\0'; ++i) {
-        int idx = block_glyph_index(text[i]);
-        if (idx >= 0) {
-            for (int r = 0; r < 9; ++r) {
-                uint8_t row_bits = k_block_glyphs[idx][r];
-                for (int c = 0; c < 5; ++c) {
-                    if (row_bits & (0x10u >> c)) {
-                        fill_rect_pixman(surf,
-                                         pen_x + c * (int32_t)sx,
-                                         y + r * (int32_t)sy,
-                                         sx, sy, 0xFFFFFFFFu);
-                    }
-                }
-            }
-        }
-        pen_x += (text[i] == ':' || text[i] == 'i' || text[i] == 'l') ? 14 : 18;
-    }
-}
-
-void redraw_welcome_input_strip(void) {
-    if (!g_welcome_surface || !g_welcome_pixels || g_welcome_win.is_minimized) return;
-    uint32_t ww = g_welcome_win.client_w;
-    uint32_t wh = g_welcome_win.client_h;
-
-    /* Redraw the prompt line strip (y = 58..84) with translucent background */
-    fill_rect_pixman(g_welcome_surface, 8, 58, ww - 16u, 26u, WELCOME_BG_TRANSLUCENT);
-    char input_line[96];
-    snprintf(input_line, sizeof(input_line), "admin@irisOS-dev [~] $ %s", g_welcome_typed);
-    draw_text_ft(g_welcome_pixels, ww, wh, 12, 62, 13, input_line, 0xFFE5E7EBu);
-
-    int32_t strip_x = g_welcome_win.x + IRIS_WIN_BORDER_PX + 8;
-    int32_t strip_y = g_welcome_win.y + IRIS_WIN_BORDER_PX + IRIS_WIN_TITLEBAR_H + 58;
-    dirty_rect_union(strip_x, strip_y, ww - 16u, 26u);
-}
-
-void render_welcome_surface_contents(void) {
-    if (!g_welcome_surface || !g_welcome_pixels) {
-        return;
-    }
-    uint32_t ww = g_welcome_win.client_w;
-    uint32_t wh = g_welcome_win.client_h;
-
-    /* Fill surface with premultiplied translucent dark (0xC8101014) */
-    fill_rect_pixman(g_welcome_surface, 0, 0, ww, wh, WELCOME_BG_TRANSLUCENT);
-
-    /* Render blocky pixel banner "codename:alexia" */
-    draw_codename_banner(g_welcome_surface, 12, 14);
-
-    /* Render dynamic-style shell prompt line */
-    char input_line[96];
-    snprintf(input_line, sizeof(input_line), "admin@irisOS-dev [~] $ %s", g_welcome_typed);
-    draw_text_ft(g_welcome_pixels, ww, wh, 12, 62, 13, input_line, 0xFFE5E7EBu);
-}
+static char                g_dialog_headline[128] = "The display server restarted because of a problem.";
+static iris_sys_app_info_t g_oom_apps[16];
+static uint32_t            g_oom_app_count = 0;
 
 void close_crash_dialog(void) {
     if (!g_crash_dialog_active) return;
     g_crash_dialog_active = false;
-    g_drag_crash = false;
+    g_oom_dialog_active   = false;
+    g_oom_app_count       = 0;
+    g_drag_crash          = false;
     if (g_crash_surface) {
         pixman_image_unref(g_crash_surface);
         g_crash_surface = NULL;
@@ -719,42 +809,90 @@ void render_crash_dialog_contents(void) {
     uint32_t cw = g_crash_win.client_w;
     uint32_t ch = g_crash_win.client_h;
 
-    /* Base background: Surface0 (#1E1E2E) */
-    fill_rect_pixman(g_crash_surface, 0, 0, cw, ch, 0xFF1E1E2Eu);
+    /* Flat Light Metro background (#FFFFFF) */
+    fill_rect_pixman(g_crash_surface, 0, 0, cw, ch, 0xFFFFFFFFu);
 
-    /* Warning icon / circle badge */
-    fill_rect_pixman(g_crash_surface, 20, 16, 16, 16, 0xFFF38BA8u); /* Red/Maroon */
-    draw_string_8x8(g_crash_pixels, cw, ch, 25, 20, "!", 0xFF11111Bu);
+    /* Accent bar / warning badge */
+    uint32_t badge_col = g_oom_dialog_active ? 0xFFD97706u : 0xFFDC2626u;
+    fill_rect_pixman(g_crash_surface, 20, 18, 20, 20, badge_col);
+    draw_text_ft_styled(g_crash_pixels, cw, ch, 27, 20, 14, FONT_STYLE_BOLD, "!", 0xFFFFFFFFu);
 
     /* Message header */
-    draw_text_ft_styled(g_crash_pixels, cw, ch, 44, 18, 14,
-                        FONT_STYLE_BOLD, "The compositor restarted because of a problem.", 0xFFCDD6F4u);
+    draw_text_ft_styled(g_crash_pixels, cw, ch, 50, 19, 15,
+                        FONT_STYLE_BOLD, g_dialog_headline, 0xFF111827u);
 
-    /* Monospace details container (#11111B) */
+    if (g_oom_dialog_active) {
+        draw_text_ft(g_crash_pixels, cw, ch, 20, 48, 12,
+                     "Close one or more applications below to free up memory and continue.",
+                     0xFF4B5563u);
+
+        /* Running apps list box */
+        uint32_t box_x = 20u;
+        uint32_t box_y = 74u;
+        uint32_t box_w = cw - 40u;
+        uint32_t box_h = ch - 134u;
+        fill_rect_pixman(g_crash_surface, (int32_t)box_x, (int32_t)box_y, box_w, box_h, 0xFFF9FAFBu);
+        fill_rect_pixman(g_crash_surface, (int32_t)box_x, (int32_t)box_y, box_w, 1u, 0xFFD1D5DBu);
+        fill_rect_pixman(g_crash_surface, (int32_t)box_x, (int32_t)(box_y + box_h - 1u), box_w, 1u, 0xFFD1D5DBu);
+        fill_rect_pixman(g_crash_surface, (int32_t)box_x, (int32_t)box_y, 1u, box_h, 0xFFD1D5DBu);
+        fill_rect_pixman(g_crash_surface, (int32_t)(box_x + box_w - 1u), (int32_t)box_y, 1u, box_h, 0xFFD1D5DBu);
+
+        if (g_oom_app_count == 0) {
+            draw_text_ft(g_crash_pixels, cw, ch, (int32_t)box_x + 14, (int32_t)box_y + 16, 12,
+                         "No running applications found.", 0xFF6B7280u);
+        } else {
+            uint32_t max_rows = (box_h - 8u) / 34u;
+            for (uint32_t i = 0; i < g_oom_app_count && i < max_rows; ++i) {
+                int32_t ry = (int32_t)box_y + 4 + (int32_t)(i * 34u);
+                if (i > 0) {
+                    fill_rect_pixman(g_crash_surface, (int32_t)box_x + 8, ry - 1, box_w - 16u, 1u, 0xFFE5E7EBu);
+                }
+                const char* label = (g_oom_apps[i].name[0] != '\0') ? g_oom_apps[i].name : g_oom_apps[i].path;
+                draw_text_ft_styled(g_crash_pixels, cw, ch, (int32_t)box_x + 12, ry + 8, 13,
+                                    FONT_STYLE_BOLD, label, 0xFF111827u);
+
+                /* Flat "Force Quit" button */
+                int32_t qx = (int32_t)(box_x + box_w) - 96;
+                int32_t qy = ry + 4;
+                fill_rect_pixman(g_crash_surface, qx, qy, 86u, 24u, 0xFFDC2626u);
+                draw_text_ft_styled(g_crash_pixels, cw, ch, qx + 12, qy + 5, 11,
+                                    FONT_STYLE_BOLD, "Force Quit", 0xFFFFFFFFu);
+            }
+        }
+
+        /* "Close" Button at bottom right */
+        int32_t btn_x = (int32_t)cw - 110;
+        int32_t btn_y = (int32_t)ch - 44;
+        fill_rect_pixman(g_crash_surface, btn_x, btn_y, 90u, 28u, 0xFF2563EBu);
+        draw_text_ft_styled(g_crash_pixels, cw, ch, btn_x + 26, btn_y + 7, 13,
+                            FONT_STYLE_BOLD, "Close", 0xFFFFFFFFu);
+        return;
+    }
+
+    /* Clean details container (#F9FAFB with 1px #D1D5DB border) */
     uint32_t box_x = 20u;
-    uint32_t box_y = 44u;
+    uint32_t box_y = 50u;
     uint32_t box_w = cw - 40u;
-    uint32_t box_h = 136u;
-    fill_rect_pixman(g_crash_surface, (int32_t)box_x, (int32_t)box_y, box_w, box_h, 0xFF11111Bu);
-    /* Border around details box (#45475A) */
-    fill_rect_pixman(g_crash_surface, (int32_t)box_x, (int32_t)box_y, box_w, 1u, 0xFF45475Au);
-    fill_rect_pixman(g_crash_surface, (int32_t)box_x, (int32_t)(box_y + box_h - 1u), box_w, 1u, 0xFF45475Au);
-    fill_rect_pixman(g_crash_surface, (int32_t)box_x, (int32_t)box_y, 1u, box_h, 0xFF45475Au);
-    fill_rect_pixman(g_crash_surface, (int32_t)(box_x + box_w - 1u), (int32_t)box_y, 1u, box_h, 0xFF45475Au);
+    uint32_t box_h = ch - 110u;
+    fill_rect_pixman(g_crash_surface, (int32_t)box_x, (int32_t)box_y, box_w, box_h, 0xFFF9FAFBu);
+    fill_rect_pixman(g_crash_surface, (int32_t)box_x, (int32_t)box_y, box_w, 1u, 0xFFD1D5DBu);
+    fill_rect_pixman(g_crash_surface, (int32_t)box_x, (int32_t)(box_y + box_h - 1u), box_w, 1u, 0xFFD1D5DBu);
+    fill_rect_pixman(g_crash_surface, (int32_t)box_x, (int32_t)box_y, 1u, box_h, 0xFFD1D5DBu);
+    fill_rect_pixman(g_crash_surface, (int32_t)(box_x + box_w - 1u), (int32_t)box_y, 1u, box_h, 0xFFD1D5DBu);
 
-    /* Render details text line by line using monospace 8x8 font */
+    /* Render details text line by line using FreeType UI font */
     char line[128];
     const char* ptr = g_crash_details;
-    int32_t line_y = (int32_t)box_y + 10;
-    while (*ptr != '\0' && (uint32_t)line_y + 10u < box_y + box_h) {
+    int32_t line_y = (int32_t)box_y + 12;
+    while (*ptr != '\0' && (uint32_t)line_y + 16u < box_y + box_h) {
         size_t len = 0;
         while (ptr[len] != '\0' && ptr[len] != '\n' && len < sizeof(line) - 1) {
             line[len] = ptr[len];
             len++;
         }
         line[len] = '\0';
-        draw_string_8x8(g_crash_pixels, cw, ch, (int32_t)box_x + 12, line_y, line, 0xFFA6ADC8u);
-        line_y += 14;
+        draw_text_ft(g_crash_pixels, cw, ch, (int32_t)box_x + 14, line_y, 13, line, 0xFF374151u);
+        line_y += 20;
         if (ptr[len] == '\n') len++;
         ptr += len;
     }
@@ -764,15 +902,17 @@ void render_crash_dialog_contents(void) {
     int32_t btn_y = (int32_t)ch - 44;
     uint32_t btn_w = 90u;
     uint32_t btn_h = 28u;
-    fill_rect_pixman(g_crash_surface, btn_x, btn_y, btn_w, btn_h, 0xFF89B4FAu);
+    fill_rect_pixman(g_crash_surface, btn_x, btn_y, btn_w, btn_h, 0xFF2563EBu);
     draw_text_ft_styled(g_crash_pixels, cw, ch, btn_x + 34, btn_y + 7, 13,
-                        FONT_STYLE_BOLD, "OK", 0xFF11111Bu);
+                        FONT_STYLE_BOLD, "OK", 0xFFFFFFFFu);
 }
 
-void init_crash_dialog(const char* details) {
-    if (g_crash_dialog_active) return;
-    uint32_t cw = 540u;
-    uint32_t ch = 236u;
+void compositor_show_error_dialog(const char* title, const char* headline, const char* details) {
+    if (g_crash_dialog_active) {
+        close_crash_dialog();
+    }
+    uint32_t cw = 520u;
+    uint32_t ch = 220u;
     g_crash_pixels = (uint32_t*)calloc((size_t)cw * ch, sizeof(uint32_t));
     if (!g_crash_pixels) return;
     g_crash_surface = pixman_image_create_bits(PIXMAN_a8r8g8b8, (int)cw, (int)ch, g_crash_pixels, (int)(cw * 4u));
@@ -789,19 +929,90 @@ void init_crash_dialog(const char* details) {
     g_crash_win.x = (int32_t)(g_fb_width - (cw + 2u * IRIS_WIN_BORDER_PX)) / 2;
     g_crash_win.y = (int32_t)(g_fb_height - (ch + IRIS_WIN_TITLEBAR_H + 2u * IRIS_WIN_BORDER_PX)) / 2;
     g_crash_win.client_surface = g_crash_surface;
-    strncpy(g_crash_win.title, "System Notice", sizeof(g_crash_win.title) - 1);
+    snprintf(g_crash_win.title, sizeof(g_crash_win.title), "%s",
+             (title && title[0] != '\0') ? title : "System Notice");
+    snprintf(g_dialog_headline, sizeof(g_dialog_headline), "%s",
+             (headline && headline[0] != '\0') ? headline : "An error occurred.");
+    snprintf(g_crash_details, sizeof(g_crash_details), "%s",
+             (details && details[0] != '\0') ? details : "No additional details available.");
 
-    if (details && details[0] != '\0') {
-        strncpy(g_crash_details, details, sizeof(g_crash_details) - 1);
-    } else {
-        strncpy(g_crash_details, "The compositor restarted because of a problem.", sizeof(g_crash_details) - 1);
-    }
-
+    g_oom_dialog_active = false;
     render_crash_dialog_contents();
     g_crash_dialog_active = true;
     dirty_rect_union(g_crash_win.x, g_crash_win.y,
                      cw + 2u * IRIS_WIN_BORDER_PX,
                      ch + IRIS_WIN_TITLEBAR_H + 2u * IRIS_WIN_BORDER_PX);
+}
+
+void compositor_show_oom_dialog(void) {
+    if (g_crash_dialog_active) {
+        close_crash_dialog();
+    }
+    g_oom_app_count = 0;
+    login_list_running_apps(g_oom_apps, 16u, &g_oom_app_count);
+
+    uint32_t cw = 520u;
+    uint32_t ch = 320u;
+    g_crash_pixels = (uint32_t*)calloc((size_t)cw * ch, sizeof(uint32_t));
+    if (!g_crash_pixels) return;
+    g_crash_surface = pixman_image_create_bits(PIXMAN_a8r8g8b8, (int)cw, (int)ch, g_crash_pixels, (int)(cw * 4u));
+    if (!g_crash_surface) {
+        free(g_crash_pixels);
+        g_crash_pixels = NULL;
+        return;
+    }
+
+    memset(&g_crash_win, 0, sizeof(g_crash_win));
+    g_crash_win.window_id = 0xFFFEu;
+    g_crash_win.client_w = cw;
+    g_crash_win.client_h = ch;
+    g_crash_win.x = (int32_t)(g_fb_width - (cw + 2u * IRIS_WIN_BORDER_PX)) / 2;
+    g_crash_win.y = (int32_t)(g_fb_height - (ch + IRIS_WIN_TITLEBAR_H + 2u * IRIS_WIN_BORDER_PX)) / 2;
+    g_crash_win.client_surface = g_crash_surface;
+    snprintf(g_crash_win.title, sizeof(g_crash_win.title), "Force Quit Applications");
+    snprintf(g_dialog_headline, sizeof(g_dialog_headline), "Your system has run out of application memory.");
+
+    g_oom_dialog_active = true;
+    render_crash_dialog_contents();
+    g_crash_dialog_active = true;
+    dirty_rect_union(g_crash_win.x, g_crash_win.y,
+                     cw + 2u * IRIS_WIN_BORDER_PX,
+                     ch + IRIS_WIN_TITLEBAR_H + 2u * IRIS_WIN_BORDER_PX);
+}
+
+bool oom_dialog_handle_click(int32_t local_x, int32_t local_y) {
+    if (!g_oom_dialog_active) return false;
+    uint32_t cw = g_crash_win.client_w;
+    uint32_t ch = g_crash_win.client_h;
+    uint32_t box_x = 20u;
+    uint32_t box_y = 74u;
+    uint32_t box_w = cw - 40u;
+    uint32_t box_h = ch - 134u;
+    uint32_t max_rows = (box_h - 8u) / 34u;
+    int32_t qx = (int32_t)(box_x + box_w) - 96;
+
+    for (uint32_t i = 0; i < g_oom_app_count && i < max_rows; ++i) {
+        int32_t qy = (int32_t)box_y + 8 + (int32_t)(i * 34u);
+        if (local_x >= qx && local_x < qx + 86 && local_y >= qy && local_y < qy + 24) {
+            login_kill_app(g_oom_apps[i].pid);
+            for (uint32_t j = i; j + 1 < g_oom_app_count; ++j) {
+                g_oom_apps[j] = g_oom_apps[j + 1];
+            }
+            if (g_oom_app_count > 0) g_oom_app_count--;
+            render_crash_dialog_contents();
+            dirty_rect_union_window(&g_crash_win);
+            return true;
+        }
+    }
+    return false;
+}
+
+void init_crash_dialog(const char* details) {
+    compositor_show_error_dialog("System Notice",
+                                 "The display server restarted because of a problem.",
+                                 (details && details[0] != '\0')
+                                     ? details
+                                     : "The display server recovered automatically.");
 }
 
 /* ==============================================================================
@@ -956,7 +1167,6 @@ void render_boot_splash(uint32_t stage) {
     render_boot_splash_ex(stage, 256u);
 }
 
-static pixman_image_t* g_wallpaper_prev_surface   = NULL;
 static uint32_t*       g_wallpaper_prev_pixels    = NULL;
 static bool            g_wallpaper_fade_active    = false;
 static uint64_t        g_wallpaper_fade_start     = 0;
@@ -1650,31 +1860,6 @@ zx_status_t init_desktop_wallpaper(void) {
     }
 
     /* 3. Pure photographic wallpaper surface (taskbar rendered dynamically on top) */
-
-    /* 4. Initialize default translucent terminal welcome window ("toybox - ~/") */
-    uint32_t ww = 580u;
-    uint32_t wh = 360u;
-    g_welcome_pixels = (uint32_t*)calloc((size_t)ww * wh, sizeof(uint32_t));
-    if (g_welcome_pixels) {
-        g_welcome_surface = pixman_image_create_bits(PIXMAN_a8r8g8b8,
-                                                     (int)ww, (int)wh,
-                                                     g_welcome_pixels,
-                                                     (int)(ww * 4u));
-        if (g_welcome_surface) {
-            memset(&g_welcome_win, 0, sizeof(g_welcome_win));
-            g_welcome_win.window_id      = 0xFFFFu;
-            g_welcome_win.client_w       = ww;
-            g_welcome_win.client_h       = wh;
-            g_welcome_win.flags          = IRIS_WIN_FLAG_TRANSLUCENT;
-            g_welcome_win.x              = 52;
-            g_welcome_win.y              = 72;
-            g_welcome_win.client_surface = g_welcome_surface;
-            memcpy(g_welcome_win.title, "toybox - ~/", 12);
-
-            render_welcome_surface_contents();
-        }
-    }
-
     return ZX_OK;
 }
 
@@ -1899,6 +2084,48 @@ void update_screen(int32_t dmg_x, int32_t dmg_y, uint32_t dmg_w, uint32_t dmg_h)
         return;
     }
 
+    /* Fast path: VirtIO-GPU hardware cursor plane (zero CPU scanout copies on pointer motion) */
+    if (!g_boot_splash_active && g_cursor_pixels != NULL) {
+        if (!g_hw_cursor_uploaded) {
+            g_hw_cursor_uploaded = true;
+            if (upload_hw_cursor() == ZX_OK) {
+                g_hw_cursor_active = true;
+                g_cursor_visible   = true;
+                g_last_cursor_x    = g_cursor_x;
+                g_last_cursor_y    = g_cursor_y;
+                log_status(STATUS_OKAY, "iris_compositor", "Hardware cursor plane active (cursorq).");
+            }
+        }
+        if (g_hw_cursor_active) {
+            if (g_cursor_x != g_last_cursor_x || g_cursor_y != g_last_cursor_y || !g_cursor_visible) {
+                if (move_hw_cursor(g_cursor_x, g_cursor_y) == ZX_OK) {
+                    g_last_cursor_x  = g_cursor_x;
+                    g_last_cursor_y  = g_cursor_y;
+                    g_cursor_visible = true;
+                }
+            }
+            if (dmg_w == 0 || dmg_h == 0) {
+                return;
+            }
+            int32_t dx = dmg_x;
+            int32_t dy = dmg_y;
+            int32_t dw = (int32_t)dmg_w;
+            int32_t dh = (int32_t)dmg_h;
+            if (clamp_rect_to_screen(&dx, &dy, &dw, &dh, (int32_t)g_fb_width, (int32_t)g_fb_height)) {
+                pixman_image_composite32(PIXMAN_OP_SRC,
+                                         g_backbuf_surface,
+                                         NULL,
+                                         g_scanout_surface,
+                                         dx, dy,
+                                         0, 0,
+                                         dx, dy,
+                                         dw, dh);
+                flush_gpu_scanout((uint32_t)dx, (uint32_t)dy, (uint32_t)dw, (uint32_t)dh);
+            }
+            return;
+        }
+    }
+
     int32_t flush_min_x = 0;
     int32_t flush_min_y = 0;
     int32_t flush_max_x = 0;
@@ -2048,15 +2275,7 @@ void composite_and_flush(int32_t dmg_x, int32_t dmg_y, uint32_t dmg_w, uint32_t 
     size_t start_win_idx = 0;
     bool   skip_wallpaper = false;
 
-    if (g_num_windows == 0 && g_welcome_surface != NULL &&
-        !g_welcome_win.is_minimized && !(g_welcome_win.flags & IRIS_WIN_FLAG_TRANSLUCENT)) {
-        if (rect_contains(g_welcome_win.x + IRIS_WIN_BORDER_PX,
-                          g_welcome_win.y + IRIS_WIN_BORDER_PX + IRIS_WIN_TITLEBAR_H,
-                          (int32_t)g_welcome_win.client_w, (int32_t)g_welcome_win.client_h,
-                          dmg_x, dmg_y, (int32_t)dmg_w, (int32_t)dmg_h)) {
-            skip_wallpaper = true;
-        }
-    } else if (g_num_windows > 0) {
+    if (g_num_windows > 0) {
         for (size_t i = g_num_windows; i > 0; --i) {
             const comp_window_t* w = &g_windows[i - 1];
             if (w->is_minimized || (w->flags & IRIS_WIN_FLAG_TRANSLUCENT)) {
@@ -2138,34 +2357,17 @@ void composite_and_flush(int32_t dmg_x, int32_t dmg_y, uint32_t dmg_w, uint32_t 
     }
 
     if (login_is_active()) {
-        /* 25% black dim scrim matching Figma login background */
-        for (uint32_t row = 0; row < dmg_h; row++) {
-            int32_t sy = dmg_y + (int32_t)row;
-            if (sy < 0 || (uint32_t)sy >= g_fb_height) continue;
-            for (uint32_t col = 0; col < dmg_w; col++) {
-                int32_t sx = dmg_x + (int32_t)col;
-                if (sx < 0 || (uint32_t)sx >= g_fb_width) continue;
-                size_t idx = (size_t)sy * g_fb_width + (size_t)sx;
-                uint32_t px = g_backbuf_pixels[idx];
-                uint32_t r = (((px >> 16) & 0xFFu) * 3u) >> 2;
-                uint32_t g = (((px >> 8)  & 0xFFu) * 3u) >> 2;
-                uint32_t b = ((px & 0xFFu) * 3u) >> 2;
-                g_backbuf_pixels[idx] = 0xFF000000u | (r << 16) | (g << 8) | b;
-            }
-        }
+        /* 25% black dim scrim via SIMD-accelerated Pixman solid fill (PIXMAN_OP_OVER) */
+        fill_rect_pixman_over(g_backbuf_surface, dmg_x, dmg_y, dmg_w, dmg_h, 0x40000000u);
         login_render(g_backbuf_pixels, g_backbuf_surface, g_fb_width, g_fb_height);
         if (taskbar_has_active_overlay()) {
             taskbar_render_flyout(g_backbuf_pixels, g_backbuf_surface);
         }
     } else {
         /* 2. Composite visible windows in Z-order starting from first non-occluded layer */
-        if (g_num_windows == 0 && g_welcome_surface != NULL) {
-            composite_window(&g_welcome_win, !g_crash_dialog_active);
-        } else {
-            for (size_t i = start_win_idx; i < g_num_windows; ++i) {
-                bool is_top = (i + 1 == g_num_windows) && !g_crash_dialog_active;
-                composite_window(&g_windows[i], is_top);
-            }
+        for (size_t i = start_win_idx; i < g_num_windows; ++i) {
+            bool is_top = (i + 1 == g_num_windows) && !g_crash_dialog_active;
+            composite_window(&g_windows[i], is_top);
         }
 
         /* 2b. Render dynamic 46px taskbar layered above standard desktop windows */

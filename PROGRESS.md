@@ -14,6 +14,11 @@
 | **Phase 6 (6.6)** | Variable Font & Material Icons Engine (`font.c`, `render.c`): Inter Display / Inter Tight / Inter Variable + Material Icons TTF, Translucent Titlebar Gradient & Hoverable Caption Buttons | **Complete** | `./iris build all` |
 | **Phase 7** | Full Service Supervision (`zx_object_wait_many`), Reverse-Dependency Graceful Shutdown, Graphical Passphrase Unlock, VFS `rename`/`truncate` & `aarch64` PL031 RTC | **Complete** | `./iris build all` |
 | **Phase 8** | Haiku 5-Stage Boot Splash, Figma Login Screen (`Instrument Serif`), Per-User AES-256-XTS Vaults (`/Vaults/*.img`), Ephemeral Guest RAMFS & `./iris` CLI Overhaul | **Complete** | `./iris build all` |
+| **Perf Tier 1** | AArch64 NEON Pixman, Hardware AES-NI / ARMv8-CE (`mbedtls`), `-O3` Hot Libs, VirtIO-GPU Hardware Cursor Plane (`cursorq`) + Batched Scanout Flush & 4-vCPU SMP Defaults | **Complete** | `./iris build all` + Dual-Arch Boot |
+| **Perf Tier 2** | `zx_port_*`/`zx_interrupt_*`/`zx_fifo_*` vDSO Wrappers, Adaptive CPU-Yielding Virtqueue Waits, Push Client Events (`event_channel`), Async Double-Buffered Window Commits (`IRIS_COMPOSITOR_OP_COMMIT`), Unified GPU ABI (`gpu_abi.h` + `IRIS_GPU_OP_GET_CAPS`) & Pixman SIMD Login Scrim | **Complete** | `./iris build all` + Dual-Arch Boot |
+| **Perf Tier 3** | Zero-Copy 256 KB Shared VMO + `zx_fifo_t` Block Ring (`blk_ring.h`, `IRIS_BLK_OP_ATTACH_VMO`) across `virtio_blk` / `iris_crypt` (In-Place HW AES-256-XTS) / `iris_fshost`, 512-Sector DMA Transfers & 4 MB Write-Through LRU Block Cache (`ufs_io.c`) | **Complete** | `./iris build all` + Dual-Arch Boot |
+| **Perf Tier 4A** | Full POSIX `pthread` Sysdeps (`sys_prepare_stack`, `sys_clone`, `sys_thread_exit`, `sys_futex_tid`, broadcast `sys_futex_wake`) in `mlibc`, `O(1)` `zx_port_t` VFS Event Dispatcher (`iris_fshost`), Flyout Variable-Font Axis Cache + Premultiplied SIMD `fill_rect_pixman_over`, & `/System/Bin/iris_bench` | **Complete** | `./iris build all` + Dual-Arch Boot |
+| **Perf Tier 4B** | Ring 3 `virtio-net-pci` Driver (`virtio_net`, ECAM + BTI DMA), BSD 3-Clause `lwIP 2.2.0` TCP/IP Stack (`iris_netstack`: DHCP, ARP, ICMP, UDP, TCP, DNS), Per-Socket Channel `mlibc` BSD Socket Sysdeps (`IRIS_PROTO_NET`) & `/System/Bin/iris_net` | **Complete** | `./iris build all` + Live QEMU DHCP/Loopback/Ping/DNS/HTTP |
 
 ---
 

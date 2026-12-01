@@ -35,6 +35,8 @@ if (NOT CMAKE_CROSSCOMPILING)
         "${LIBUFS_ROOT}/sys/ufs/ffs/ffs_subr.c"
         "${LIBUFS_ROOT}/sys/ufs/ffs/ffs_tables.c"
         "${MBEDTLS_ROOT}/library/aes.c"
+        "${MBEDTLS_ROOT}/library/aesni.c"
+        "${MBEDTLS_ROOT}/library/aesce.c"
         "${MBEDTLS_ROOT}/library/sha256.c"
         "${MBEDTLS_ROOT}/library/sha512.c"
         "${MBEDTLS_ROOT}/library/platform_util.c"
@@ -251,6 +253,7 @@ target_compile_options(iris_init PRIVATE
     -Wall
     -Wextra
     -Wno-unused-parameter
+    -Werror
 )
 
 target_link_options(iris_init PRIVATE
@@ -435,6 +438,8 @@ set(MBEDTLS_ROOT "${IRIS_ROOT}/vendor/mbedtls")
 if (EXISTS "${MBEDTLS_ROOT}/library/aes.c")
     set(MBEDCRYPTO_SRCS
         "${MBEDTLS_ROOT}/library/aes.c"
+        "${MBEDTLS_ROOT}/library/aesni.c"
+        "${MBEDTLS_ROOT}/library/aesce.c"
         "${MBEDTLS_ROOT}/library/cipher.c"
         "${MBEDTLS_ROOT}/library/cipher_wrap.c"
         "${MBEDTLS_ROOT}/library/constant_time.c"
@@ -474,7 +479,7 @@ if (EXISTS "${MBEDTLS_ROOT}/library/aes.c")
     target_compile_options(mbedcrypto PRIVATE
         -ffreestanding
         -fPIC
-        -O2
+        -O3
         -Wno-unused-parameter
         -Wno-unused-function
     )
@@ -619,6 +624,8 @@ if (EXISTS "${PIXMAN_ROOT}/pixman/pixman.c")
         "#if defined(__x86_64__)\n"
         "#define USE_SSE2 1\n"
         "#define USE_SSSE3 1\n"
+        "#elif defined(__aarch64__)\n"
+        "#define USE_ARM_A64_NEON 1\n"
         "#endif\n"
         "#endif /* PIXMAN_CONFIG_H */\n"
     )
@@ -670,6 +677,12 @@ if (EXISTS "${PIXMAN_ROOT}/pixman/pixman.c")
         )
         set_source_files_properties("${PIXMAN_ROOT}/pixman/pixman-sse2.c" PROPERTIES COMPILE_OPTIONS "-msse2")
         set_source_files_properties("${PIXMAN_ROOT}/pixman/pixman-ssse3.c" PROPERTIES COMPILE_OPTIONS "-mssse3")
+    elseif (CMAKE_SYSTEM_PROCESSOR MATCHES "aarch64|arm64")
+        list(APPEND PIXMAN_SRCS
+            "${PIXMAN_ROOT}/pixman/pixman-arm-neon.c"
+            "${PIXMAN_ROOT}/pixman/pixman-arma64-neon-asm.S"
+            "${PIXMAN_ROOT}/pixman/pixman-arma64-neon-asm-bilinear.S"
+        )
     endif()
 
     add_library(pixman STATIC ${PIXMAN_SRCS})
@@ -687,7 +700,7 @@ if (EXISTS "${PIXMAN_ROOT}/pixman/pixman.c")
 
     target_compile_options(pixman PRIVATE
         -fPIC
-        -O2
+        -O3
         -Wno-unused-parameter
         -Wno-unused-function
         -Wno-unused-local-typedef
@@ -801,7 +814,7 @@ if (EXISTS "${FREETYPE_ROOT}/src/base/ftbase.c")
 
     target_compile_options(freetype PRIVATE
         -fPIC
-        -O2
+        -O3
         -Wno-unused-parameter
         -Wno-unused-function
         -Wno-sign-compare
@@ -942,6 +955,12 @@ function(iris_add_userland_executable TARGET_NAME)
         target_compile_definitions(${TARGET_NAME} PRIVATE ${USERLAND_DEFINITIONS})
     endif()
 
+    target_compile_options(${TARGET_NAME} PRIVATE
+        -Wall
+        -Wextra
+        -Werror
+    )
+
     if (USERLAND_OPTIONS)
         target_compile_options(${TARGET_NAME} PRIVATE ${USERLAND_OPTIONS})
     endif()
@@ -965,6 +984,16 @@ iris_add_userland_executable(passphrase
     SOURCES "${IRIS_ROOT}/apps/sysutils/passphrase/main.c"
 )
 
+# 1c2. SMP pthread & Storage Benchmark Utility (Tier 4A)
+iris_add_userland_executable(iris_bench
+    SOURCES "${IRIS_ROOT}/apps/sysutils/iris_bench/main.c"
+)
+
+# 1c3. Networking Diagnostics & BSD Socket Test Utility (Tier 4B)
+iris_add_userland_executable(iris_net
+    SOURCES "${IRIS_ROOT}/apps/sysutils/iris_net/main.c"
+)
+
 # 1d. Graphical Terminal Emulator Application (Step 6.4)
 iris_add_userland_executable(terminal
     SOURCES "${IRIS_ROOT}/apps/terminal/main.c"
@@ -980,6 +1009,81 @@ iris_add_userland_executable(virtio_blk
 iris_add_userland_executable(virtio_gpu
     SOURCES "${IRIS_ROOT}/servers/drivers/virtio_gpu/src/main.c"
     INCLUDES "${IRIS_ROOT}/servers/drivers/virtio_gpu/include"
+)
+
+# 2c. VirtIO Input Driver Daemon (Phase 1 / Milestone 1)
+iris_add_userland_executable(virtio_input
+    SOURCES
+        "${IRIS_ROOT}/servers/drivers/virtio_input/src/main.c"
+        "${IRIS_ROOT}/servers/drivers/virtio_input/src/virtio_input.c"
+    INCLUDES
+        "${IRIS_ROOT}/servers/drivers/virtio_input/include"
+)
+
+# 2d. UEFI GOP Framebuffer Fallback Driver Daemon (Phase 4 / Milestone 4)
+iris_add_userland_executable(gop_fb
+    SOURCES "${IRIS_ROOT}/servers/drivers/gop_fb/src/main.c"
+)
+
+# 2e. VirtIO-Net PCIe Network Driver Daemon (Tier 4B)
+iris_add_userland_executable(virtio_net
+    SOURCES "${IRIS_ROOT}/servers/drivers/virtio_net/src/main.c"
+)
+
+# 2f. lwIP 2.2.0 TCP/IP Stack Static Library (BSD 3-Clause, Zone 1 Permissive)
+set(LWIP_SRC_DIR "${IRIS_ROOT}/vendor/lwip/src")
+add_library(lwip STATIC
+    "${LWIP_SRC_DIR}/core/init.c"
+    "${LWIP_SRC_DIR}/core/def.c"
+    "${LWIP_SRC_DIR}/core/dns.c"
+    "${LWIP_SRC_DIR}/core/inet_chksum.c"
+    "${LWIP_SRC_DIR}/core/ip.c"
+    "${LWIP_SRC_DIR}/core/mem.c"
+    "${LWIP_SRC_DIR}/core/memp.c"
+    "${LWIP_SRC_DIR}/core/netif.c"
+    "${LWIP_SRC_DIR}/core/pbuf.c"
+    "${LWIP_SRC_DIR}/core/raw.c"
+    "${LWIP_SRC_DIR}/core/stats.c"
+    "${LWIP_SRC_DIR}/core/sys.c"
+    "${LWIP_SRC_DIR}/core/tcp.c"
+    "${LWIP_SRC_DIR}/core/tcp_in.c"
+    "${LWIP_SRC_DIR}/core/tcp_out.c"
+    "${LWIP_SRC_DIR}/core/timeouts.c"
+    "${LWIP_SRC_DIR}/core/udp.c"
+    "${LWIP_SRC_DIR}/core/ipv4/acd.c"
+    "${LWIP_SRC_DIR}/core/ipv4/autoip.c"
+    "${LWIP_SRC_DIR}/core/ipv4/dhcp.c"
+    "${LWIP_SRC_DIR}/core/ipv4/etharp.c"
+    "${LWIP_SRC_DIR}/core/ipv4/icmp.c"
+    "${LWIP_SRC_DIR}/core/ipv4/igmp.c"
+    "${LWIP_SRC_DIR}/core/ipv4/ip4.c"
+    "${LWIP_SRC_DIR}/core/ipv4/ip4_addr.c"
+    "${LWIP_SRC_DIR}/core/ipv4/ip4_frag.c"
+    "${LWIP_SRC_DIR}/netif/ethernet.c"
+)
+target_include_directories(lwip PUBLIC
+    "${IRIS_ROOT}/servers/iris_netstack/include"
+    "${LWIP_SRC_DIR}/include"
+)
+target_compile_options(lwip PRIVATE
+    -O3
+    -fPIC
+    -fno-stack-protector
+    -Wno-unused-parameter
+    -Wno-sign-compare
+    -Wno-address
+    -Wno-tautological-compare
+)
+target_link_libraries(lwip PRIVATE iris_userland_common)
+add_dependencies(lwip mlibc)
+
+# 2g. Ring 3 TCP/IP Network Stack Server (iris_netstack)
+iris_add_userland_executable(iris_netstack
+    SOURCES "${IRIS_ROOT}/servers/iris_netstack/src/main.c"
+    LIBRARIES lwip
+    INCLUDES
+        "${IRIS_ROOT}/servers/iris_netstack/include"
+        "${LWIP_SRC_DIR}/include"
 )
 
 # 3. Block Encryption Proxy Daemon

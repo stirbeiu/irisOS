@@ -63,8 +63,8 @@ fi
 echo "==> Building host mkufs2 formatter (creates /System/Bin symlinks: reboot -> toybox, help -> toybox, poweroff -> toybox, etc.)..."
 make -C "${ROOT_DIR}/build" mkufs2
 
-# 2. Ensure iris_init, terminal, passphrase, virtio_blk, virtio_gpu, iris_compositor, iris_crypt, iris_fshost, iris_pty, pixman, freetype, libiris_gui, and toybox exist
-if [[ ! -f "${BUILD_DIR}/bin/iris_init" || ! -f "${BUILD_DIR}/bin/terminal" || ! -f "${BUILD_DIR}/bin/iris_shell" || ! -f "${BUILD_DIR}/bin/passphrase" || ! -f "${BUILD_DIR}/bin/virtio_blk" || ! -f "${BUILD_DIR}/bin/virtio_gpu" || ! -f "${BUILD_DIR}/bin/iris_compositor" || ! -f "${BUILD_DIR}/bin/iris_crypt" || ! -f "${BUILD_DIR}/bin/iris_fshost" || ! -f "${BUILD_DIR}/bin/iris_pty" || ! -f "${BUILD_DIR}/lib/libpixman-1.a" || ! -f "${BUILD_DIR}/lib/libfreetype.a" || ! -f "${BUILD_DIR}/lib/libiris_gui.a" ]]; then
+# 2. Ensure iris_init, terminal, passphrase, virtio_blk, virtio_input, virtio_gpu, gop_fb, iris_compositor, iris_crypt, iris_fshost, iris_pty, pixman, freetype, libiris_gui, and toybox exist
+if [[ ! -f "${BUILD_DIR}/bin/iris_init" || ! -f "${BUILD_DIR}/bin/terminal" || ! -f "${BUILD_DIR}/bin/iris_shell" || ! -f "${BUILD_DIR}/bin/passphrase" || ! -f "${BUILD_DIR}/bin/virtio_blk" || ! -f "${BUILD_DIR}/bin/virtio_input" || ! -f "${BUILD_DIR}/bin/virtio_gpu" || ! -f "${BUILD_DIR}/bin/virtio_net" || ! -f "${BUILD_DIR}/bin/iris_netstack" || ! -f "${BUILD_DIR}/bin/gop_fb" || ! -f "${BUILD_DIR}/bin/iris_compositor" || ! -f "${BUILD_DIR}/bin/iris_crypt" || ! -f "${BUILD_DIR}/bin/iris_fshost" || ! -f "${BUILD_DIR}/bin/iris_pty" || ! -f "${BUILD_DIR}/lib/libpixman-1.a" || ! -f "${BUILD_DIR}/lib/libfreetype.a" || ! -f "${BUILD_DIR}/lib/libiris_gui.a" ]]; then
     echo "==> Building server binaries and SDK libraries for ${ARCH_NAME}..."
     make -C "${ROOT_DIR}/build" "build-${ARCH_NAME}"
 fi
@@ -77,19 +77,17 @@ if [[ ! -f "${ZIRCON_BUILD}/kernel.zbi" ]]; then
     make -C "${ROOT_DIR}/build" "kernel-${ARCH_NAME}"
 fi
 
-# 4. Ensure Gigaboot EFI binary exists
+# 4. Ensure Gigaboot EFI binary exists and is up to date
 EFI_SRC="${ZIRCON_BUILD}/bootloader/$(echo "${EFI_BIN_NAME}" | tr '[:upper:]' '[:lower:]')"
-if [[ ! -f "${EFI_SRC}" ]]; then
-    echo "==> Compiling Gigaboot UEFI bootloader (${EFI_SRC})..."
-    make -C "${ZIRCON_DIR}" \
-        "build-${ZBI_ARCH}-clang/bootloader/$(echo "${EFI_BIN_NAME}" | tr '[:upper:]' '[:lower:]')" \
-        PROJECT="${PROJECT_NAME}" \
-        USE_CLANG=true \
-        USE_LLD=true \
-        CLANG_TOOLCHAIN_PREFIX="/opt/homebrew/opt/llvm/bin/" \
-        "ARCH_${TOOLCHAIN_ARCH}_TOOLCHAIN_INCLUDED=1" \
-        ENABLE_BUILD_SYSROOT=false
-fi
+echo "==> Compiling Gigaboot UEFI bootloader (${EFI_SRC})..."
+make -C "${ZIRCON_DIR}" \
+    "build-${ZBI_ARCH}-clang/bootloader/$(echo "${EFI_BIN_NAME}" | tr '[:upper:]' '[:lower:]')" \
+    PROJECT="${PROJECT_NAME}" \
+    USE_CLANG=true \
+    USE_LLD=true \
+    CLANG_TOOLCHAIN_PREFIX="/opt/homebrew/opt/llvm/bin/" \
+    "ARCH_${TOOLCHAIN_ARCH}_TOOLCHAIN_INCLUDED=1" \
+    ENABLE_BUILD_SYSROOT=false
 
 # 5. Package Dual ZBIs (iris_a.zbi and iris_b.zbi)
 mkdir -p "${BUILD_DIR}"
@@ -111,7 +109,11 @@ fi
     --type CMDLINE -e "${CMDLINE_ARGS}" \
     --files -e "bin/iris_init=${BUILD_DIR}/bin/iris_init" \
             -e "bin/virtio_blk=${BUILD_DIR}/bin/virtio_blk" \
+            -e "bin/virtio_input=${BUILD_DIR}/bin/virtio_input" \
             -e "bin/virtio_gpu=${BUILD_DIR}/bin/virtio_gpu" \
+            -e "bin/virtio_net=${BUILD_DIR}/bin/virtio_net" \
+            -e "bin/iris_netstack=${BUILD_DIR}/bin/iris_netstack" \
+            -e "bin/gop_fb=${BUILD_DIR}/bin/gop_fb" \
             -e "bin/iris_compositor=${BUILD_DIR}/bin/iris_compositor" \
             -e "bin/iris_crypt=${BUILD_DIR}/bin/iris_crypt" \
             -e "bin/iris_fshost=${BUILD_DIR}/bin/iris_fshost" \
@@ -123,30 +125,21 @@ fi
 
 cp -f "${IRIS_ZBI_A}" "${IRIS_ZBI_B}"
 
-# 6. Construct NVMe Boot ESP (64 MB FAT32) & GPT Partition 1 ESP (32 MB FAT)
+# 6. Construct GPT Partition 1 Unified ESP (32 MB FAT, UEFI Spec Section 13.3.1.1 compliant)
 IMAGES_DIR="${OUT_DIR}/images"
 mkdir -p "${IMAGES_DIR}"
-ESP_IMG="${IMAGES_DIR}/esp_${ARCH_NAME}.img"
-echo "==> Formatting NVMe ESP image (${ESP_IMG}, 64 MB FAT32)..."
+rm -f "${IMAGES_DIR}/esp_${ARCH_NAME}.img" "${IMAGES_DIR}/esp.img" 2>/dev/null || true
 
 ESP_CMDLINE_FILE="${BUILD_DIR}/efi_cmdline.txt"
 printf "bootloader.timeout=0 bootloader.default=local\n" > "${ESP_CMDLINE_FILE}"
 
-rm -f "${ESP_IMG}"
-dd if=/dev/zero of="${ESP_IMG}" bs=1M count=64 status=none
-/opt/homebrew/bin/mformat -i "${ESP_IMG}" -F -v "ESP" ::
-/opt/homebrew/bin/mmd -i "${ESP_IMG}" ::EFI
-/opt/homebrew/bin/mmd -i "${ESP_IMG}" ::EFI/BOOT
-/opt/homebrew/bin/mcopy -i "${ESP_IMG}" "${ESP_CMDLINE_FILE}" "::cmdline"
-/opt/homebrew/bin/mcopy -i "${ESP_IMG}" "${EFI_SRC}" "::EFI/BOOT/${EFI_BIN_NAME}"
-/opt/homebrew/bin/mcopy -i "${ESP_IMG}" "${IRIS_ZBI_A}" "::EFI/BOOT/iris_a.zbi"
-/opt/homebrew/bin/mcopy -i "${ESP_IMG}" "${IRIS_ZBI_B}" "::EFI/BOOT/iris_b.zbi"
-ln -sf "esp_${ARCH_NAME}.img" "${IMAGES_DIR}/esp.img"
-
 PART1_ESP="${IMAGES_DIR}/part1_esp_${ARCH_NAME}.img"
-echo "==> Formatting GPT Partition 1 (ESP): 32 MB FAT..."
+echo "==> Formatting GPT Partition 1 (Unified ESP): 32 MB FAT..."
 rm -f "${PART1_ESP}"
 dd if=/dev/zero of="${PART1_ESP}" bs=512 count=65536 status=none
+# Note: On a 32 MB volume (65536 sectors), total data clusters are ~64495.
+# The FAT specification and Tianocore EDK2 EnhancedFatDxe mandate FAT16 when
+# cluster count < 65525 (forcing -F causes EDK2 to reject the volume as corrupted).
 /opt/homebrew/bin/mformat -i "${PART1_ESP}" -v "ESP" ::
 /opt/homebrew/bin/mmd -i "${PART1_ESP}" ::EFI
 /opt/homebrew/bin/mmd -i "${PART1_ESP}" ::EFI/BOOT
@@ -205,6 +198,8 @@ SYS_LIBS=(
     "${BUILD_DIR}/lib/libfreetype.a"
     "${BUILD_DIR}/bin/iris_compositor"
     "${BUILD_DIR}/bin/terminal"
+    "${BUILD_DIR}/bin/iris_bench"
+    "${BUILD_DIR}/bin/iris_net"
     "${INTER_VAR}"
     "${INTER_IT_VAR}"
     "${INTER_TIGHT_VAR}"

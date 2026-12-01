@@ -228,11 +228,9 @@ cmd_status() {
     local arch
     for arch in x86_64 aarch64; do
         local zbi="${ROOT_DIR}/out/build-${arch}/iris_a.zbi"
-        local esp="${IMAGES_DIR}/esp_${arch}.img"
         local disk="${IMAGES_DIR}/disk_${arch}.raw"
         echo "${C_BOLD}${arch}:${C_RESET}"
         printf "  %-18s %s\n" "iris_a.zbi:" "$(human_size "${zbi}")"
-        printf "  %-18s %s\n" "esp_${arch}.img:" "$(human_size "${esp}")"
         printf "  %-18s %s\n" "disk_${arch}.raw:" "$(human_size "${disk}")"
     done
 }

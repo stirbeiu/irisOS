@@ -66,6 +66,7 @@
 #include <zircon/process.h>
 #include <zircon/processargs.h>
 #include <zircon/syscalls.h>
+#include <zircon/syscalls/port.h>
 
 #include <iris/ipc.h>
 #include <iris/init.h>
@@ -81,8 +82,7 @@ typedef ino_t ufs_ino_t;
  * Constants & Structures
  * ============================================================================== */
 
-#define MAX_FSHOST_CLIENTS 32
-#define MAX_OPEN_FILES     64
+#define MAX_OPEN_FILES     256
 
 #define DEV_ID_SYSTEM_A    1
 #define DEV_ID_DATA_CRYPT  2
@@ -158,16 +158,33 @@ typedef struct vfs_open_file {
 } vfs_open_file_t;
 
 /* Global state */
-static zx_handle_t     g_client_channels[MAX_FSHOST_CLIENTS];
-static uint32_t        g_num_clients   = 0;
-static zx_handle_t     g_blk_channel   = ZX_HANDLE_INVALID;
-static zx_handle_t     g_crypt_channel = ZX_HANDLE_INVALID;
+static zx_handle_t*    g_client_channels = NULL;
+static uint32_t        g_clients_cap     = 0;
+static uint32_t        g_num_clients     = 0;
+static zx_handle_t     g_blk_channel     = ZX_HANDLE_INVALID;
+static zx_handle_t     g_crypt_channel   = ZX_HANDLE_INVALID;
+
+static int alloc_fshost_client_slot(void) {
+    for (uint32_t i = 0; i < g_num_clients; ++i) {
+        if (g_client_channels[i] == ZX_HANDLE_INVALID) return (int)i;
+    }
+    if (g_num_clients >= g_clients_cap) {
+        uint32_t new_cap = (g_clients_cap == 0) ? 32u : g_clients_cap * 2u;
+        zx_handle_t* grown = (zx_handle_t*)realloc(g_client_channels, (size_t)new_cap * sizeof(zx_handle_t));
+        if (!grown) return -1;
+        for (uint32_t i = g_clients_cap; i < new_cap; ++i) grown[i] = ZX_HANDLE_INVALID;
+        g_client_channels = grown;
+        g_clients_cap = new_cap;
+    }
+    return (int)(g_num_clients++);
+}
 
 static gpt_part_info_t g_part_esp;
 static gpt_part_info_t g_part_sys_a;
 static gpt_part_info_t g_part_sys_b;
 static gpt_part_info_t g_part_data;
 static bool            g_active_slot_is_b = false;
+static uint64_t        g_disk_sectors     = 0;
 
 static struct uufsd    g_ufs_system;
 static struct uufsd    g_ufs_data;
@@ -353,6 +370,14 @@ static zx_status_t parse_gpt_partitions(void) {
         return ZX_ERR_IO_DATA_INTEGRITY;
     }
 
+    /* Record total disk sectors from device info or Primary GPT alternate_lba */
+    iris_blk_info_t blk_info;
+    if (blk_get_info(g_blk_channel, &blk_info) == ZX_OK && blk_info.sector_count > 0) {
+        g_disk_sectors = blk_info.sector_count;
+    } else if (gpt->alternate_lba > 0) {
+        g_disk_sectors = gpt->alternate_lba + 1;
+    }
+
     /* 3. Parse Partition Entries starting at LBA 2 */
     const gpt_part_entry_t* entries = (const gpt_part_entry_t*)(sec_buf + 1024);
     uint32_t found = 0;
@@ -418,21 +443,44 @@ static zx_status_t parse_gpt_partitions(void) {
 
 /**
  * @brief Confirm active A/B GPT slot boot (`boot_successful = 1`) in GPT partition attributes
- *        (LBA 2..33 and GPT header at LBA 1) and persist to disk via `virtio_blk`.
+ *        and persist to disk via `virtio_blk`, updating both Primary (LBA 1, 2) and
+ *        Backup (LBA disk_size - 1, disk_size - 33) GPT structures with valid CRC32s.
  */
 static zx_status_t confirm_gpt_boot_slot(void) {
     static uint8_t gpt_hdr_sec[512] __attribute__((aligned(8)));
     static uint8_t entries_buf[32 * 512] __attribute__((aligned(8)));
 
     zx_status_t st = blk_read_sectors(g_blk_channel, 1, 1, gpt_hdr_sec);
-    if (st != ZX_OK) return st;
+    if (st != ZX_OK) {
+        log_status(STATUS_FAIL, "iris_fshost", "Failed to read Primary GPT Header at LBA 1 (%d).", st);
+        return st;
+    }
 
     st = blk_read_sectors(g_blk_channel, 2, 32, entries_buf);
-    if (st != ZX_OK) return st;
+    if (st != ZX_OK) {
+        log_status(STATUS_FAIL, "iris_fshost", "Failed to read Primary Partition Entries at LBA 2 (%d).", st);
+        return st;
+    }
 
     gpt_header_t* gpt = (gpt_header_t*)gpt_hdr_sec;
     if (memcmp(gpt->signature, "EFI PART", 8) != 0) {
+        log_status(STATUS_FAIL, "iris_fshost", "Invalid Primary GPT Header signature.");
         return ZX_ERR_IO_DATA_INTEGRITY;
+    }
+
+    uint64_t disk_size = g_disk_sectors;
+    if (disk_size == 0) {
+        iris_blk_info_t info;
+        if (blk_get_info(g_blk_channel, &info) == ZX_OK && info.sector_count > 0) {
+            disk_size = info.sector_count;
+        } else if (gpt->alternate_lba > 0) {
+            disk_size = gpt->alternate_lba + 1;
+        }
+    }
+    if (disk_size < 68) {
+        log_status(STATUS_FAIL, "iris_fshost", "Invalid disk_size for GPT confirmation (%llu sectors).",
+                   (unsigned long long)disk_size);
+        return ZX_ERR_BAD_STATE;
     }
 
     gpt_part_entry_t* entries = (gpt_part_entry_t*)entries_buf;
@@ -456,6 +504,7 @@ static zx_status_t confirm_gpt_boot_slot(void) {
     }
 
     if (!updated) {
+        log_status(STATUS_FAIL, "iris_fshost", "Active partition '%s' not found in GPT.", active_slot_name);
         return ZX_ERR_NOT_FOUND;
     }
 
@@ -464,21 +513,69 @@ static zx_status_t confirm_gpt_boot_slot(void) {
     if (entries_bytes == 0 || entries_bytes > sizeof(entries_buf)) {
         entries_bytes = sizeof(entries_buf);
     }
+    uint32_t entries_sectors = entries_bytes / 512u;
+    if (entries_sectors == 0) entries_sectors = 32u;
+
     gpt->partition_entry_array_crc32 = calc_gpt_crc32(entries_buf, entries_bytes);
     gpt->header_crc32 = 0;
     uint32_t hdr_sz = (gpt->header_size >= 92 && gpt->header_size <= 512) ? gpt->header_size : 92u;
     gpt->header_crc32 = calc_gpt_crc32(gpt_hdr_sec, hdr_sz);
 
-    /* Write updated partition entry sector (LBA 2) and primary GPT header (LBA 1) back to disk */
-    st = blk_write_sectors(g_blk_channel, 2, 1, entries_buf);
-    if (st != ZX_OK) return st;
+    /* Construct Backup GPT Header at disk_size - 1 */
+    uint64_t backup_hdr_lba = disk_size - 1;
+    uint64_t backup_entries_lba = disk_size - 1 - entries_sectors; /* disk_size - 33 */
 
+    static uint8_t backup_hdr_sec[512] __attribute__((aligned(8)));
+    memcpy(backup_hdr_sec, gpt_hdr_sec, 512);
+    gpt_header_t* backup_gpt = (gpt_header_t*)backup_hdr_sec;
+
+    backup_gpt->my_lba = backup_hdr_lba;
+    backup_gpt->alternate_lba = gpt->my_lba; /* 1 */
+    backup_gpt->partition_entry_lba = backup_entries_lba; /* disk_size - 33 */
+    backup_gpt->partition_entry_array_crc32 = gpt->partition_entry_array_crc32;
+    backup_gpt->header_crc32 = 0;
+    backup_gpt->header_crc32 = calc_gpt_crc32(backup_hdr_sec, hdr_sz);
+
+    /* 1. Write Primary Partition Entries (LBA 2..33, 32 sectors) */
+    st = blk_write_sectors(g_blk_channel, 2, entries_sectors, entries_buf);
+    if (st != ZX_OK) {
+        log_status(STATUS_FAIL, "iris_fshost", "Failed to write Primary Partition Entries at LBA 2 (%d).", st);
+        return st;
+    }
+
+    /* 2. Write Primary GPT Header (LBA 1, 1 sector) */
     st = blk_write_sectors(g_blk_channel, 1, 1, gpt_hdr_sec);
-    if (st != ZX_OK) return st;
+    if (st != ZX_OK) {
+        log_status(STATUS_FAIL, "iris_fshost", "Failed to write Primary GPT Header at LBA 1 (%d).", st);
+        return st;
+    }
 
-    blk_flush(g_blk_channel);
-    log_status(STATUS_OKAY, "iris_fshost", "Confirmed active GPT slot %s (boot_successful=1, attr=0x%016llx).",
-               active_slot_name, (unsigned long long)active_part->attributes);
+    /* 3. Write Backup Partition Entries (LBA disk_size - 33, 32 sectors) */
+    st = blk_write_sectors(g_blk_channel, backup_entries_lba, entries_sectors, entries_buf);
+    if (st != ZX_OK) {
+        log_status(STATUS_FAIL, "iris_fshost", "Failed to write Backup Partition Entries at LBA %llu (%d).",
+                   (unsigned long long)backup_entries_lba, st);
+        return st;
+    }
+
+    /* 4. Write Backup GPT Header (LBA disk_size - 1, 1 sector) */
+    st = blk_write_sectors(g_blk_channel, backup_hdr_lba, 1, backup_hdr_sec);
+    if (st != ZX_OK) {
+        log_status(STATUS_FAIL, "iris_fshost", "Failed to write Backup GPT Header at LBA %llu (%d).",
+                   (unsigned long long)backup_hdr_lba, st);
+        return st;
+    }
+
+    /* 5. Commit all writes to physical storage via blk_flush and assert ZX_OK */
+    st = blk_flush(g_blk_channel);
+    if (st != ZX_OK) {
+        log_status(STATUS_FAIL, "iris_fshost", "Failed to flush GPT changes to disk (%d).", st);
+        return st;
+    }
+
+    log_status(STATUS_OKAY, "iris_fshost", "Confirmed active GPT slot %s (Primary LBA 1/2, Backup LBA %llu/%llu, boot_successful=1, attr=0x%016llx).",
+               active_slot_name, (unsigned long long)backup_hdr_lba, (unsigned long long)backup_entries_lba,
+               (unsigned long long)active_part->attributes);
     return ZX_OK;
 }
 
@@ -2629,6 +2726,17 @@ static void handle_fs_get_exec_vmo(zx_handle_t ch, const iris_msg_hdr_t* req_hdr
  * VFS IPC Server Loop
  * ============================================================================== */
 
+static zx_handle_t g_vfs_port = ZX_HANDLE_INVALID;
+
+static void arm_client_port(uint32_t slot) {
+    if (g_vfs_port != ZX_HANDLE_INVALID && slot < g_clients_cap &&
+        g_client_channels[slot] != ZX_HANDLE_INVALID) {
+        zx_object_wait_async(g_client_channels[slot], g_vfs_port, (uint64_t)slot,
+                             ZX_CHANNEL_READABLE | ZX_CHANNEL_PEER_CLOSED,
+                             ZX_WAIT_ASYNC_ONCE);
+    }
+}
+
 static void dispatch_fs_message(zx_handle_t ch, const uint8_t* req_buf, uint32_t act_bytes) {
     static uint8_t rep_buf[IRIS_IPC_MAX_MSG_BYTES] __attribute__((aligned(8)));
 
@@ -2758,19 +2866,11 @@ static void dispatch_fs_message(zx_handle_t ch, const uint8_t* req_buf, uint32_t
             zx_handle_t cli = ZX_HANDLE_INVALID;
             zx_status_t cr_st = zx_channel_create(0, &srv, &cli);
 
-            int slot = -1;
-            for (uint32_t i = 0; i < g_num_clients; i++) {
-                if (g_client_channels[i] == ZX_HANDLE_INVALID) {
-                    slot = (int)i;
-                    break;
-                }
-            }
-            if (slot == -1 && g_num_clients < MAX_FSHOST_CLIENTS) {
-                slot = (int)g_num_clients++;
-            }
+            int slot = (cr_st == ZX_OK) ? alloc_fshost_client_slot() : -1;
 
             if (cr_st == ZX_OK && slot != -1) {
                 g_client_channels[slot] = srv;
+                arm_client_port((uint32_t)slot);
                 iris_msg_hdr_t rep;
                 iris_msg_hdr_init_reply(&rep, req_hdr, ZX_OK, 0);
                 zx_channel_write(ch, 0, &rep, sizeof(rep), &cli, 1);
@@ -2778,7 +2878,7 @@ static void dispatch_fs_message(zx_handle_t ch, const uint8_t* req_buf, uint32_t
                 if (srv != ZX_HANDLE_INVALID) zx_handle_close(srv);
                 if (cli != ZX_HANDLE_INVALID) zx_handle_close(cli);
                 iris_msg_hdr_t rep;
-                iris_msg_hdr_init_reply(&rep, req_hdr, ZX_ERR_NO_RESOURCES, 0);
+                iris_msg_hdr_init_reply(&rep, req_hdr, ZX_ERR_NO_MEMORY, 0);
                 zx_channel_write(ch, 0, &rep, sizeof(rep), NULL, 0);
             }
             return;
@@ -2795,8 +2895,78 @@ static void run_vfs_server(void) {
     static uint8_t req_buf[IRIS_IPC_MAX_MSG_BYTES] __attribute__((aligned(8)));
     zx_handle_t handles[IRIS_IPC_MAX_HANDLES];
 
+    if (zx_port_create(0, &g_vfs_port) == ZX_OK && g_vfs_port != ZX_HANDLE_INVALID) {
+        for (uint32_t i = 0; i < g_num_clients; ++i) {
+            if (g_client_channels[i] != ZX_HANDLE_INVALID) {
+                arm_client_port(i);
+            }
+        }
+        log_status(STATUS_OKAY, "iris_fshost", "VFS event loop running on O(1) zx_port_t dispatcher.");
+
+        for (;;) {
+            bool any_active = false;
+            for (uint32_t i = 0; i < g_num_clients; ++i) {
+                if (g_client_channels[i] != ZX_HANDLE_INVALID) {
+                    any_active = true;
+                    break;
+                }
+            }
+            if (!any_active) {
+                break;
+            }
+
+            zx_port_packet_t pkt;
+            zx_status_t st = zx_port_wait(g_vfs_port, ZX_TIME_INFINITE, &pkt);
+            if (st != ZX_OK) {
+                break;
+            }
+
+            uint32_t slot = (uint32_t)pkt.key;
+            if (slot >= g_clients_cap || g_client_channels[slot] == ZX_HANDLE_INVALID) {
+                continue;
+            }
+            zx_handle_t ch = g_client_channels[slot];
+            bool peer_closed = (pkt.signal.observed & ZX_CHANNEL_PEER_CLOSED) != 0;
+
+            if (pkt.signal.observed & ZX_CHANNEL_READABLE) {
+                for (;;) {
+                    uint32_t act_bytes = 0, act_handles = 0;
+                    zx_status_t rd_st = zx_channel_read(ch, 0, req_buf, handles,
+                                                        sizeof(req_buf), IRIS_IPC_MAX_HANDLES,
+                                                        &act_bytes, &act_handles);
+                    if (rd_st == ZX_ERR_PEER_CLOSED) {
+                        peer_closed = true;
+                        break;
+                    }
+                    if (rd_st != ZX_OK) {
+                        break;
+                    }
+                    for (uint32_t h = 0; h < act_handles; ++h) {
+                        if (handles[h] != ZX_HANDLE_INVALID) {
+                            zx_handle_close(handles[h]);
+                        }
+                    }
+                    dispatch_fs_message(ch, req_buf, act_bytes);
+                }
+            }
+
+            if (peer_closed) {
+                zx_handle_close(ch);
+                g_client_channels[slot] = ZX_HANDLE_INVALID;
+            } else {
+                arm_client_port(slot);
+            }
+        }
+
+        zx_handle_close(g_vfs_port);
+        g_vfs_port = ZX_HANDLE_INVALID;
+        return;
+    }
+
+    /* Fallback: zx_object_wait_many */
     for (;;) {
-        zx_wait_item_t items[MAX_FSHOST_CLIENTS];
+        zx_wait_item_t* items = (zx_wait_item_t*)calloc(g_num_clients > 0 ? g_num_clients : 1u, sizeof(zx_wait_item_t));
+        if (!items) break;
         uint32_t active_count = 0;
 
         for (uint32_t i = 0; i < g_num_clients; ++i) {
@@ -2808,11 +2978,13 @@ static void run_vfs_server(void) {
             }
         }
         if (active_count == 0) {
+            free(items);
             break;
         }
 
         zx_status_t st = zx_object_wait_many(items, active_count, ZX_TIME_INFINITE);
         if (st != ZX_OK) {
+            free(items);
             break;
         }
 
@@ -2844,6 +3016,7 @@ static void run_vfs_server(void) {
                 }
             }
         }
+        free(items);
     }
 }
 
@@ -2852,10 +3025,12 @@ int main(int argc, char* argv[]) {
     (void)argv;
 
     /* 1. Extract upstream VFS client channels (PA_USER0, 0..7) and downstream storage channels */
-    for (uint32_t i = 0; i < MAX_FSHOST_CLIENTS; ++i) {
+    for (uint32_t i = 0; i < 16u; ++i) {
         zx_handle_t h = zx_take_startup_handle(PA_HND(PA_USER0, i));
         if (h != ZX_HANDLE_INVALID) {
-            g_client_channels[g_num_clients++] = h;
+            int slot = alloc_fshost_client_slot();
+            if (slot >= 0) g_client_channels[slot] = h;
+            else zx_handle_close(h);
         }
     }
     g_blk_channel   = zx_take_startup_handle(PA_HND(PA_USER1, 0));

@@ -564,7 +564,9 @@ static int format_ufs2_file(int fd, uint64_t total_sectors, const char* volname,
             bool is_res_asset = (strstr(lib_allocs[i].name, ".qoi") != NULL ||
                                  strstr(lib_allocs[i].name, ".bmp") != NULL ||
                                  strstr(lib_allocs[i].name, ".svg") != NULL);
-            bool is_bin_app = (strcmp(lib_allocs[i].name, "terminal") == 0);
+            bool is_bin_app = (strcmp(lib_allocs[i].name, "terminal") == 0 ||
+                               strcmp(lib_allocs[i].name, "iris_bench") == 0 ||
+                               strcmp(lib_allocs[i].name, "iris_net") == 0);
             bool is_srv_bin = (!is_font && !is_res_asset && !is_bin_app &&
                                strstr(lib_allocs[i].name, ".so") == NULL &&
                                strstr(lib_allocs[i].name, ".a") == NULL);

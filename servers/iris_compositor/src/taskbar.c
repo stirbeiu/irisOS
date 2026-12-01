@@ -75,10 +75,56 @@ static int              g_cur_wday       = 1;
 static uint8_t          g_volume_pct     = 75;
 static bool             g_volume_muted   = false;
 static bool             g_bt_enabled     = true;
-static bool             g_net_online     = true;
-static uint8_t          g_battery_pct    = 100;
-static bool             g_battery_charge = true;
+static bool             g_net_online     = false;
+static char             g_net_ip_str[32] = "Not connected";
+static uint64_t         g_net_last_poll_ns = 0;
 
+static void taskbar_poll_net_status(bool force) {
+    if (g_net_channel == ZX_HANDLE_INVALID) {
+        g_net_online = false;
+        snprintf(g_net_ip_str, sizeof(g_net_ip_str), "No network adapter");
+        return;
+    }
+    uint64_t now = (uint64_t)zx_clock_get_monotonic();
+    if (!force && g_net_last_poll_ns != 0 && (now - g_net_last_poll_ns) < 2000000000ULL) {
+        return;
+    }
+    g_net_last_poll_ns = now;
+
+    static uint32_t s_net_txid = 7000;
+    iris_msg_hdr_t req;
+    iris_msg_hdr_init(&req, IRIS_PROTO_NET, IRIS_NET_OP_GET_INFO, ++s_net_txid, 0);
+    if (zx_channel_write(g_net_channel, 0, &req, sizeof(req), NULL, 0) != ZX_OK) {
+        g_net_online = false;
+        return;
+    }
+    zx_signals_t obs = 0;
+    if (zx_object_wait_one(g_net_channel, ZX_CHANNEL_READABLE | ZX_CHANNEL_PEER_CLOSED,
+                           zx_clock_get_monotonic() + 200000000ULL, &obs) != ZX_OK ||
+        !(obs & ZX_CHANNEL_READABLE)) {
+        return;
+    }
+    uint8_t rbuf[sizeof(iris_msg_hdr_t) + sizeof(iris_net_info_t)] __attribute__((aligned(8)));
+    uint32_t ab = 0, ah = 0;
+    if (zx_channel_read(g_net_channel, 0, rbuf, NULL, sizeof(rbuf), 0, &ab, &ah) == ZX_OK &&
+        ab >= sizeof(rbuf)) {
+        const iris_msg_hdr_t* rep = (const iris_msg_hdr_t*)rbuf;
+        const iris_net_info_t* info = (const iris_net_info_t*)(rbuf + sizeof(iris_msg_hdr_t));
+        if (rep->status == ZX_OK && info->link_up) {
+            g_net_online = true;
+            if (info->ipv4_addr != 0) {
+                uint32_t ip = info->ipv4_addr;
+                snprintf(g_net_ip_str, sizeof(g_net_ip_str), "IPv4: %u.%u.%u.%u",
+                         (ip & 0xFFu), ((ip >> 8) & 0xFFu), ((ip >> 16) & 0xFFu), ((ip >> 24) & 0xFFu));
+            } else {
+                snprintf(g_net_ip_str, sizeof(g_net_ip_str), "Waiting for DHCP...");
+            }
+        } else {
+            g_net_online = false;
+            snprintf(g_net_ip_str, sizeof(g_net_ip_str), "Link down");
+        }
+    }
+}
 static uint32_t         g_privacy_mask   = IRIS_PRIVACY_NONE;
 static char             g_privacy_owner[32] = "None";
 
@@ -330,12 +376,14 @@ void taskbar_set_privacy_active(uint32_t mask, const char* owner_app) {
 bool taskbar_wake_from_sleep(void) {
     if (!g_is_sleeping) return false;
     g_is_sleeping = false;
+    compositor_invalidate_crossfade_target();
     dirty_rect_union(0, 0, g_fb_width, g_fb_height);
     return true;
 }
 
 void taskbar_enter_sleep(void) {
     g_is_sleeping = true;
+    compositor_invalidate_crossfade_target();
     dirty_rect_union(0, 0, g_fb_width, g_fb_height);
 }
 
@@ -362,15 +410,11 @@ void taskbar_init(void) {
     g_num_recent = 0;
     g_num_notifs = 0;
 
-    add_catalog_app("files", "Files", "Browse /Users & /System", "/System/Bin/terminal", APP_ICON_FILES, true);
     add_catalog_app("terminal", "Terminal", "Command Line & Shell", "/System/Bin/terminal", APP_ICON_TERMINAL, true);
-    add_catalog_app("sysinfo", "System Info", "irisOS 64-bit Microkernel", "", APP_ICON_SYSINFO, false);
 
-    record_recent_app(1); /* Terminal */
+    record_recent_app(0); /* Terminal */
 
     taskbar_update_clock();
-    taskbar_push_notification("AES-256-XTS Storage", "Encrypted /Users & /Applications mounted.");
-    taskbar_push_notification("Welcome to irisOS", "codename:alexia desktop session active.");
     g_unread_notifs = false;
 }
 
@@ -463,18 +507,6 @@ void taskbar_sync_windows(void) {
         }
     }
 
-    if (g_num_windows == 0 && g_welcome_surface != NULL) {
-        for (size_t a = 0; a < g_num_apps; ++a) {
-            if (strcmp(g_apps[a].id, "terminal") == 0) {
-                g_apps[a].is_running   = true;
-                g_apps[a].window_id    = 0;
-                g_apps[a].is_minimized = g_welcome_win.is_minimized;
-                g_apps[a].is_focused   = !g_welcome_win.is_minimized;
-                break;
-            }
-        }
-    }
-
     /* Rebuild visible dock slots: pinned apps first, then running unpinned apps */
     g_num_dock_slots = 0;
     for (size_t a = 0; a < g_num_apps; ++a) {
@@ -501,7 +533,7 @@ static int32_t get_dock_start_x(void) {
  * Application Launch / Focus Helper
  * ============================================================================== */
 
-static void launch_or_focus_app(size_t app_idx) {
+static void launch_or_focus_app(size_t app_idx, bool from_start_menu) {
     if (app_idx >= g_num_apps) return;
     taskbar_sync_windows();
     taskbar_app_t* app = &g_apps[app_idx];
@@ -515,16 +547,38 @@ static void launch_or_focus_app(size_t app_idx) {
 
     if (!app->is_running) {
         if (app->bin_path[0] != '\0') {
-            char* argv[] = { (char*)app->id, NULL };
-            pid_t pid = -1;
-            posix_spawn(&pid, app->bin_path, NULL, NULL, argv, environ);
+            log_status(STATUS_OKAY, "iris_compositor", "Launching app '%s' (%s)...", app->id, app->bin_path);
+            zx_status_t st = login_spawn_session_app(app->id, app->bin_path);
+            if (st == ZX_ERR_UNAVAILABLE) {
+                char* argv[] = { (char*)app->id, NULL };
+                pid_t pid = -1;
+                int rc = posix_spawn(&pid, app->bin_path, NULL, NULL, argv, environ);
+                if (rc == 0) {
+                    st = ZX_OK;
+                }
+            }
+            if (st == ZX_ERR_NO_MEMORY) {
+                log_status(STATUS_WARN, "displayd", "Out of memory launching '%s' (%s).", app->id, app->bin_path);
+                compositor_show_oom_dialog();
+            } else if (st != ZX_OK) {
+                const char* reason = os_status_message(st);
+                log_status(STATUS_FAIL, "displayd", "Failed to launch '%s' (%s): %s (status=%d)",
+                           app->id, app->bin_path, reason, st);
+                char headline[128];
+                char details[384];
+                snprintf(headline, sizeof(headline), "Unable to open %s", app->name);
+                snprintf(details, sizeof(details),
+                         "%s\n\nApplication: %s\nLocation: %s",
+                         reason, app->name, app->bin_path);
+                compositor_show_error_dialog("Application Error", headline, details);
+            }
         }
         return;
     }
 
     comp_window_t* w = find_window(app->window_id, NULL);
     if (w) {
-        if (w->is_minimized || !app->is_focused) {
+        if (from_start_menu || w->is_minimized || !app->is_focused) {
             w->is_minimized = false;
             size_t widx = 0;
             find_window(w->window_id, &widx);
@@ -538,8 +592,6 @@ static void launch_or_focus_app(size_t app_idx) {
         } else {
             w->is_minimized = true;
         }
-    } else if (g_welcome_surface != NULL && g_num_windows == 0) {
-        g_welcome_win.is_minimized = !g_welcome_win.is_minimized;
     }
 }
 
@@ -601,62 +653,33 @@ void taskbar_render(uint32_t* dst_pixels, pixman_image_t* dst_surface) {
         }
     }
 
-    /* 4. Far Right: Overflow ^, System Status Material Icons, Notification Bell, Clock & Privacy */
+    /* 4. Far Right: Real System Status (Network, Notifications, Clock) */
     if (g_fb_width >= 520u) {
+        taskbar_poll_net_status(false);
         int32_t tray_y   = tb_y + 14;
         uint32_t icon_col = 0xFF141418u;
 
-        /* 4a. 3rd-party / overflow tray chevron button */
-        int32_t chv_x = (int32_t)g_fb_width - 244;
-        fill_circle_over(dst_pixels, g_fb_width, g_fb_height, chv_x + 9, tray_y + 9, 9, 0xFF141418u);
-        draw_tray_glyph(dst_pixels, dst_surface, chv_x + 1, tray_y + 1, 16,
-                        MAT_ICON_EXPAND_LESS, 0xFFFFFFFFu);
-
-        /* 4b. Volume */
-        int32_t vol_x = (int32_t)g_fb_width - 218;
-        draw_tray_glyph(dst_pixels, dst_surface, vol_x, tray_y, 18,
-                        g_volume_muted ? MAT_ICON_VOLUME_OFF : MAT_ICON_VOLUME_UP, icon_col);
-
-        /* 4c. Bluetooth */
-        int32_t bt_x = (int32_t)g_fb_width - 194;
-        draw_tray_glyph(dst_pixels, dst_surface, bt_x, tray_y, 18,
-                        MAT_ICON_BLUETOOTH, g_bt_enabled ? icon_col : 0xFF9CA3AFu);
-
-        /* 4d. Network */
-        int32_t net_x = (int32_t)g_fb_width - 170;
+        /* 4a. Live Network status (netd) */
+        int32_t net_x = (int32_t)g_fb_width - 146;
         draw_tray_glyph(dst_pixels, dst_surface, net_x, tray_y, 18,
-                        MAT_ICON_DESKTOP_WINDOWS, g_net_online ? icon_col : 0xFFEF4444u);
+                        MAT_ICON_DESKTOP_WINDOWS, g_net_online ? icon_col : 0xFFDC2626u);
 
-        /* 4e. Battery / Power */
-        int32_t bat_x = (int32_t)g_fb_width - 146;
-        draw_tray_glyph(dst_pixels, dst_surface, bat_x, tray_y, 18,
-                        g_battery_charge ? MAT_ICON_BATTERY_CHARGING : MAT_ICON_BATTERY_FULL, icon_col);
-
-        /* 4f. Notification Center (separate from Clock & Date) */
-        int32_t bel_x = (int32_t)g_fb_width - 122;
+        /* 4b. Notification Center */
+        int32_t bel_x = (int32_t)g_fb_width - 120;
         draw_tray_glyph(dst_pixels, dst_surface, bel_x, tray_y, 18,
                         MAT_ICON_NOTIFICATIONS, icon_col);
         if (g_unread_notifs) {
             fill_circle_over(dst_pixels, g_fb_width, g_fb_height, bel_x + 15, tray_y + 3, 3, 0xFF2563EBu);
         }
 
-        /* 4g. Two-line Clock & Date in Inter Display */
-        int32_t clk_x = (int32_t)g_fb_width - 96;
+        /* 4c. Two-line Clock & Date */
+        int32_t clk_x = (int32_t)g_fb_width - 92;
         draw_text_ft_ex(dst_pixels, g_fb_width, g_fb_height,
                         clk_x, tb_y + 9, 12, FONT_FAMILY_INTER_DISPLAY,
                         FONT_WEIGHT_BOLD, false, g_time_str, 0xFF141418u);
         draw_text_ft_ex(dst_pixels, g_fb_width, g_fb_height,
                         clk_x - 3, tb_y + 24, 11, FONT_FAMILY_INTER_DISPLAY,
                         FONT_WEIGHT_REGULAR, false, g_date_str, 0xFF374151u);
-
-        /* 4h. Always-visible Privacy Indicator dot (Camera / Mic / Location) */
-        if (g_privacy_mask != IRIS_PRIVACY_NONE) {
-            int32_t prv_cx = (int32_t)g_fb_width - 14;
-            int32_t prv_cy = tb_y + 23;
-            uint32_t dot_fill = (g_privacy_mask == IRIS_PRIVACY_CAMERA) ? 0xFF22C55Eu : 0xFFF59E0Bu;
-            fill_circle_over(dst_pixels, g_fb_width, g_fb_height, prv_cx, prv_cy, 6, 0xFF141418u);
-            fill_circle_over(dst_pixels, g_fb_width, g_fb_height, prv_cx, prv_cy, 5, dot_fill);
-        }
     }
 }
 
@@ -844,56 +867,17 @@ void taskbar_render_flyout(uint32_t* dst_pixels, pixman_image_t* dst_surface) {
             draw_text_ft_ex(dst_pixels, g_fb_width, g_fb_height, bx + (56 - lw) / 2, bot_y + 29, 10,
                             FONT_FAMILY_INTER_DISPLAY, FONT_WEIGHT_MEDIUM, false, k_pwr_btns[b].label, k_pwr_btns[b].fg);
         }
-    } else if (g_active_flyout == FLYOUT_VOLUME) {
-        draw_flyout_card(dst_pixels, fx, fy, fw, fh);
-        char vol_txt[32];
-        snprintf(vol_txt, sizeof(vol_txt), g_volume_muted ? "Volume: Muted" : "Volume: %u%%", g_volume_pct);
-        draw_text_ft_ex(dst_pixels, g_fb_width, g_fb_height, fx + 14, fy + 12, 12,
-                        FONT_FAMILY_INTER_DISPLAY, FONT_WEIGHT_SEMIBOLD, false, vol_txt, 0xFF141418u);
-
-        /* Mute toggle badge on top-right */
-        fill_rounded_rect_over(dst_pixels, g_fb_width, g_fb_height, fx + (int32_t)fw - 58, fy + 8, 46, 20, 6,
-                               g_volume_muted ? 0xFFEF4444u : 0xFFE5E7EBu);
-        draw_text_ft_ex(dst_pixels, g_fb_width, g_fb_height, fx + (int32_t)fw - 50, fy + 12, 10,
-                        FONT_FAMILY_INTER_DISPLAY, FONT_WEIGHT_BOLD, false,
-                        g_volume_muted ? "Muted" : "Mute", g_volume_muted ? 0xFFFFFFFFu : 0xFF374151u);
-
-        fill_rounded_rect_over(dst_pixels, g_fb_width, g_fb_height, fx + 14, fy + 40, fw - 28, 6, 3, 0xFFE5E7EBu);
-        uint32_t bar_w = ((fw - 28) * g_volume_pct) / 100u;
-        if (bar_w > 0) {
-            fill_rounded_rect_over(dst_pixels, g_fb_width, g_fb_height, fx + 14, fy + 40, bar_w, 6, 3,
-                                   g_volume_muted ? 0xFF9CA3AFu : 0xFF2563EBu);
-        }
-        fill_circle_over(dst_pixels, g_fb_width, g_fb_height, fx + 14 + (int32_t)bar_w, fy + 43, 6, 0xFF141418u);
-    } else if (g_active_flyout == FLYOUT_BLUETOOTH) {
-        draw_flyout_card(dst_pixels, fx, fy, fw, fh);
-        draw_text_ft_ex(dst_pixels, g_fb_width, g_fb_height, fx + 14, fy + 12, 13,
-                        FONT_FAMILY_INTER_DISPLAY, FONT_WEIGHT_SEMIBOLD, false, "Bluetooth", 0xFF141418u);
-        fill_rounded_rect_over(dst_pixels, g_fb_width, g_fb_height, fx + (int32_t)fw - 52, fy + 10, 38, 20, 10,
-                               g_bt_enabled ? 0xFF2563EBu : 0xFFD1D5DBu);
-        fill_circle_over(dst_pixels, g_fb_width, g_fb_height,
-                         fx + (int32_t)fw - (g_bt_enabled ? 22 : 42), fy + 20, 7, 0xFFFFFFFFu);
-        draw_text_ft_ex(dst_pixels, g_fb_width, g_fb_height, fx + 14, fy + 40, 11,
-                        FONT_FAMILY_INTER_DISPLAY, FONT_WEIGHT_REGULAR, false,
-                        g_bt_enabled ? "Adapter ready • No paired devices" : "Bluetooth turned off", 0xFF6B7280u);
     } else if (g_active_flyout == FLYOUT_NETWORK) {
+        taskbar_poll_net_status(true);
         draw_flyout_card(dst_pixels, fx, fy, fw, fh);
         draw_text_ft_ex(dst_pixels, g_fb_width, g_fb_height, fx + 14, fy + 12, 13,
                         FONT_FAMILY_INTER_DISPLAY, FONT_WEIGHT_SEMIBOLD, false, "Network", 0xFF141418u);
         draw_text_ft_ex(dst_pixels, g_fb_width, g_fb_height, fx + 14, fy + 34, 12,
                         FONT_FAMILY_INTER_DISPLAY, FONT_WEIGHT_MEDIUM, false,
-                        g_net_online ? "VirtIO Link: Connected" : "Disconnected",
+                        g_net_online ? "Connected" : "Offline",
                         g_net_online ? 0xFF16A34Au : 0xFFDC2626u);
         draw_text_ft_ex(dst_pixels, g_fb_width, g_fb_height, fx + 14, fy + 52, 11,
-                        FONT_FAMILY_INTER_DISPLAY, FONT_WEIGHT_REGULAR, false, "Local loopback & IPC active", 0xFF6B7280u);
-    } else if (g_active_flyout == FLYOUT_BATTERY) {
-        draw_flyout_card(dst_pixels, fx, fy, fw, fh);
-        char btxt[40];
-        snprintf(btxt, sizeof(btxt), "Power: %u%% (%s)", g_battery_pct, g_battery_charge ? "AC Charging" : "Battery");
-        draw_text_ft_ex(dst_pixels, g_fb_width, g_fb_height, fx + 14, fy + 12, 13,
-                        FONT_FAMILY_INTER_DISPLAY, FONT_WEIGHT_SEMIBOLD, false, btxt, 0xFF141418u);
-        draw_text_ft_ex(dst_pixels, g_fb_width, g_fb_height, fx + 14, fy + 36, 11,
-                        FONT_FAMILY_INTER_DISPLAY, FONT_WEIGHT_REGULAR, false, "Power profile: Balanced", 0xFF6B7280u);
+                        FONT_FAMILY_INTER_DISPLAY, FONT_WEIGHT_REGULAR, false, g_net_ip_str, 0xFF6B7280u);
     } else if (g_active_flyout == FLYOUT_NOTIFICATIONS) {
         draw_flyout_card(dst_pixels, fx, fy, fw, fh);
         fill_rect_vgradient_over(dst_pixels, g_fb_width, g_fb_height, fx, fy, fw, 40, 0xFFF4F6FAu, 0xFFECEFF4u);
@@ -919,46 +903,6 @@ void taskbar_render_flyout(uint32_t* dst_pixels, pixman_image_t* dst_surface) {
                                 FONT_FAMILY_INTER_DISPLAY, FONT_WEIGHT_REGULAR, false, g_notifs[i].body, 0xFF6B7280u);
             }
         }
-    } else if (g_active_flyout == FLYOUT_TRAY_OVERFLOW) {
-        draw_flyout_card(dst_pixels, fx, fy, fw, fh);
-        draw_text_ft_ex(dst_pixels, g_fb_width, g_fb_height, fx + 12, fy + 10, 11,
-                        FONT_FAMILY_INTER_DISPLAY, FONT_WEIGHT_SEMIBOLD, false, "Background & 3rd-Party Apps", 0xFF6B7280u);
-        /* 3rd-party / background tray items */
-        fill_rounded_rect_over(dst_pixels, g_fb_width, g_fb_height, fx + 10, fy + 32, fw - 20, 32, 6, 0xFFF4F6FAu);
-        draw_tray_glyph(dst_pixels, dst_surface, fx + 16, fy + 39, 18, MAT_ICON_MIC,
-                        (g_privacy_mask & IRIS_PRIVACY_MIC) ? 0xFFF59E0Bu : 0xFF4B5563u);
-        draw_text_ft_ex(dst_pixels, g_fb_width, g_fb_height, fx + 42, fy + 41, 11,
-                        FONT_FAMILY_INTER_DISPLAY, FONT_WEIGHT_MEDIUM, false,
-                        (g_privacy_mask & IRIS_PRIVACY_MIC) ? "Mic Indicator: Active" : "Mic Indicator: Off", 0xFF141418u);
-
-        fill_rounded_rect_over(dst_pixels, g_fb_width, g_fb_height, fx + 10, fy + 70, fw - 20, 32, 6, 0xFFF4F6FAu);
-        draw_tray_glyph(dst_pixels, dst_surface, fx + 16, fy + 77, 18, MAT_ICON_VIDEOCAM,
-                        (g_privacy_mask & IRIS_PRIVACY_CAMERA) ? 0xFF22C55Eu : 0xFF4B5563u);
-        draw_text_ft_ex(dst_pixels, g_fb_width, g_fb_height, fx + 42, fy + 79, 11,
-                        FONT_FAMILY_INTER_DISPLAY, FONT_WEIGHT_MEDIUM, false,
-                        (g_privacy_mask & IRIS_PRIVACY_CAMERA) ? "Camera Indicator: Active" : "Camera Indicator: Off", 0xFF141418u);
-
-        fill_rounded_rect_over(dst_pixels, g_fb_width, g_fb_height, fx + 10, fy + 108, fw - 20, 32, 6, 0xFFF4F6FAu);
-        draw_tray_glyph(dst_pixels, dst_surface, fx + 16, fy + 115, 18, MAT_ICON_LOCATION_ON,
-                        (g_privacy_mask & IRIS_PRIVACY_LOCATION) ? 0xFFF59E0Bu : 0xFF4B5563u);
-        draw_text_ft_ex(dst_pixels, g_fb_width, g_fb_height, fx + 42, fy + 117, 11,
-                        FONT_FAMILY_INTER_DISPLAY, FONT_WEIGHT_MEDIUM, false,
-                        (g_privacy_mask & IRIS_PRIVACY_LOCATION) ? "Location Indicator: Active" : "Location Indicator: Off", 0xFF141418u);
-    } else if (g_active_flyout == FLYOUT_PRIVACY) {
-        draw_flyout_card(dst_pixels, fx, fy, fw, fh);
-        draw_text_ft_ex(dst_pixels, g_fb_width, g_fb_height, fx + 14, fy + 12, 12,
-                        FONT_FAMILY_INTER_DISPLAY, FONT_WEIGHT_SEMIBOLD, false, "Privacy Indicator", 0xFF141418u);
-        char pinfo[64];
-        snprintf(pinfo, sizeof(pinfo), "In use by: %s", g_privacy_owner);
-        draw_text_ft_ex(dst_pixels, g_fb_width, g_fb_height, fx + 14, fy + 32, 11,
-                        FONT_FAMILY_INTER_DISPLAY, FONT_WEIGHT_REGULAR, false, pinfo, 0xFF4B5563u);
-        char sensors[64];
-        snprintf(sensors, sizeof(sensors), "Sensors:%s%s%s",
-                 (g_privacy_mask & IRIS_PRIVACY_MIC) ? " Mic" : "",
-                 (g_privacy_mask & IRIS_PRIVACY_CAMERA) ? " Camera" : "",
-                 (g_privacy_mask & IRIS_PRIVACY_LOCATION) ? " Location" : "");
-        draw_text_ft_ex(dst_pixels, g_fb_width, g_fb_height, fx + 14, fy + 48, 11,
-                        FONT_FAMILY_INTER_DISPLAY, FONT_WEIGHT_MEDIUM, false, sensors, 0xFFD97706u);
     } else if (g_active_flyout == FLYOUT_CALENDAR) {
         render_calendar_flyout(dst_pixels, fx, fy, fw, fh);
     }
@@ -1046,7 +990,7 @@ bool taskbar_handle_mouse_down(int32_t mx, int32_t my) {
                         if (mx >= rx && mx < rx + 144) {
                             ssize_t r_idx = find_app_by_id(g_recent_ids[r]);
                             if (r_idx >= 0) {
-                                launch_or_focus_app((size_t)r_idx);
+                                launch_or_focus_app((size_t)r_idx, true);
                             }
                             taskbar_close_flyout();
                             dirty_rect_union(0, 0, g_fb_width, g_fb_height);
@@ -1063,8 +1007,7 @@ bool taskbar_handle_mouse_down(int32_t mx, int32_t my) {
                         if (mx >= bx && mx < bx + 56) {
                             taskbar_close_flyout();
                             if (b == 0) {
-                                g_is_sleeping = true;
-                                dirty_rect_union(0, 0, g_fb_width, g_fb_height);
+                                taskbar_enter_sleep();
                             } else if (b == 1) {
                                 char* argv[] = { (char*)"reboot", NULL };
                                 pid_t pid = -1;
@@ -1172,40 +1115,15 @@ bool taskbar_handle_mouse_down(int32_t mx, int32_t my) {
         }
     }
 
-    /* 4. Far Right: System Tray & Privacy Indicator */
+    /* 4. Far Right: Real System Tray (Network, Notifications, Clock) */
     if (g_fb_width >= 520u) {
-        int32_t chv_x = (int32_t)g_fb_width - 244;
-        int32_t vol_x = (int32_t)g_fb_width - 218;
-        int32_t bt_x  = (int32_t)g_fb_width - 194;
-        int32_t net_x = (int32_t)g_fb_width - 170;
-        int32_t bat_x = (int32_t)g_fb_width - 146;
-        int32_t bel_x = (int32_t)g_fb_width - 122;
-        int32_t clk_x = (int32_t)g_fb_width - 96;
-        int32_t prv_x = (int32_t)g_fb_width - 24;
+        int32_t net_x = (int32_t)g_fb_width - 146;
+        int32_t bel_x = (int32_t)g_fb_width - 120;
+        int32_t clk_x = (int32_t)g_fb_width - 92;
 
-        if (mx >= chv_x - 3 && mx < chv_x + 21) {
-            if (g_active_flyout == FLYOUT_TRAY_OVERFLOW) taskbar_close_flyout();
-            else open_flyout(FLYOUT_TRAY_OVERFLOW, chv_x - 100, 224u, 152u);
-            return true;
-        }
-        if (mx >= vol_x - 3 && mx < vol_x + 21) {
-            if (g_active_flyout == FLYOUT_VOLUME) taskbar_close_flyout();
-            else open_flyout(FLYOUT_VOLUME, vol_x - 80, 196u, 64u);
-            return true;
-        }
-        if (mx >= bt_x - 3 && mx < bt_x + 21) {
-            if (g_active_flyout == FLYOUT_BLUETOOTH) taskbar_close_flyout();
-            else open_flyout(FLYOUT_BLUETOOTH, bt_x - 90, 210u, 72u);
-            return true;
-        }
         if (mx >= net_x - 3 && mx < net_x + 21) {
             if (g_active_flyout == FLYOUT_NETWORK) taskbar_close_flyout();
             else open_flyout(FLYOUT_NETWORK, net_x - 90, 210u, 78u);
-            return true;
-        }
-        if (mx >= bat_x - 3 && mx < bat_x + 21) {
-            if (g_active_flyout == FLYOUT_BATTERY) taskbar_close_flyout();
-            else open_flyout(FLYOUT_BATTERY, bat_x - 90, 210u, 64u);
             return true;
         }
         if (mx >= bel_x - 3 && mx < bel_x + 21) {
@@ -1217,14 +1135,9 @@ bool taskbar_handle_mouse_down(int32_t mx, int32_t my) {
             }
             return true;
         }
-        if (mx >= clk_x - 6 && mx < prv_x) {
+        if (mx >= clk_x - 6 && mx < (int32_t)g_fb_width - 6) {
             if (g_active_flyout == FLYOUT_CALENDAR) taskbar_close_flyout();
             else open_flyout(FLYOUT_CALENDAR, (int32_t)g_fb_width - 236, 224u, 212u);
-            return true;
-        }
-        if (g_privacy_mask != IRIS_PRIVACY_NONE && mx >= prv_x) {
-            if (g_active_flyout == FLYOUT_PRIVACY) taskbar_close_flyout();
-            else open_flyout(FLYOUT_PRIVACY, (int32_t)g_fb_width - 208, 200u, 74u);
             return true;
         }
     }
@@ -1302,7 +1215,7 @@ bool taskbar_handle_mouse_move(int32_t mx, int32_t my) {
 
     int32_t dx = mx - g_drag_start_x;
     int32_t dy = my - g_drag_start_y;
-    if (!g_drag_active && (dx * dx + dy * dy >= 36)) {
+    if (!g_drag_active && (dx * dx + dy * dy >= 144)) {
         g_drag_active = true;
     }
 
@@ -1374,7 +1287,7 @@ bool taskbar_handle_mouse_up(int32_t mx, int32_t my) {
 
     /* No drag occurred -> handle as click! */
     if (mode == DRAG_MODE_START_MENU || mode == DRAG_MODE_DOCK) {
-        launch_or_focus_app(app_idx);
+        launch_or_focus_app(app_idx, mode == DRAG_MODE_START_MENU);
         if (mode == DRAG_MODE_START_MENU) {
             taskbar_close_flyout();
         }

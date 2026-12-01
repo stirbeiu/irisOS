@@ -44,21 +44,79 @@ static zx_handle_t        g_server_channel  = ZX_HANDLE_INVALID;
 static virtio_input_dev_t g_input_dev;
 static bool               g_has_virtio_input = false;
 
-static pty_discipline_t   g_pty;
-static volatile bool      g_shutdown = false;
+#include <zircon/syscalls/port.h>
+static zx_handle_t        g_pty_port        = ZX_HANDLE_INVALID;
+static pty_discipline_t** g_sessions        = NULL;
+static uint32_t           g_sessions_cap    = 0;
+static volatile bool      g_shutdown        = false;
 
-/* Client channels connected to PTY */
+/* Client channels connected to PTY (each bound to a specific TTY session index) */
 typedef struct {
     zx_handle_t    ch;
+    uint32_t       session_idx;
     bool           has_pending_read;
     iris_msg_hdr_t pending_req_hdr;
     uint32_t       pending_req_count;
 } pty_client_state_t;
 
-static pty_client_state_t g_clients[PTY_MAX_CLIENTS];
-static uint32_t           g_num_clients = 0;
+static pty_client_state_t* g_clients        = NULL;
+static uint32_t            g_clients_cap    = 0;
+static uint32_t            g_num_clients    = 0;
 
-static void pty_try_fulfill_pending_reads(void);
+static void pty_arm_client(uint32_t slot) {
+    if (g_pty_port != ZX_HANDLE_INVALID && slot < g_clients_cap && g_clients[slot].ch != ZX_HANDLE_INVALID) {
+        zx_object_wait_async(g_clients[slot].ch, g_pty_port, (uint64_t)slot,
+                             ZX_CHANNEL_READABLE | ZX_CHANNEL_PEER_CLOSED, ZX_WAIT_ASYNC_ONCE);
+    }
+}
+
+static int pty_alloc_client_slot(void) {
+    for (uint32_t i = 0; i < g_clients_cap; ++i) {
+        if (g_clients[i].ch == ZX_HANDLE_INVALID) return (int)i;
+    }
+    uint32_t new_cap = (g_clients_cap == 0) ? 32u : g_clients_cap * 2u;
+    pty_client_state_t* grown = (pty_client_state_t*)realloc(g_clients, (size_t)new_cap * sizeof(pty_client_state_t));
+    if (!grown) return -1;
+    for (uint32_t i = g_clients_cap; i < new_cap; ++i) {
+        memset(&grown[i], 0, sizeof(grown[i]));
+        grown[i].ch = ZX_HANDLE_INVALID;
+    }
+    int slot = (int)g_clients_cap;
+    g_clients = grown;
+    g_clients_cap = new_cap;
+    return slot;
+}
+
+static int pty_alloc_session_slot(void) {
+    for (uint32_t s = 1; s < g_sessions_cap; ++s) {
+        if (g_sessions[s] && !g_sessions[s]->in_use) return (int)s;
+        if (!g_sessions[s]) {
+            g_sessions[s] = (pty_discipline_t*)calloc(1, sizeof(pty_discipline_t));
+            return g_sessions[s] ? (int)s : -1;
+        }
+    }
+    uint32_t new_cap = (g_sessions_cap == 0) ? 16u : g_sessions_cap * 2u;
+    pty_discipline_t** grown = (pty_discipline_t**)realloc(g_sessions, (size_t)new_cap * sizeof(pty_discipline_t*));
+    if (!grown) return -1;
+    for (uint32_t i = g_sessions_cap; i < new_cap; ++i) grown[i] = NULL;
+    uint32_t slot = (g_sessions_cap == 0) ? 1u : g_sessions_cap;
+    g_sessions = grown;
+    g_sessions_cap = new_cap;
+    g_sessions[slot] = (pty_discipline_t*)calloc(1, sizeof(pty_discipline_t));
+    return g_sessions[slot] ? (int)slot : -1;
+}
+
+static void pty_try_fulfill_pending_reads(uint32_t sidx);
+
+static void pty_session_init(pty_discipline_t* p, uint32_t tty_id, bool echo_to_serial) {
+    memset(p, 0, sizeof(*p));
+    p->in_use         = true;
+    p->echo_to_serial = echo_to_serial;
+    p->tty_id         = tty_id;
+    p->mode_flags     = IRIS_PTY_MODE_CANONICAL | IRIS_PTY_MODE_ECHO;
+    p->window.rows    = 24;
+    p->window.cols    = 80;
+}
 
 static void pty_lock(pty_discipline_t* p) {
     while (__atomic_test_and_set(&p->lock, __ATOMIC_ACQUIRE)) {
@@ -90,9 +148,10 @@ static char out_pop_unlocked(pty_discipline_t* p) {
     return c;
 }
 
-void pty_raw_output(const char* buf, size_t len) {
-    if (!buf || len == 0) return;
-    out_push_unlocked(&g_pty, buf, len);
+void pty_raw_output(pty_discipline_t* p, const char* buf, size_t len) {
+    if (!p || !buf || len == 0) return;
+    out_push_unlocked(p, buf, len);
+    if (!p->echo_to_serial) return;
     const size_t CHUNK = 256;
     while (len > 0) {
         size_t n = (len > CHUNK) ? CHUNK : len;
@@ -125,11 +184,11 @@ static void pty_replace_line(pty_discipline_t* p, const char* new_str, size_t ne
     if (p->mode_flags & IRIS_PTY_MODE_ECHO) {
         /* Move cursor to end of current line, then erase backwards to start */
         while (p->line_cursor < p->line_len) {
-            pty_raw_output(&p->line_buf[p->line_cursor], 1);
+            pty_raw_output(p, &p->line_buf[p->line_cursor], 1);
             p->line_cursor++;
         }
         while (p->line_len > 0) {
-            pty_raw_output("\b \b", 3);
+            pty_raw_output(p, "\b \b", 3);
             p->line_len--;
         }
     }
@@ -137,7 +196,7 @@ static void pty_replace_line(pty_discipline_t* p, const char* new_str, size_t ne
     p->line_len = new_len;
     p->line_cursor = new_len;
     if ((p->mode_flags & IRIS_PTY_MODE_ECHO) && new_len > 0) {
-        pty_raw_output(p->line_buf, new_len);
+        pty_raw_output(p, p->line_buf, new_len);
     }
 }
 
@@ -192,7 +251,7 @@ void pty_feed_char(pty_discipline_t* p, char c) {
                 if (p->line_cursor < p->line_len) {
                     p->line_cursor++;
                     if (p->mode_flags & IRIS_PTY_MODE_ECHO) {
-                        pty_raw_output("\033[C", 3);
+                        pty_raw_output(p, "\033[C", 3);
                     }
                 }
             } else if (c == 'D') {
@@ -200,7 +259,7 @@ void pty_feed_char(pty_discipline_t* p, char c) {
                 if (p->line_cursor > 0) {
                     p->line_cursor--;
                     if (p->mode_flags & IRIS_PTY_MODE_ECHO) {
-                        pty_raw_output("\b", 1);
+                        pty_raw_output(p, "\b", 1);
                     }
                 }
             } else if (c == 'H') {
@@ -208,14 +267,14 @@ void pty_feed_char(pty_discipline_t* p, char c) {
                 while (p->line_cursor > 0) {
                     p->line_cursor--;
                     if (p->mode_flags & IRIS_PTY_MODE_ECHO) {
-                        pty_raw_output("\b", 1);
+                        pty_raw_output(p, "\b", 1);
                     }
                 }
             } else if (c == 'F') {
                 /* KEY_END (\033[F): move cursor to end of line */
                 while (p->line_cursor < p->line_len) {
                     if (p->mode_flags & IRIS_PTY_MODE_ECHO) {
-                        pty_raw_output(&p->line_buf[p->line_cursor], 1);
+                        pty_raw_output(p, &p->line_buf[p->line_cursor], 1);
                     }
                     p->line_cursor++;
                 }
@@ -235,11 +294,11 @@ void pty_feed_char(pty_discipline_t* p, char c) {
                         p->line_len--;
                         if (p->mode_flags & IRIS_PTY_MODE_ECHO) {
                             if (tail_len > 0) {
-                                pty_raw_output(&p->line_buf[p->line_cursor], tail_len);
+                                pty_raw_output(p, &p->line_buf[p->line_cursor], tail_len);
                             }
-                            pty_raw_output(" ", 1);
+                            pty_raw_output(p, " ", 1);
                             for (size_t i = 0; i < tail_len + 1; i++) {
-                                pty_raw_output("\b", 1);
+                                pty_raw_output(p, "\b", 1);
                             }
                         }
                     }
@@ -248,14 +307,14 @@ void pty_feed_char(pty_discipline_t* p, char c) {
                     while (p->line_cursor > 0) {
                         p->line_cursor--;
                         if (p->mode_flags & IRIS_PTY_MODE_ECHO) {
-                            pty_raw_output("\b", 1);
+                            pty_raw_output(p, "\b", 1);
                         }
                     }
                 } else if (p->esc_param == '4' || p->esc_param == '8') {
                     /* Alternate END (\033[4~) */
                     while (p->line_cursor < p->line_len) {
                         if (p->mode_flags & IRIS_PTY_MODE_ECHO) {
-                            pty_raw_output(&p->line_buf[p->line_cursor], 1);
+                            pty_raw_output(p, &p->line_buf[p->line_cursor], 1);
                         }
                         p->line_cursor++;
                     }
@@ -278,7 +337,7 @@ void pty_feed_char(pty_discipline_t* p, char c) {
         /* 1. Handle Ctrl+C (0x03) -> SIGINT generation & editing line discard */
         if (c == 0x03) {
             if (p->mode_flags & IRIS_PTY_MODE_ECHO) {
-                pty_raw_output("^C\n", 3);
+                pty_raw_output(p, "^C\n", 3);
             }
             p->line_len = 0;
             p->line_cursor = 0;
@@ -301,7 +360,7 @@ void pty_feed_char(pty_discipline_t* p, char c) {
                 p->line_cursor = 0;
             }
             pty_unlock(p);
-            pty_try_fulfill_pending_reads();
+            pty_try_fulfill_pending_reads(p->tty_id);
             return;
         }
 
@@ -315,13 +374,13 @@ void pty_feed_char(pty_discipline_t* p, char c) {
                 p->line_cursor--;
                 p->line_len--;
                 if (p->mode_flags & IRIS_PTY_MODE_ECHO) {
-                    pty_raw_output("\b", 1);
+                    pty_raw_output(p, "\b", 1);
                     if (tail_len > 0) {
-                        pty_raw_output(&p->line_buf[p->line_cursor], tail_len);
+                        pty_raw_output(p, &p->line_buf[p->line_cursor], tail_len);
                     }
-                    pty_raw_output(" ", 1);
+                    pty_raw_output(p, " ", 1);
                     for (size_t i = 0; i < tail_len + 1; i++) {
-                        pty_raw_output("\b", 1);
+                        pty_raw_output(p, "\b", 1);
                     }
                 }
             }
@@ -351,10 +410,10 @@ void pty_feed_char(pty_discipline_t* p, char c) {
             p->line_len = 0;
             p->line_cursor = 0;
             if (p->mode_flags & IRIS_PTY_MODE_ECHO) {
-                pty_raw_output("\r\n", 2);
+                pty_raw_output(p, "\r\n", 2);
             }
             pty_unlock(p);
-            pty_try_fulfill_pending_reads();
+            pty_try_fulfill_pending_reads(p->tty_id);
             return;
         }
 
@@ -370,11 +429,11 @@ void pty_feed_char(pty_discipline_t* p, char c) {
             p->line_len++;
             p->line_cursor++;
             if (p->mode_flags & IRIS_PTY_MODE_ECHO) {
-                pty_raw_output(&c, 1);
+                pty_raw_output(p, &c, 1);
                 if (tail_len > 0) {
-                    pty_raw_output(&p->line_buf[p->line_cursor], tail_len);
+                    pty_raw_output(p, &p->line_buf[p->line_cursor], tail_len);
                     for (size_t i = 0; i < tail_len; i++) {
-                        pty_raw_output("\b", 1);
+                        pty_raw_output(p, "\b", 1);
                     }
                 }
             }
@@ -383,29 +442,32 @@ void pty_feed_char(pty_discipline_t* p, char c) {
         /* Raw Mode: Immediate Character & VT100 Escape Sequence Pass-Through into PTY FIFO */
         ready_push(p, c);
         if (p->mode_flags & IRIS_PTY_MODE_ECHO) {
-            pty_raw_output(&c, 1);
+            pty_raw_output(p, &c, 1);
         }
     }
 
     pty_unlock(p);
-    pty_try_fulfill_pending_reads();
+    pty_try_fulfill_pending_reads(p->tty_id);
 }
 
 /**
- * @brief Deliver buffered characters or EOF to any client channel with a pending read.
+ * @brief Deliver buffered characters or EOF to any client channel on session `sidx` with a pending read.
  */
-static void pty_try_fulfill_pending_reads(void) {
-    pty_lock(&g_pty);
-    if (g_pty.ready_count == 0 && !g_pty.eof_pending) {
-        pty_unlock(&g_pty);
+static void pty_try_fulfill_pending_reads(uint32_t sidx) {
+    if (sidx >= g_sessions_cap || !g_sessions[sidx] || !g_sessions[sidx]->in_use) return;
+    pty_discipline_t* p = g_sessions[sidx];
+
+    pty_lock(p);
+    if (p->ready_count == 0 && !p->eof_pending) {
+        pty_unlock(p);
         return;
     }
 
-    for (uint32_t i = 0; i < g_num_clients; i++) {
-        if (!g_clients[i].has_pending_read) {
+    for (uint32_t i = 0; i < g_clients_cap; i++) {
+        if (g_clients[i].ch == ZX_HANDLE_INVALID || !g_clients[i].has_pending_read || g_clients[i].session_idx != sidx) {
             continue;
         }
-        if (g_pty.ready_count == 0 && !g_pty.eof_pending) {
+        if (p->ready_count == 0 && !p->eof_pending) {
             break;
         }
 
@@ -418,13 +480,13 @@ static void pty_try_fulfill_pending_reads(void) {
         char* out_data = (char*)(rep_buf + sizeof(iris_msg_hdr_t) + sizeof(iris_pty_read_resp_t));
 
         uint32_t copied = 0;
-        if (g_pty.ready_count > 0) {
-            while (g_pty.ready_count > 0 && copied < req_count) {
-                out_data[copied++] = ready_pop(&g_pty);
+        if (p->ready_count > 0) {
+            while (p->ready_count > 0 && copied < req_count) {
+                out_data[copied++] = ready_pop(p);
             }
             resp->bytes_read = copied;
-        } else if (g_pty.eof_pending) {
-            g_pty.eof_pending = false;
+        } else if (p->eof_pending) {
+            p->eof_pending = false;
             resp->bytes_read = 0; /* EOF */
         }
 
@@ -432,31 +494,31 @@ static void pty_try_fulfill_pending_reads(void) {
         zx_handle_t ch = g_clients[i].ch;
         iris_msg_hdr_t req_hdr = g_clients[i].pending_req_hdr;
 
-        pty_unlock(&g_pty);
+        pty_unlock(p);
 
         uint32_t rep_payload = (uint32_t)(sizeof(iris_pty_read_resp_t) + resp->bytes_read);
         iris_msg_hdr_init_reply(rep_hdr, &req_hdr, ZX_OK, rep_payload);
         zx_channel_write(ch, 0, rep_buf, sizeof(iris_msg_hdr_t) + rep_payload, NULL, 0);
 
-        pty_lock(&g_pty);
+        pty_lock(p);
     }
-    pty_unlock(&g_pty);
+    pty_unlock(p);
 }
 
 /**
- * @brief Background UART Serial Console RX worker.
+ * @brief Background UART Serial Console RX worker (feeds TTY0 only).
  */
 static void uart_rx_thread_entry(uintptr_t arg) {
     zx_handle_t rsrc = (zx_handle_t)arg;
-    char rx_buf[64];
     while (!g_shutdown) {
-        size_t len = sizeof(rx_buf);
-        zx_status_t st = zx_debug_read(rsrc, rx_buf, &len);
+        char rx_c = 0;
+        size_t len = 1;
+        zx_status_t st = zx_debug_read(rsrc, &rx_c, &len);
         if (st == ZX_OK && len > 0) {
-            for (size_t i = 0; i < len; i++) {
-                pty_feed_char(&g_pty, rx_buf[i]);
+            if (g_sessions && g_sessions[0]) {
+                pty_feed_char(g_sessions[0], rx_c);
             }
-            pty_try_fulfill_pending_reads();
+            pty_try_fulfill_pending_reads(0);
         } else {
             zx_nanosleep(zx_deadline_after(ZX_MSEC(2)));
         }
@@ -519,7 +581,15 @@ static void init_uart_fallback(void) {
 /**
  * @brief Process an incoming IPC message on a PTY channel.
  */
-static bool handle_pty_message(zx_handle_t ch) {
+static bool handle_pty_message(uint32_t client_idx) {
+    if (client_idx >= g_clients_cap || g_clients[client_idx].ch == ZX_HANDLE_INVALID) return false;
+    zx_handle_t ch = g_clients[client_idx].ch;
+    uint32_t sidx = g_clients[client_idx].session_idx;
+    if (sidx >= g_sessions_cap || !g_sessions[sidx] || !g_sessions[sidx]->in_use) {
+        sidx = 0;
+    }
+    pty_discipline_t* p = g_sessions[sidx];
+
     uint8_t msg_buf[IRIS_IPC_MAX_MSG_BYTES] __attribute__((aligned(8)));
     zx_handle_t in_handles[4];
     uint32_t act_bytes = 0, act_handles = 0;
@@ -573,39 +643,34 @@ static bool handle_pty_message(zx_handle_t ch) {
                 req_count = 4096;
             }
 
-            pty_lock(&g_pty);
-            if (g_pty.ready_count > 0 || g_pty.eof_pending) {
+            pty_lock(p);
+            if (p->ready_count > 0 || p->eof_pending) {
                 uint8_t rep_buf[sizeof(iris_msg_hdr_t) + sizeof(iris_pty_read_resp_t) + 4096] __attribute__((aligned(8)));
                 iris_msg_hdr_t* rep_hdr = (iris_msg_hdr_t*)rep_buf;
                 iris_pty_read_resp_t* resp = (iris_pty_read_resp_t*)(rep_buf + sizeof(iris_msg_hdr_t));
                 char* out_data = (char*)(rep_buf + sizeof(iris_msg_hdr_t) + sizeof(iris_pty_read_resp_t));
 
                 uint32_t copied = 0;
-                if (g_pty.ready_count > 0) {
-                    while (g_pty.ready_count > 0 && copied < req_count) {
-                        out_data[copied++] = ready_pop(&g_pty);
+                if (p->ready_count > 0) {
+                    while (p->ready_count > 0 && copied < req_count) {
+                        out_data[copied++] = ready_pop(p);
                     }
                     resp->bytes_read = copied;
-                } else if (g_pty.eof_pending) {
-                    g_pty.eof_pending = false;
+                } else if (p->eof_pending) {
+                    p->eof_pending = false;
                     resp->bytes_read = 0; /* EOF */
                 }
-                pty_unlock(&g_pty);
+                pty_unlock(p);
 
                 uint32_t rep_payload = (uint32_t)(sizeof(iris_pty_read_resp_t) + resp->bytes_read);
                 iris_msg_hdr_init_reply(rep_hdr, req, ZX_OK, rep_payload);
                 zx_channel_write(ch, 0, rep_buf, sizeof(iris_msg_hdr_t) + rep_payload, NULL, 0);
             } else {
                 /* Input buffer is empty and no EOF: queue pending read request without replying */
-                for (uint32_t i = 0; i < g_num_clients; i++) {
-                    if (g_clients[i].ch == ch) {
-                        g_clients[i].has_pending_read = true;
-                        g_clients[i].pending_req_hdr = *req;
-                        g_clients[i].pending_req_count = req_count;
-                        break;
-                    }
-                }
-                pty_unlock(&g_pty);
+                g_clients[client_idx].has_pending_read = true;
+                g_clients[client_idx].pending_req_hdr = *req;
+                g_clients[client_idx].pending_req_count = req_count;
+                pty_unlock(p);
             }
             break;
         }
@@ -617,9 +682,9 @@ static bool handle_pty_message(zx_handle_t ch) {
             }
             if (count > 0 && payload_len >= sizeof(iris_pty_write_req_t) + count) {
                 const char* data = (const char*)(payload + sizeof(iris_pty_write_req_t));
-                pty_lock(&g_pty);
-                pty_raw_output(data, count);
-                pty_unlock(&g_pty);
+                pty_lock(p);
+                pty_raw_output(p, data, count);
+                pty_unlock(p);
             }
 
             uint8_t rep_buf[sizeof(iris_msg_hdr_t) + sizeof(iris_pty_write_resp_t)] __attribute__((aligned(8)));
@@ -647,11 +712,11 @@ static bool handle_pty_message(zx_handle_t ch) {
             char* out_data = (char*)(rep_buf + sizeof(iris_msg_hdr_t) + sizeof(iris_pty_read_resp_t));
 
             uint32_t copied = 0;
-            pty_lock(&g_pty);
-            while (g_pty.out_count > 0 && copied < req_count) {
-                out_data[copied++] = out_pop_unlocked(&g_pty);
+            pty_lock(p);
+            while (p->out_count > 0 && copied < req_count) {
+                out_data[copied++] = out_pop_unlocked(p);
             }
-            pty_unlock(&g_pty);
+            pty_unlock(p);
 
             resp->bytes_read = copied;
             uint32_t rep_payload = (uint32_t)(sizeof(iris_pty_read_resp_t) + copied);
@@ -662,18 +727,17 @@ static bool handle_pty_message(zx_handle_t ch) {
 
         case IRIS_PTY_OP_SET_MODE: {
             if (payload_len >= sizeof(iris_pty_mode_t)) {
-                pty_lock(&g_pty);
-                uint32_t old_mode = g_pty.mode_flags;
-                g_pty.mode_flags = ((const iris_pty_mode_t*)payload)->flags;
-                if ((old_mode & IRIS_PTY_MODE_CANONICAL) && !(g_pty.mode_flags & IRIS_PTY_MODE_CANONICAL)) {
-                    /* Switching from canonical to raw mode: flush uncommitted line buffer immediately into ready queue */
-                    for (size_t i = 0; i < g_pty.line_len; i++) {
-                        ready_push(&g_pty, g_pty.line_buf[i]);
+                pty_lock(p);
+                uint32_t old_mode = p->mode_flags;
+                p->mode_flags = ((const iris_pty_mode_t*)payload)->flags;
+                if ((old_mode & IRIS_PTY_MODE_CANONICAL) && !(p->mode_flags & IRIS_PTY_MODE_CANONICAL)) {
+                    for (size_t i = 0; i < p->line_len; i++) {
+                        ready_push(p, p->line_buf[i]);
                     }
-                    g_pty.line_len = 0;
+                    p->line_len = 0;
                 }
-                pty_unlock(&g_pty);
-                pty_try_fulfill_pending_reads();
+                pty_unlock(p);
+                pty_try_fulfill_pending_reads(sidx);
             }
             iris_msg_hdr_t rep;
             iris_msg_hdr_init_reply(&rep, req, ZX_OK, 0);
@@ -686,9 +750,9 @@ static bool handle_pty_message(zx_handle_t ch) {
             iris_msg_hdr_t* rep_hdr = (iris_msg_hdr_t*)rep_buf;
             iris_pty_mode_t* resp = (iris_pty_mode_t*)(rep_buf + sizeof(iris_msg_hdr_t));
 
-            pty_lock(&g_pty);
-            resp->flags = g_pty.mode_flags;
-            pty_unlock(&g_pty);
+            pty_lock(p);
+            resp->flags = p->mode_flags;
+            pty_unlock(p);
 
             iris_msg_hdr_init_reply(rep_hdr, req, ZX_OK, sizeof(iris_pty_mode_t));
             zx_channel_write(ch, 0, rep_buf, sizeof(rep_buf), NULL, 0);
@@ -697,9 +761,9 @@ static bool handle_pty_message(zx_handle_t ch) {
 
         case IRIS_PTY_OP_SET_WINDOW: {
             if (payload_len >= sizeof(iris_pty_window_t)) {
-                pty_lock(&g_pty);
-                g_pty.window = *(const iris_pty_window_t*)payload;
-                pty_unlock(&g_pty);
+                pty_lock(p);
+                p->window = *(const iris_pty_window_t*)payload;
+                pty_unlock(p);
             }
             iris_msg_hdr_t rep;
             iris_msg_hdr_init_reply(&rep, req, ZX_OK, 0);
@@ -712,9 +776,9 @@ static bool handle_pty_message(zx_handle_t ch) {
             iris_msg_hdr_t* rep_hdr = (iris_msg_hdr_t*)rep_buf;
             iris_pty_window_t* resp = (iris_pty_window_t*)(rep_buf + sizeof(iris_msg_hdr_t));
 
-            pty_lock(&g_pty);
-            *resp = g_pty.window;
-            pty_unlock(&g_pty);
+            pty_lock(p);
+            *resp = p->window;
+            pty_unlock(p);
 
             iris_msg_hdr_init_reply(rep_hdr, req, ZX_OK, sizeof(iris_pty_window_t));
             zx_channel_write(ch, 0, rep_buf, sizeof(rep_buf), NULL, 0);
@@ -733,10 +797,10 @@ static bool handle_pty_message(zx_handle_t ch) {
             iris_msg_hdr_t* rep_hdr = (iris_msg_hdr_t*)rep_buf;
             iris_pty_signal_req_t* resp = (iris_pty_signal_req_t*)(rep_buf + sizeof(iris_msg_hdr_t));
 
-            pty_lock(&g_pty);
-            resp->signo = g_pty.pending_signal;
-            g_pty.pending_signal = 0;
-            pty_unlock(&g_pty);
+            pty_lock(p);
+            resp->signo = p->pending_signal;
+            p->pending_signal = 0;
+            pty_unlock(p);
 
             iris_msg_hdr_init_reply(rep_hdr, req, ZX_OK, sizeof(iris_pty_signal_req_t));
             zx_channel_write(ch, 0, rep_buf, sizeof(rep_buf), NULL, 0);
@@ -751,9 +815,9 @@ static bool handle_pty_message(zx_handle_t ch) {
             if (count > 0 && payload_len >= sizeof(iris_pty_inject_req_t) + count) {
                 const char* data = (const char*)(payload + sizeof(iris_pty_inject_req_t));
                 for (uint32_t i = 0; i < count; i++) {
-                    pty_feed_char(&g_pty, data[i]);
+                    pty_feed_char(p, data[i]);
                 }
-                pty_try_fulfill_pending_reads();
+                pty_try_fulfill_pending_reads(sidx);
             }
 
             uint8_t rep_buf[sizeof(iris_msg_hdr_t) + sizeof(iris_pty_inject_resp_t)] __attribute__((aligned(8)));
@@ -770,15 +834,15 @@ static bool handle_pty_message(zx_handle_t ch) {
             zx_handle_t srv = ZX_HANDLE_INVALID;
             zx_handle_t cli = ZX_HANDLE_INVALID;
             zx_status_t cr_st = zx_channel_create(0, &srv, &cli);
+            int slot = (cr_st == ZX_OK) ? pty_alloc_client_slot() : -1;
 
-            if (cr_st == ZX_OK && g_num_clients < PTY_MAX_CLIENTS) {
-                pty_lock(&g_pty);
-                g_clients[g_num_clients].ch = srv;
-                g_clients[g_num_clients].has_pending_read = false;
-                g_clients[g_num_clients].pending_req_count = 0;
+            if (cr_st == ZX_OK && slot >= 0) {
+                g_clients[slot].ch = srv;
+                g_clients[slot].session_idx = sidx;
+                g_clients[slot].has_pending_read = false;
+                g_clients[slot].pending_req_count = 0;
                 g_num_clients++;
-                pty_unlock(&g_pty);
-                zx_debug_write("\033[1 q\033[?12h", 11);
+                pty_arm_client((uint32_t)slot);
                 iris_msg_hdr_t rep;
                 iris_msg_hdr_init_reply(&rep, req, ZX_OK, 0);
                 zx_channel_write(ch, 0, &rep, sizeof(rep), &cli, 1);
@@ -786,7 +850,39 @@ static bool handle_pty_message(zx_handle_t ch) {
                 if (srv != ZX_HANDLE_INVALID) zx_handle_close(srv);
                 if (cli != ZX_HANDLE_INVALID) zx_handle_close(cli);
                 iris_msg_hdr_t rep;
-                iris_msg_hdr_init_reply(&rep, req, ZX_ERR_NO_RESOURCES, 0);
+                iris_msg_hdr_init_reply(&rep, req, ZX_ERR_NO_MEMORY, 0);
+                zx_channel_write(ch, 0, &rep, sizeof(rep), NULL, 0);
+            }
+            break;
+        }
+
+        case IRIS_PTY_OP_NEW_SESSION: {
+            int new_sidx = pty_alloc_session_slot();
+            zx_handle_t srv = ZX_HANDLE_INVALID;
+            zx_handle_t cli = ZX_HANDLE_INVALID;
+            zx_status_t cr_st = (new_sidx > 0) ? zx_channel_create(0, &srv, &cli) : ZX_ERR_NO_MEMORY;
+            int cslot = (cr_st == ZX_OK) ? pty_alloc_client_slot() : -1;
+
+            if (cr_st == ZX_OK && new_sidx > 0 && cslot >= 0) {
+                pty_session_init(g_sessions[new_sidx], (uint32_t)new_sidx, false);
+                g_clients[cslot].ch = srv;
+                g_clients[cslot].session_idx = (uint32_t)new_sidx;
+                g_clients[cslot].has_pending_read = false;
+                g_clients[cslot].pending_req_count = 0;
+                g_num_clients++;
+                pty_arm_client((uint32_t)cslot);
+
+                uint8_t rep_buf[sizeof(iris_msg_hdr_t) + sizeof(iris_pty_new_session_resp_t)] __attribute__((aligned(8)));
+                iris_msg_hdr_t* rep_hdr = (iris_msg_hdr_t*)rep_buf;
+                iris_pty_new_session_resp_t* resp = (iris_pty_new_session_resp_t*)(rep_buf + sizeof(iris_msg_hdr_t));
+                resp->tty_id = (uint32_t)new_sidx;
+                iris_msg_hdr_init_reply(rep_hdr, req, ZX_OK, sizeof(*resp));
+                zx_channel_write(ch, 0, rep_buf, sizeof(rep_buf), &cli, 1);
+            } else {
+                if (srv != ZX_HANDLE_INVALID) zx_handle_close(srv);
+                if (cli != ZX_HANDLE_INVALID) zx_handle_close(cli);
+                iris_msg_hdr_t rep;
+                iris_msg_hdr_init_reply(&rep, req, ZX_ERR_NO_MEMORY, 0);
                 zx_channel_write(ch, 0, &rep, sizeof(rep), NULL, 0);
             }
             break;
@@ -819,26 +915,32 @@ int main(int argc, char** argv) {
 
     g_server_channel = ZX_HANDLE_INVALID;
     g_num_clients = 0;
-    for (uint32_t i = 0; i < PTY_MAX_CLIENTS; i++) {
+    for (uint32_t i = 0; i < 16u; i++) {
         zx_handle_t h = zx_take_startup_handle(PA_HND(PA_USER0, i));
         if (h != ZX_HANDLE_INVALID) {
             if (g_server_channel == ZX_HANDLE_INVALID) {
                 g_server_channel = h;
             }
-            g_clients[g_num_clients].ch = h;
-            g_clients[g_num_clients].has_pending_read = false;
-            g_clients[g_num_clients].pending_req_count = 0;
-            g_num_clients++;
+            int slot = pty_alloc_client_slot();
+            if (slot >= 0) {
+                g_clients[slot].ch = h;
+                g_clients[slot].session_idx = 0;
+                g_clients[slot].has_pending_read = false;
+                g_clients[slot].pending_req_count = 0;
+                g_num_clients++;
+            } else {
+                zx_handle_close(h);
+            }
         }
     }
 
-    log_status(STATUS_OKAY, "iris_pty", "Starting Pseudo-Terminal Server.");
+    log_status(STATUS_OKAY, "ptyd", "Starting Pseudo-Terminal Server.");
 
-    /* 2. Initialize line discipline */
-    memset(&g_pty, 0, sizeof(g_pty));
-    g_pty.mode_flags = IRIS_PTY_MODE_CANONICAL | IRIS_PTY_MODE_ECHO;
-    g_pty.window.rows = 24;
-    g_pty.window.cols = 80;
+    /* 2. Initialize TTY0 (serial console in headless mode) */
+    g_sessions_cap = 16u;
+    g_sessions = (pty_discipline_t**)calloc(g_sessions_cap, sizeof(pty_discipline_t*));
+    g_sessions[0] = (pty_discipline_t*)calloc(1, sizeof(pty_discipline_t));
+    pty_session_init(g_sessions[0], 0, g_root_resource != ZX_HANDLE_INVALID);
 
     /* 3. Discover and initialize PCIe VirtIO Input device (when root resource is provided) */
     if (g_root_resource != ZX_HANDLE_INVALID) {
@@ -879,76 +981,92 @@ int main(int argc, char** argv) {
     log_status(STATUS_OKAY, "iris_pty", "Line discipline initialized (canonical cooked mode, echoing enabled).");
     log_status(STATUS_OKAY, "iris_pty", "IPC server listening on control channel.");
 
-    /* Emit VT100 sequence to enable blinking block cursor */
-    zx_debug_write("\033[1 q\033[?12h", 11);
+    /* Emit VT100 sequence to enable blinking block cursor only in headless serial mode */
+    if (g_root_resource != ZX_HANDLE_INVALID) {
+        zx_debug_write("\033[1 q\033[?12h", 11);
+    }
 
-    /* 5. Main Server Event Loop */
+    /* 5. Main Server Event Loop (Zircon Port — Zero Client/Session Caps) */
+    zx_port_create(0, &g_pty_port);
+    for (uint32_t i = 0; i < g_clients_cap; ++i) {
+        if (g_clients[i].ch != ZX_HANDLE_INVALID) {
+            pty_arm_client(i);
+        }
+    }
+
     while (!g_shutdown && g_num_clients > 0) {
-        /* Poll VirtIO keyboard if active */
-        if (g_has_virtio_input) {
+        /* Poll VirtIO keyboard if active (headless TTY0) */
+        if (g_has_virtio_input && g_sessions[0]) {
             char kbuf[32];
             size_t nchars = 0;
             virtio_input_poll(&g_input_dev, kbuf, sizeof(kbuf), &nchars);
             if (nchars > 0) {
                 for (size_t i = 0; i < nchars; i++) {
-                    pty_feed_char(&g_pty, kbuf[i]);
+                    pty_feed_char(g_sessions[0], kbuf[i]);
                 }
-                pty_try_fulfill_pending_reads();
+                pty_try_fulfill_pending_reads(0);
             }
         }
 
-        /* Check if any pending read can be fulfilled */
-        pty_try_fulfill_pending_reads();
-
-        /* Wait on client channels */
-        zx_wait_item_t wait_items[PTY_MAX_CLIENTS];
-        uint32_t cur_clients = g_num_clients;
-        for (uint32_t i = 0; i < cur_clients; i++) {
-            wait_items[i].handle = g_clients[i].ch;
-            wait_items[i].waitfor = ZX_CHANNEL_READABLE | ZX_CHANNEL_PEER_CLOSED;
-            wait_items[i].pending = 0;
+        /* Check if any active TTY session has pending reads to fulfill */
+        for (uint32_t s = 0; s < g_sessions_cap; ++s) {
+            if (g_sessions[s] && g_sessions[s]->in_use) {
+                pty_try_fulfill_pending_reads(s);
+            }
         }
 
-        zx_status_t wait_st = zx_object_wait_many(wait_items, cur_clients,
-                                                  zx_deadline_after(ZX_MSEC(2)));
-        if (wait_st != ZX_OK && wait_st != ZX_ERR_TIMED_OUT) {
+        zx_port_packet_t pkt;
+        zx_time_t deadline = (g_has_virtio_input || g_root_resource != ZX_HANDLE_INVALID)
+                                 ? zx_deadline_after(ZX_MSEC(2))
+                                 : zx_deadline_after(ZX_MSEC(50));
+        zx_status_t wait_st = zx_port_wait(g_pty_port, deadline, &pkt);
+        if (wait_st == ZX_ERR_TIMED_OUT) {
+            continue;
+        }
+        if (wait_st != ZX_OK) {
             break;
         }
 
-        bool compact_clients = false;
-        for (uint32_t i = 0; i < cur_clients; i++) {
-            if (wait_items[i].pending & ZX_CHANNEL_READABLE) {
-                handle_pty_message(g_clients[i].ch);
-            }
-            if (wait_items[i].pending & ZX_CHANNEL_PEER_CLOSED) {
-                /* If main server channel closes, shut down */
-                if (g_clients[i].ch == g_server_channel) {
-                    g_shutdown = true;
-                    break;
-                }
-                pty_lock(&g_pty);
-                zx_handle_close(g_clients[i].ch);
-                g_clients[i].ch = ZX_HANDLE_INVALID;
-                g_clients[i].has_pending_read = false;
-                g_clients[i].pending_req_count = 0;
-                compact_clients = true;
-                pty_unlock(&g_pty);
+        uint32_t cidx = (uint32_t)pkt.key;
+        if (cidx >= g_clients_cap || g_clients[cidx].ch == ZX_HANDLE_INVALID) {
+            continue;
+        }
+        zx_signals_t obs = pkt.signal.observed;
+        bool closed = (obs & ZX_CHANNEL_PEER_CLOSED) != 0;
+
+        if (obs & ZX_CHANNEL_READABLE) {
+            while (handle_pty_message(cidx)) {
+                /* drain queued requests on this client channel */
             }
         }
 
-        if (compact_clients) {
-            pty_lock(&g_pty);
-            uint32_t dst = 0;
-            for (uint32_t src = 0; src < g_num_clients; src++) {
-                if (g_clients[src].ch != ZX_HANDLE_INVALID) {
-                    if (dst != src) {
-                        g_clients[dst] = g_clients[src];
+        if (closed) {
+            if (g_clients[cidx].ch == g_server_channel) {
+                g_shutdown = true;
+                break;
+            }
+            uint32_t closed_sidx = g_clients[cidx].session_idx;
+            zx_handle_close(g_clients[cidx].ch);
+            g_clients[cidx].ch = ZX_HANDLE_INVALID;
+            g_clients[cidx].has_pending_read = false;
+            g_clients[cidx].pending_req_count = 0;
+            if (g_num_clients > 0) g_num_clients--;
+
+            /* Recycle dynamic TTY session if no remaining clients reference it */
+            if (closed_sidx >= 1 && closed_sidx < g_sessions_cap && g_sessions[closed_sidx] && g_sessions[closed_sidx]->in_use) {
+                bool any_ref = false;
+                for (uint32_t c = 0; c < g_clients_cap; ++c) {
+                    if (g_clients[c].ch != ZX_HANDLE_INVALID && g_clients[c].session_idx == closed_sidx) {
+                        any_ref = true;
+                        break;
                     }
-                    dst++;
+                }
+                if (!any_ref) {
+                    g_sessions[closed_sidx]->in_use = false;
                 }
             }
-            g_num_clients = dst;
-            pty_unlock(&g_pty);
+        } else {
+            pty_arm_client(cidx);
         }
     }
 
@@ -956,8 +1074,12 @@ int main(int argc, char** argv) {
     if (g_has_virtio_input) {
         virtio_input_teardown(&g_input_dev);
     }
+    if (g_pty_port != ZX_HANDLE_INVALID) {
+        zx_handle_close(g_pty_port);
+        g_pty_port = ZX_HANDLE_INVALID;
+    }
 
-    for (uint32_t i = 0; i < g_num_clients; i++) {
+    for (uint32_t i = 0; i < g_clients_cap; i++) {
         if (g_clients[i].ch != ZX_HANDLE_INVALID) {
             zx_handle_close(g_clients[i].ch);
         }

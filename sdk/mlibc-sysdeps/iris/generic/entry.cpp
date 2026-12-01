@@ -42,6 +42,7 @@ extern "C" void iris_set_pty_channel(zx_handle_t handle);
 extern "C" zx_handle_t iris_get_pty_channel(void);
 extern "C" void iris_set_compositor_channel(zx_handle_t handle);
 extern "C" void iris_set_system_channel(zx_handle_t handle);
+extern "C" void iris_set_net_channel(zx_handle_t handle);
 extern "C" zx_handle_t iris_get_compositor_channel(void);
 extern "C" void iris_set_cwd(const char* path);
 extern "C" void iris_set_process_handles(zx_handle_t proc, zx_handle_t thrd, zx_handle_t vmar, zx_handle_t job);
@@ -243,10 +244,12 @@ extern "C" [[noreturn]] void __iris_start(void* start_arg, void* vdso_base, int 
                 iris_fd_table_init();
 
                 bool has_ns_dir = false;
+                bool has_user0_2 = false;
                 for (uint32_t i = 0; i < act_handles; i++) {
                     if (info_table[i] == PA_HND(PA_NS_DIR, 0)) {
                         has_ns_dir = true;
-                        break;
+                    } else if (info_table[i] == PA_HND(PA_USER0, 2)) {
+                        has_user0_2 = true;
                     }
                 }
 
@@ -274,7 +277,7 @@ extern "C" [[noreturn]] void __iris_start(void* start_arg, void* vdso_base, int 
                     } else if (info == PA_HND(PA_NS_DIR, 0)) {
                         iris_set_fshost_channel(h);
                     } else if (info == PA_HND(PA_USER0, 0)) {
-                        if (has_ns_dir) {
+                        if (has_ns_dir && !has_user0_2) {
                             iris_set_pty_channel(h);
                         }
                     } else if (info == PA_HND(PA_USER0, 1)) {
@@ -283,6 +286,8 @@ extern "C" [[noreturn]] void __iris_start(void* start_arg, void* vdso_base, int 
                         }
                     } else if (info == PA_HND(PA_USER2, 1)) {
                         iris_set_system_channel(h);
+                    } else if (info == PA_HND(PA_USER2, 2)) {
+                        iris_set_net_channel(h);
                     }
                 }
 

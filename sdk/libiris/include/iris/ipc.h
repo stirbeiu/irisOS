@@ -121,6 +121,7 @@ _Static_assert(sizeof(iris_msg_hdr_t) == 24, "iris_msg_hdr_t ABI broken: must be
 #define IRIS_PROTO_COMPOSITOR 0x0004u /**< Zero-copy VMO window compositor (iris_compositor) */
 #define IRIS_PROTO_PTY        0x0005u /**< Pseudo-terminal server & signal routing (iris_pty) */
 #define IRIS_PROTO_DRIVER     0x0006u /**< Hardware driver control & device enumeration */
+#define IRIS_PROTO_NET        0x0007u /**< Ring 3 TCP/IP stack & BSD sockets (iris_netstack) */
 
 /* ==============================================================================
  * Standard Subsystem Opcodes (opcode)
@@ -135,18 +136,86 @@ _Static_assert(sizeof(iris_msg_hdr_t) == 24, "iris_msg_hdr_t ABI broken: must be
 #define IRIS_SYS_OP_REBOOT       0x0004u /**< Request system restart */
 #define IRIS_SYS_OP_GET_VERSION   0x0005u /**< Query irisOS kernel & server version info */
 #define IRIS_SYS_OP_HEARTBEAT     0x0006u /**< Watchdog heartbeat ping */
-#define IRIS_SYS_OP_SESSION_LOGIN 0x0007u /**< Notify iris_init that user session authenticated */
+#define IRIS_SYS_OP_SESSION_LOGIN 0x0007u /**< Notify iris_init that user session authenticated (optional PA_USER0(1) compositor client handle) */
 #define IRIS_SYS_OP_SESSION_LOGOUT 0x0008u/**< Request iris_init to close session apps and return to login */
+#define IRIS_SYS_OP_SPAWN_APP    0x0009u /**< Request init to spawn a session app inside session_job (optional PA_USER0(1) compositor client handle) */
+#define IRIS_SYS_OP_LIST_APPS    0x000Au /**< Query running user applications tracked by init */
+#define IRIS_SYS_OP_KILL_APP     0x000Bu /**< Terminate a running application by PID */
+#define IRIS_SYS_OP_GET_MEM_STATS 0x000Cu/**< Query kernel physical memory statistics (total/free/low threshold) */
 
 #pragma pack(push, 4)
 /**
  * @brief Payload for IRIS_SYS_OP_SESSION_LOGIN.
+ *
+ * Optional handle[0]: compositor client channel endpoint transferred to init
+ * for the initial session terminal, avoiding a reverse IPC round-trip.
  */
 typedef struct iris_sys_session_req {
     uint32_t is_guest;     /**< 1 if ephemeral Guest session, 0 if persistent user */
     char     username[64]; /**< Logged-in username (e.g. "admin", "guest") */
 } iris_sys_session_req_t;
+
+/**
+ * @brief Payload for IRIS_SYS_OP_SPAWN_APP.
+ *
+ * Optional handle[0]: compositor client channel endpoint transferred to init
+ * for the spawned session application, avoiding a reverse IPC round-trip.
+ * Reply status: ZX_OK on spawn success, or negative zx_status_t on error.
+ */
+typedef struct iris_sys_spawn_app_req {
+    char app_id[32];    /**< Application identifier / argv[0] (e.g. "terminal", "files") */
+    char bin_path[128]; /**< VFS executable path (e.g. "/System/Bin/terminal") */
+} iris_sys_spawn_app_req_t;
+
+/**
+ * @brief Entry returned by IRIS_SYS_OP_LIST_APPS.
+ */
+typedef struct iris_sys_app_info {
+    uint64_t pid;       /**< Process ID (koid) */
+    char     name[32];  /**< Display / executable short name */
+    char     path[128]; /**< Full VFS executable path */
+} iris_sys_app_info_t;
+
+/**
+ * @brief Payload for IRIS_SYS_OP_KILL_APP.
+ */
+typedef struct iris_sys_kill_app_req {
+    uint64_t pid;       /**< Target process ID to terminate */
+} iris_sys_kill_app_req_t;
+
+/**
+ * @brief Reply payload for IRIS_SYS_OP_GET_MEM_STATS.
+ */
+typedef struct iris_sys_mem_stats {
+    uint64_t total_bytes;       /**< Total physical RAM reported by kernel */
+    uint64_t free_bytes;        /**< Free physical RAM currently available */
+    uint64_t low_mem_threshold; /**< Threshold below which system warns of low memory */
+} iris_sys_mem_stats_t;
 #pragma pack(pop)
+
+/**
+ * @brief Convert an internal kernel/IPC status code into a plain-English user message.
+ *
+ * Keeps cryptic numeric status codes out of user-facing dialogs while preserving
+ * clear, actionable explanations.
+ */
+static inline const char* os_status_message(zx_status_t st) {
+    switch (st) {
+        case ZX_OK:                  return "Operation completed successfully.";
+        case ZX_ERR_NO_MEMORY:       return "Your system has run out of application memory.";
+        case ZX_ERR_NOT_FOUND:       return "The requested application or file could not be found.";
+        case ZX_ERR_ACCESS_DENIED:   return "You do not have permission to perform this action.";
+        case ZX_ERR_TIMED_OUT:       return "The request took too long to respond.";
+        case ZX_ERR_PEER_CLOSED:     return "The system service stopped responding.";
+        case ZX_ERR_INVALID_ARGS:    return "The request contained an invalid path or argument.";
+        case ZX_ERR_BAD_STATE:       return "The system is not ready to complete this action right now.";
+        case ZX_ERR_NO_RESOURCES:    return "System resources are temporarily exhausted.";
+        case ZX_ERR_ALREADY_EXISTS:  return "An item with that name already exists.";
+        case ZX_ERR_NOT_SUPPORTED:   return "This operation is not supported.";
+        case ZX_ERR_IO:              return "A storage or device input/output error occurred.";
+        default:                     return "An unexpected system error occurred.";
+    }
+}
 
 /**
  * @brief VFS Router Protocol Opcodes (IRIS_PROTO_FS)
@@ -441,6 +510,8 @@ typedef struct iris_crypt_status_resp {
 #define IRIS_COMPOSITOR_OP_OPEN_CLIENT    0x0034u /**< Request new compositor client channel endpoint */
 #define IRIS_COMPOSITOR_OP_POLL_EVENT     0x0035u /**< Poll pending keyboard or mouse input events */
 #define IRIS_COMPOSITOR_OP_SET_BOOT_STAGE 0x0036u /**< Advance Haiku-style boot splash stage (1..5), optionally attaching fshost handle */
+#define IRIS_COMPOSITOR_OP_COMMIT         0x0037u /**< Async fire-and-forget buffer swap + dirty damage notification */
+#define IRIS_COMPOSITOR_EVT_INPUT         0x0038u /**< Unsolicited push input event sent on window event_channel */
 
 #pragma pack(push, 4)
 /**
@@ -452,8 +523,9 @@ typedef struct iris_compositor_boot_stage_req {
 #pragma pack(pop)
 
 /* Window creation flags for iris_compositor_create_window_req_t::flags */
-#define IRIS_WIN_FLAG_DEFAULT      0x00000000u /**< Default opaque window surface (PIXMAN_OP_SRC) */
-#define IRIS_WIN_FLAG_TRANSLUCENT  0x00000001u /**< Premultiplied ARGB translucent surface (PIXMAN_OP_OVER) */
+#define IRIS_WIN_FLAG_DEFAULT         0x00000000u /**< Default opaque window surface (PIXMAN_OP_SRC) */
+#define IRIS_WIN_FLAG_TRANSLUCENT     0x00000001u /**< Premultiplied ARGB translucent surface (PIXMAN_OP_OVER) */
+#define IRIS_WIN_FLAG_DOUBLE_BUFFERED 0x00000002u /**< 2-buffer swapchain VMO (offset 0 and frame_size) */
 
 #pragma pack(push, 4)
 /**
@@ -493,6 +565,18 @@ typedef struct iris_compositor_damage_req {
     uint32_t w;          /**< Dirty rectangle width in pixels (0 = full window width) */
     uint32_t h;          /**< Dirty rectangle height in pixels (0 = full window height) */
 } iris_compositor_damage_req_t;
+
+/**
+ * @brief Request payload for async fire-and-forget IRIS_COMPOSITOR_OP_COMMIT.
+ */
+typedef struct iris_compositor_commit_req {
+    uint32_t window_id;  /**< Target window identifier */
+    uint32_t buffer_idx; /**< Front buffer index to present (0 or 1) */
+    uint32_t x;          /**< Dirty rectangle top-left X coordinate (client-relative) */
+    uint32_t y;          /**< Dirty rectangle top-left Y coordinate (client-relative) */
+    uint32_t w;          /**< Dirty rectangle width in pixels (0 = full window width) */
+    uint32_t h;          /**< Dirty rectangle height in pixels (0 = full window height) */
+} iris_compositor_commit_req_t;
 
 /**
  * @brief Request payload for IRIS_COMPOSITOR_OP_MOVE_WINDOW.
@@ -536,6 +620,7 @@ typedef struct iris_compositor_poll_event_resp {
 #define IRIS_PTY_OP_INJECT       0x0048u /**< Inject raw/synthetic input bytes into PTY stream */
 #define IRIS_PTY_OP_OPEN_CLIENT  0x0049u /**< Request new PTY client session channel endpoint */
 #define IRIS_PTY_OP_READ_OUTPUT  0x004Au /**< Non-blocking read of PTY console/echo output buffer */
+#define IRIS_PTY_OP_NEW_SESSION  0x004Bu /**< Allocate a new isolated TTY session (TTY1, TTY2, ...) */
 
 /* PTY Line Mode Flags */
 #define IRIS_PTY_MODE_CANONICAL  (1u << 0) /**< Canonical (cooked) mode: line buffering & backspace editing */
@@ -549,6 +634,14 @@ typedef struct iris_compositor_poll_event_resp {
 typedef struct iris_pty_read_req {
     uint32_t count; /**< Maximum number of bytes requested */
 } iris_pty_read_req_t;
+
+/**
+ * @brief Reply payload for IRIS_PTY_OP_NEW_SESSION.
+ *        Accompanied by the new isolated session channel at handles[0].
+ */
+typedef struct iris_pty_new_session_resp {
+    uint32_t tty_id; /**< Assigned TTY number (1 = TTY1, 2 = TTY2, ...) */
+} iris_pty_new_session_resp_t;
 
 /**
  * @brief Reply payload for IRIS_PTY_OP_READ (bytes immediately follow this struct).
@@ -617,10 +710,35 @@ typedef struct iris_pty_signal_req {
 #define IRIS_BLK_OP_READ         0x0051u /**< Read sector range from block device into memory */
 #define IRIS_BLK_OP_WRITE        0x0052u /**< Write sector range from memory to block device */
 #define IRIS_BLK_OP_FLUSH        0x0053u /**< Flush dirty cache buffers to non-volatile storage */
+#define IRIS_BLK_OP_ATTACH_VMO   0x0054u /**< Attach shared data VMO and return zero-copy zx_fifo_t ring */
 
 #define IRIS_GPU_OP_GET_INFO     0x0060u /**< Query framebuffer resolution, pitch, format, and shared VMO */
 #define IRIS_GPU_OP_FLUSH        0x0061u /**< Transfer damaged rectangle to host 2D resource and flush scanout */
 #define IRIS_GPU_OP_MOVE_CURSOR  0x0062u /**< Move hardware cursor on VirtIO-GPU cursorq (Queue 1) */
+#define IRIS_GPU_OP_SET_CURSOR   0x0063u /**< Upload ARGB8888 cursor sprite and bind hardware cursor resource */
+#define IRIS_GPU_OP_GET_CAPS     0x0064u /**< Query unified GPU/KMS driver capabilities (iris_gpu_caps_t) */
+
+#define IRIS_NET_DRV_OP_GET_INFO 0x0070u /**< Query NIC MAC address, MTU, and link status */
+#define IRIS_NET_DRV_OP_TX       0x0071u /**< Transmit raw Ethernet frame (one-way push) */
+#define IRIS_NET_DRV_EVT_RX      0x0072u /**< Asynchronous received Ethernet frame pushed by NIC driver */
+
+/**
+ * @brief Ring 3 TCP/IP Network Stack Opcodes (IRIS_PROTO_NET / iris_netstack)
+ */
+#define IRIS_NET_OP_OPEN_CLIENT  0x0080u /**< Allocate a dedicated per-process netstack IPC channel */
+#define IRIS_NET_OP_GET_INFO     0x0081u /**< Query active interface IPv4, netmask, gateway, DNS, MAC */
+#define IRIS_NET_OP_SOCKET       0x0082u /**< Create a TCP or UDP socket */
+#define IRIS_NET_OP_CLOSE        0x0083u /**< Close an open socket */
+#define IRIS_NET_OP_BIND         0x0084u /**< Bind socket to local IPv4 address and port */
+#define IRIS_NET_OP_LISTEN       0x0085u /**< Listen for incoming TCP connections */
+#define IRIS_NET_OP_ACCEPT       0x0086u /**< Accept an incoming TCP connection */
+#define IRIS_NET_OP_CONNECT      0x0087u /**< Connect socket to remote IPv4 address and port */
+#define IRIS_NET_OP_SEND         0x0088u /**< Send/sendto payload bytes on a socket */
+#define IRIS_NET_OP_RECV         0x0089u /**< Recv/recvfrom payload bytes from a socket */
+#define IRIS_NET_OP_SHUTDOWN     0x008Au /**< Shut down read/write half of a TCP socket */
+#define IRIS_NET_OP_SOCKNAME     0x008Bu /**< Query local (getsockname) or remote (getpeername) endpoint */
+#define IRIS_NET_OP_RESOLVE      0x008Cu /**< Resolve IPv4 hostname via lwIP DNS */
+#define IRIS_NET_OP_PING         0x008Du /**< Send ICMP Echo Request to IPv4 address and return RTT */
 
 #pragma pack(push, 4)
 /**
@@ -674,6 +792,175 @@ typedef struct iris_gpu_move_cursor_req {
     uint32_t hot_x;        /**< Cursor hotspot X offset */
     uint32_t hot_y;        /**< Cursor hotspot Y offset */
 } iris_gpu_move_cursor_req_t;
+
+/**
+ * @brief NIC hardware information returned by IRIS_NET_DRV_OP_GET_INFO.
+ */
+typedef struct iris_net_drv_info {
+    uint8_t  mac[6];       /**< 48-bit IEEE 802.3 hardware MAC address */
+    uint16_t link_up;      /**< 1 if carrier link is up, 0 if down */
+    uint32_t mtu;          /**< Maximum Transmission Unit (normally 1500) */
+    uint32_t features;     /**< Negotiated VirtIO-Net feature flags */
+} iris_net_drv_info_t;
+
+/**
+ * @brief Network stack interface status returned by IRIS_NET_OP_GET_INFO.
+ *        All IPv4 addresses are in network byte order (big-endian).
+ */
+typedef struct iris_net_info {
+    uint8_t  mac[6];       /**< Hardware MAC address */
+    uint8_t  link_up;      /**< 1 if NIC link is up */
+    uint8_t  dhcp_bound;   /**< 1 if DHCP lease is active */
+    uint32_t ipv4_addr;    /**< Assigned IPv4 address (network byte order) */
+    uint32_t ipv4_mask;    /**< IPv4 subnet mask (network byte order) */
+    uint32_t ipv4_gw;      /**< IPv4 default gateway (network byte order) */
+    uint32_t ipv4_dns;     /**< Primary IPv4 DNS server (network byte order) */
+    uint64_t rx_packets;   /**< Total Ethernet frames received */
+    uint64_t tx_packets;   /**< Total Ethernet frames transmitted */
+} iris_net_info_t;
+
+/**
+ * @brief Request payload for IRIS_NET_OP_SOCKET.
+ */
+typedef struct iris_net_socket_req {
+    uint32_t domain;       /**< Address family (AF_INET = 2) */
+    uint32_t type;         /**< Socket type (SOCK_STREAM = 1, SOCK_DGRAM = 2) */
+    uint32_t protocol;     /**< Protocol (0, IPPROTO_TCP = 6, IPPROTO_UDP = 17) */
+} iris_net_socket_req_t;
+
+/**
+ * @brief Reply payload for IRIS_NET_OP_SOCKET.
+ */
+typedef struct iris_net_socket_resp {
+    uint32_t sock_id;      /**< Server-assigned socket identifier (>= 1) */
+} iris_net_socket_resp_t;
+
+/**
+ * @brief Request payload for IRIS_NET_OP_CLOSE / IRIS_NET_OP_SHUTDOWN / IRIS_NET_OP_LISTEN.
+ */
+typedef struct iris_net_sock_ctl_req {
+    uint32_t sock_id;      /**< Socket identifier */
+    uint32_t arg;          /**< Backlog (LISTEN), how (SHUTDOWN), or 0 (CLOSE) */
+} iris_net_sock_ctl_req_t;
+
+/**
+ * @brief Request payload for IRIS_NET_OP_BIND / IRIS_NET_OP_CONNECT.
+ */
+typedef struct iris_net_addr_req {
+    uint32_t sock_id;      /**< Socket identifier */
+    uint32_t ipv4_addr;    /**< IPv4 address in network byte order */
+    uint16_t port;         /**< Port number in network byte order */
+    uint16_t flags;        /**< Optional flags (e.g. non-blocking) */
+} iris_net_addr_req_t;
+
+/**
+ * @brief Request payload for IRIS_NET_OP_ACCEPT.
+ */
+typedef struct iris_net_accept_req {
+    uint32_t sock_id;      /**< Listening socket identifier */
+    uint32_t flags;        /**< Non-blocking / accept flags */
+} iris_net_accept_req_t;
+
+/**
+ * @brief Reply payload for IRIS_NET_OP_ACCEPT and IRIS_NET_OP_SOCKNAME.
+ */
+typedef struct iris_net_addr_resp {
+    uint32_t sock_id;      /**< Accepted socket ID (ACCEPT) or queried sock_id */
+    uint32_t ipv4_addr;    /**< IPv4 address in network byte order */
+    uint16_t port;         /**< Port number in network byte order */
+    uint16_t reserved;     /**< Reserved (0) */
+} iris_net_addr_resp_t;
+
+/**
+ * @brief Request payload for IRIS_NET_OP_SEND.
+ *        `len` bytes of data immediately follow this header.
+ */
+typedef struct iris_net_send_req {
+    uint32_t sock_id;      /**< Socket identifier */
+    uint32_t len;          /**< Number of payload bytes following this struct */
+    uint32_t flags;        /**< MSG_* flags */
+    uint32_t dst_ipv4;     /**< Optional destination IPv4 (UDP sendto, network order) */
+    uint16_t dst_port;     /**< Optional destination port (UDP sendto, network order) */
+    uint16_t has_dst;      /**< 1 if dst_ipv4/dst_port are valid, 0 otherwise */
+} iris_net_send_req_t;
+
+/**
+ * @brief Reply payload for IRIS_NET_OP_SEND.
+ */
+typedef struct iris_net_send_resp {
+    uint32_t bytes_sent;   /**< Number of bytes accepted for transmission */
+} iris_net_send_resp_t;
+
+/**
+ * @brief Request payload for IRIS_NET_OP_RECV.
+ */
+typedef struct iris_net_recv_req {
+    uint32_t sock_id;      /**< Socket identifier */
+    uint32_t max_len;      /**< Maximum bytes requested */
+    uint32_t flags;        /**< MSG_* / non-blocking flags */
+} iris_net_recv_req_t;
+
+/**
+ * @brief Reply payload for IRIS_NET_OP_RECV.
+ *        `bytes_read` bytes immediately follow this struct.
+ */
+typedef struct iris_net_recv_resp {
+    uint32_t bytes_read;   /**< Number of bytes returned (0 on TCP EOF) */
+    uint32_t src_ipv4;     /**< Source IPv4 address in network byte order */
+    uint16_t src_port;     /**< Source port in network byte order */
+    uint16_t reserved;     /**< Reserved (0) */
+} iris_net_recv_resp_t;
+
+/**
+ * @brief Request payload for IRIS_NET_OP_SOCKNAME.
+ */
+typedef struct iris_net_sockname_req {
+    uint32_t sock_id;      /**< Socket identifier */
+    uint32_t peer;         /**< 0 = getsockname (local), 1 = getpeername (remote) */
+} iris_net_sockname_req_t;
+
+/**
+ * @brief Request payload for IRIS_NET_OP_RESOLVE.
+ */
+typedef struct iris_net_resolve_req {
+    char hostname[256];    /**< Null-terminated DNS hostname */
+} iris_net_resolve_req_t;
+
+/**
+ * @brief Reply payload for IRIS_NET_OP_RESOLVE.
+ */
+typedef struct iris_net_resolve_resp {
+    uint32_t ipv4_addr;    /**< Resolved IPv4 address in network byte order */
+} iris_net_resolve_resp_t;
+
+/**
+ * @brief Request payload for IRIS_NET_OP_PING.
+ */
+typedef struct iris_net_ping_req {
+    uint32_t ipv4_addr;    /**< Target IPv4 address in network byte order */
+    uint32_t timeout_ms;   /**< Timeout in milliseconds (0 = default 2000ms) */
+} iris_net_ping_req_t;
+
+/**
+ * @brief Reply payload for IRIS_NET_OP_PING.
+ */
+typedef struct iris_net_ping_resp {
+    uint32_t rtt_us;       /**< Round-trip time in microseconds */
+    uint32_t seq;          /**< ICMP echo sequence number */
+} iris_net_ping_resp_t;
+
+/**
+ * @brief GPU hardware cursor sprite upload payload for IRIS_GPU_OP_SET_CURSOR.
+ *        Followed immediately by `width * height * 4` bytes of premultiplied ARGB8888 pixels.
+ */
+typedef struct iris_gpu_set_cursor_req {
+    uint32_t width;        /**< Cursor bitmap width in pixels (1..64) */
+    uint32_t height;       /**< Cursor bitmap height in pixels (1..64) */
+    uint32_t hot_x;        /**< Cursor hotspot X offset */
+    uint32_t hot_y;        /**< Cursor hotspot Y offset */
+    uint32_t x;            /**< Initial cursor X coordinate on scanout 0 */
+    uint32_t y;            /**< Initial cursor Y coordinate on scanout 0 */
+} iris_gpu_set_cursor_req_t;
 #pragma pack(pop)
 
 /* ==============================================================================

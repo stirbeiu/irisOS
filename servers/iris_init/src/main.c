@@ -17,10 +17,12 @@
 #include <zircon/syscalls.h>
 #include <zircon/syscalls/log.h>
 #include <zircon/syscalls/object.h>
+#include <zircon/syscalls/port.h>
 #include <zircon/syscalls/system.h>
+#include <zircon/syscalls/resource.h>
 
 #ifndef ZX_IOMMU_TYPE_DUMMY
-#define ZX_IOMMU_TYPE_DUMMY 0x1u
+#define ZX_IOMMU_TYPE_DUMMY 0
 typedef struct { uint8_t reserved; } zx_iommu_desc_dummy_t;
 #endif
 
@@ -65,6 +67,7 @@ typedef struct { uint8_t reserved; } zx_iommu_desc_dummy_t;
 
 /* 4-character ANSI status tags for perfect 6-character bracket alignment */
 #define STATUS_OKAY "\033[32m OKAY \033[0m"
+#define STATUS_INFO "\033[36m INFO \033[0m"
 #define STATUS_WARN "\033[33m WARN \033[0m"
 #define STATUS_FAIL "\033[31m FAIL \033[0m"
 
@@ -77,6 +80,15 @@ static zx_handle_t g_vmar_root_self  = ZX_HANDLE_INVALID;
 static zx_handle_t g_debuglog_handle = ZX_HANDLE_INVALID;
 static uintptr_t   g_vdso_base_self  = 0;
 static const uint8_t* g_bootfs_data  = NULL;
+
+/* Sandboxed child jobs under g_root_job */
+static zx_handle_t g_job_drivers     = ZX_HANDLE_INVALID;
+static zx_handle_t g_job_servers     = ZX_HANDLE_INVALID;
+static zx_handle_t g_job_apps        = ZX_HANDLE_INVALID;
+
+/* Boot configuration extracted from kernel command line */
+static char g_iris_mode[32] = "normal";
+static char g_iris_slot[16] = "a";
 
 /* ==============================================================================
  * Freestanding 64-bit ELF & vDSO Dynamic Resolver
@@ -137,11 +149,14 @@ static zx_status_t (*g_zx_vmo_replace_as_executable)(zx_handle_t, zx_handle_t, z
 static zx_status_t (*g_zx_vmar_map)(zx_handle_t, zx_vm_option_t, uint64_t, zx_handle_t, uint64_t, uint64_t, zx_vaddr_t*) = NULL;
 static zx_status_t (*g_zx_vmar_unmap)(zx_handle_t, zx_vaddr_t, uint64_t) = NULL;
 static zx_status_t (*g_zx_vmar_allocate)(zx_handle_t, zx_vm_option_t, uint64_t, uint64_t, zx_handle_t*, zx_vaddr_t*) = NULL;
+static zx_status_t (*g_zx_job_create)(zx_handle_t, uint32_t, zx_handle_t*) = NULL;
 static zx_status_t (*g_zx_process_create)(zx_handle_t, const char*, size_t, uint32_t, zx_handle_t*, zx_handle_t*) = NULL;
 static zx_status_t (*g_zx_thread_create)(zx_handle_t, const char*, size_t, uint32_t, zx_handle_t*) = NULL;
 static zx_status_t (*g_zx_process_start)(zx_handle_t, zx_handle_t, zx_vaddr_t, zx_vaddr_t, zx_handle_t, uintptr_t) = NULL;
 static zx_status_t (*g_zx_object_wait_one)(zx_handle_t, zx_signals_t, zx_time_t, zx_signals_t*) = NULL;
-static zx_status_t (*g_zx_object_wait_many)(zx_wait_item_t*, size_t, zx_time_t) = NULL;
+static zx_status_t (*g_zx_port_create)(uint32_t, zx_handle_t*) = NULL;
+static zx_status_t (*g_zx_port_wait)(zx_handle_t, zx_time_t, zx_port_packet_t*) = NULL;
+static zx_status_t (*g_zx_object_wait_async)(zx_handle_t, zx_handle_t, uint64_t, zx_signals_t, uint32_t) = NULL;
 static zx_status_t (*g_zx_task_kill)(zx_handle_t) = NULL;
 static zx_status_t (*g_zx_system_powerctl)(zx_handle_t, uint32_t, const zx_system_powerctl_arg_t*) = NULL;
 static zx_status_t (*g_zx_nanosleep)(zx_time_t) = NULL;
@@ -149,10 +164,14 @@ static zx_time_t   (*g_zx_deadline_after)(zx_duration_t) = NULL;
 static zx_status_t (*g_zx_vmo_create_physical)(zx_handle_t, uintptr_t, size_t, zx_handle_t*) = NULL;
 static zx_status_t (*g_zx_iommu_create)(zx_handle_t, uint32_t, const void*, size_t, zx_handle_t*) = NULL;
 static zx_status_t (*g_zx_bti_create)(zx_handle_t, uint32_t, uint64_t, zx_handle_t*) = NULL;
+static zx_status_t (*g_zx_resource_create)(zx_handle_t, uint32_t, uint64_t, size_t, const char*, size_t, zx_handle_t*) = NULL;
 static zx_status_t (*g_zx_object_get_info)(zx_handle_t, uint32_t, void*, size_t, size_t*, size_t*) = NULL;
+#if defined(__x86_64__)
 static zx_status_t (*g_zx_ioports_request)(zx_handle_t, uint16_t, uint16_t) = NULL;
+#endif
 static zx_status_t (*g_zx_clock_adjust)(zx_handle_t, uint32_t, int64_t) = NULL;
 static zx_time_t   (*g_zx_clock_get_monotonic)(void) = NULL;
+static zx_status_t (*g_zx_framebuffer_get_info)(zx_handle_t, uint32_t*, uint32_t*, uint32_t*, uint32_t*) = NULL;
 
 static void vdso_init(uintptr_t base) {
     #define RESOLVE(fn) g_##fn = (void*)vdso_find(base, #fn, "_" #fn)
@@ -161,12 +180,19 @@ static void vdso_init(uintptr_t base) {
     RESOLVE(zx_debuglog_write); RESOLVE(zx_debug_write); RESOLVE(zx_vmo_create);
     RESOLVE(zx_vmo_get_size); RESOLVE(zx_vmo_write); RESOLVE(zx_vmo_replace_as_executable);
     RESOLVE(zx_vmar_map); RESOLVE(zx_vmar_unmap); RESOLVE(zx_vmar_allocate);
+    RESOLVE(zx_job_create);
     RESOLVE(zx_process_create); RESOLVE(zx_thread_create); RESOLVE(zx_process_start);
-    RESOLVE(zx_object_wait_one); RESOLVE(zx_object_wait_many); RESOLVE(zx_task_kill);
+    RESOLVE(zx_object_wait_one); RESOLVE(zx_task_kill);
+    RESOLVE(zx_port_create); RESOLVE(zx_port_wait); RESOLVE(zx_object_wait_async);
     RESOLVE(zx_system_powerctl); RESOLVE(zx_nanosleep); RESOLVE(zx_deadline_after);
     RESOLVE(zx_vmo_create_physical); RESOLVE(zx_iommu_create); RESOLVE(zx_bti_create);
+    RESOLVE(zx_resource_create);
     RESOLVE(zx_object_get_info);
-    RESOLVE(zx_ioports_request); RESOLVE(zx_clock_adjust);
+    RESOLVE(zx_framebuffer_get_info);
+#if defined(__x86_64__)
+    RESOLVE(zx_ioports_request);
+#endif
+    RESOLVE(zx_clock_adjust);
     RESOLVE(zx_clock_get_monotonic);
     #undef RESOLVE
 }
@@ -205,6 +231,63 @@ static size_t iris_strlen(const char* s) {
 static int iris_strcmp(const char* s1, const char* s2) {
     while (*s1 && (*s1 == *s2)) { s1++; s2++; }
     return *(const unsigned char*)s1 - *(const unsigned char*)s2;
+}
+
+static bool iris_starts_with(const char* s, const char* prefix) {
+    if (!s || !prefix) return false;
+    while (*prefix) {
+        if (*s != *prefix) return false;
+        s++;
+        prefix++;
+    }
+    return true;
+}
+
+static bool iris_contains(const char* s, const char* sub) {
+    if (!s || !sub || *sub == '\0') return false;
+    for (; *s; s++) {
+        const char* a = s;
+        const char* b = sub;
+        while (*a && *b && *a == *b) {
+            a++;
+            b++;
+        }
+        if (*b == '\0') return true;
+    }
+    return false;
+}
+
+static bool cmdline_get_val(const char* env_buf, size_t env_len, uint32_t env_num,
+                            const char* key, char* out, size_t out_sz) {
+    if (!env_buf || !key || !out || out_sz == 0 || env_len == 0) return false;
+    size_t key_len = iris_strlen(key);
+    size_t cursor = 0;
+    uint32_t count = 0;
+
+    while (cursor < env_len && (env_num == 0 || count < env_num)) {
+        size_t str_len = 0;
+        while ((cursor + str_len < env_len) && (env_buf[cursor + str_len] != '\0')) {
+            str_len++;
+        }
+        if (str_len > key_len && env_buf[cursor + key_len] == '=') {
+            if (iris_memcmp(&env_buf[cursor], key, key_len) == 0) {
+                const char* val = &env_buf[cursor + key_len + 1];
+                size_t val_len = str_len - (key_len + 1);
+                if (val_len >= out_sz) val_len = out_sz - 1;
+                iris_memcpy(out, val, val_len);
+                out[val_len] = '\0';
+                return true;
+            }
+        }
+        cursor += str_len + 1;
+        count++;
+    }
+    return false;
+}
+
+static void parse_kernel_cmdline(const char* env_buf, size_t env_len, uint32_t env_num) {
+    cmdline_get_val(env_buf, env_len, env_num, "iris.mode", g_iris_mode, sizeof(g_iris_mode));
+    cmdline_get_val(env_buf, env_len, env_num, "iris.slot", g_iris_slot, sizeof(g_iris_slot));
 }
 
 static void buf_putc(char* buf, size_t size, size_t* idx, char c) {
@@ -344,30 +427,53 @@ static void add_handle(zx_handle_t* hnds, uint32_t* infos, uint32_t* count, zx_h
     infos[(*count)++] = info;
 }
 
-static zx_status_t spawn_process_from_elf(const char* name, const uint8_t* elf, size_t elf_len,
+static void close_spawn_handles(const spawn_handle_t* extra, size_t num_extra) {
+    if (!extra || !g_zx_handle_close) return;
+    for (size_t i = 0; i < num_extra; ++i) {
+        if (extra[i].handle != ZX_HANDLE_INVALID) {
+            g_zx_handle_close(extra[i].handle);
+        }
+    }
+}
+
+static zx_status_t spawn_process_from_elf(zx_handle_t job, const char* name, const uint8_t* elf, size_t elf_len,
                                           int argc, const char* argv[],
                                           const spawn_handle_t* extra, size_t num_extra,
                                           zx_handle_t* out_proc) __attribute__((noinline));
-static zx_status_t spawn_process_from_elf(const char* name, const uint8_t* elf, size_t elf_len,
+static zx_status_t spawn_process_from_elf(zx_handle_t job, const char* name, const uint8_t* elf, size_t elf_len,
                                           int argc, const char* argv[],
                                           const spawn_handle_t* extra, size_t num_extra,
                                           zx_handle_t* out_proc) {
-    if (!elf || elf_len < sizeof(Elf64_Ehdr)) return ZX_ERR_INVALID_ARGS;
+    if (!name || !out_proc) {
+        close_spawn_handles(extra, num_extra);
+        return ZX_ERR_INVALID_ARGS;
+    }
+    *out_proc = ZX_HANDLE_INVALID;
+    if (!elf || elf_len < sizeof(Elf64_Ehdr)) {
+        close_spawn_handles(extra, num_extra);
+        return ZX_ERR_INVALID_ARGS;
+    }
 
     const Elf64_Ehdr* eh = (const Elf64_Ehdr*)elf;
     if (eh->e_ident[0] != 0x7f || eh->e_ident[1] != 'E' ||
         eh->e_ident[2] != 'L'  || eh->e_ident[3] != 'F') {
+        close_spawn_handles(extra, num_extra);
         return ZX_ERR_NOT_FOUND;
     }
     const Elf64_Phdr* ph = (const Elf64_Phdr*)(elf + eh->e_phoff);
 
+    zx_handle_t target_job = (job != ZX_HANDLE_INVALID) ? job : g_root_job;
     zx_handle_t proc = ZX_HANDLE_INVALID, vmar = ZX_HANDLE_INVALID, thrd = ZX_HANDLE_INVALID;
-    zx_status_t st = g_zx_process_create(g_root_job, name, (uint32_t)iris_strlen(name), 0, &proc, &vmar);
-    if (st != ZX_OK) return st;
+    zx_status_t st = g_zx_process_create(target_job, name, (uint32_t)iris_strlen(name), 0, &proc, &vmar);
+    if (st != ZX_OK) {
+        close_spawn_handles(extra, num_extra);
+        return st;
+    }
     st = g_zx_thread_create(proc, name, (uint32_t)iris_strlen(name), 0, &thrd);
     if (st != ZX_OK) {
         g_zx_handle_close(proc);
         g_zx_handle_close(vmar);
+        close_spawn_handles(extra, num_extra);
         return st;
     }
 
@@ -452,11 +558,12 @@ static zx_status_t spawn_process_from_elf(const char* name, const uint8_t* elf, 
     add_handle(hnds, infos, &nh, vmar, PA_HND(PA_VMAR_ROOT, 0), true);
     add_handle(hnds, infos, &nh, stk_vmo, PA_HND(PA_VMO_STACK, 0), true);
     add_handle(hnds, infos, &nh, g_vdso_vmo, PA_HND(PA_VMO_VDSO, 0), true);
-    add_handle(hnds, infos, &nh, g_root_job, PA_HND(PA_JOB_DEFAULT, 0), true);
+    add_handle(hnds, infos, &nh, target_job, PA_HND(PA_JOB_DEFAULT, 0), true);
     add_handle(hnds, infos, &nh, g_debuglog_handle, PA_HND(PA_FDIO_LOGGER, 0), true);
 
     bool is_daemon = (iris_strcmp(name, "virtio_blk") == 0 ||
                       iris_strcmp(name, "virtio_gpu") == 0 ||
+                      iris_strcmp(name, "gop_fb") == 0 ||
                       iris_strcmp(name, "iris_compositor") == 0 ||
                       iris_strcmp(name, "iris_crypt") == 0 ||
                       iris_strcmp(name, "iris_fshost") == 0 ||
@@ -508,12 +615,32 @@ static zx_status_t spawn_process_from_elf(const char* name, const uint8_t* elf, 
     }
 
     zx_handle_t b_tx = ZX_HANDLE_INVALID, b_rx = ZX_HANDLE_INVALID;
-    g_zx_channel_create(0, &b_tx, &b_rx);
-    g_zx_channel_write(b_tx, 0, msg, cur_off, hnds, nh);
+    st = g_zx_channel_create(0, &b_tx, &b_rx);
+    if (st != ZX_OK) {
+        g_zx_handle_close(stk_vmo);
+        g_zx_handle_close(vmar);
+        g_zx_handle_close(thrd);
+        g_zx_handle_close(proc);
+        close_spawn_handles(extra, num_extra);
+        return st;
+    }
+    st = g_zx_channel_write(b_tx, 0, msg, cur_off, hnds, nh);
     g_zx_handle_close(b_tx);
+    if (st != ZX_OK) {
+        g_zx_handle_close(b_rx);
+        g_zx_handle_close(stk_vmo);
+        g_zx_handle_close(vmar);
+        g_zx_handle_close(thrd);
+        g_zx_handle_close(proc);
+        return st;
+    }
 
     st = g_zx_process_start(proc, thrd, eh->e_entry + load_bias, sp, b_rx, vdso_base);
     g_zx_handle_close(stk_vmo); g_zx_handle_close(vmar); g_zx_handle_close(thrd);
+    if (st != ZX_OK) {
+        g_zx_handle_close(proc);
+        return st;
+    }
     if (out_proc != NULL) {
         *out_proc = proc;
     } else {
@@ -522,17 +649,93 @@ static zx_status_t spawn_process_from_elf(const char* name, const uint8_t* elf, 
     return st;
 }
 
-static zx_status_t spawn_bootfs_binary(const char* name, const char* path,
+static zx_koid_t get_handle_koid(zx_handle_t h) {
+    if (h == ZX_HANDLE_INVALID || !g_zx_object_get_info) return 0;
+    zx_info_handle_basic_t bi;
+    iris_memset(&bi, 0, sizeof(bi));
+    if (g_zx_object_get_info(h, ZX_INFO_HANDLE_BASIC, &bi, sizeof(bi), NULL, NULL) == ZX_OK) {
+        return bi.koid;
+    }
+    return 0;
+}
+
+#ifndef ZX_TASK_RETCODE_SYSCALL_KILL
+#define ZX_TASK_RETCODE_SYSCALL_KILL   (-1024LL)
+#define ZX_TASK_RETCODE_EXCEPTION_KILL (-1028LL)
+#endif
+
+static void log_proc_spawn(zx_handle_t proc, const char* path, int argc, const char* argv[]) {
+    zx_koid_t pid = get_handle_koid(proc);
+    char args_buf[128];
+    size_t pos = 0;
+    args_buf[0] = '\0';
+    for (int i = 0; i < argc && argv && argv[i] && pos + 4 < sizeof(args_buf); ++i) {
+        if (i > 0) args_buf[pos++] = ' ';
+        const char* a = argv[i];
+        for (size_t k = 0; a[k] != '\0' && pos + 2 < sizeof(args_buf); ++k) {
+            args_buf[pos++] = a[k];
+        }
+        args_buf[pos] = '\0';
+    }
+    if (args_buf[0] != '\0') {
+        log_status(STATUS_INFO, "init", "Started process %s (pid=%llu, args=[%s]).",
+                   path ? path : "?", (unsigned long long)pid, args_buf);
+    } else {
+        log_status(STATUS_INFO, "init", "Started process %s (pid=%llu).",
+                   path ? path : "?", (unsigned long long)pid);
+    }
+}
+
+static void log_proc_exit(zx_handle_t proc, zx_koid_t known_pid, const char* path) {
+    zx_koid_t pid = (known_pid != 0) ? known_pid : get_handle_koid(proc);
+    zx_info_process_t pinfo;
+    iris_memset(&pinfo, 0, sizeof(pinfo));
+    if (proc != ZX_HANDLE_INVALID && g_zx_object_get_info) {
+        g_zx_object_get_info(proc, ZX_INFO_PROCESS, &pinfo, sizeof(pinfo), NULL, NULL);
+    }
+    int64_t rc = pinfo.return_code;
+    if (rc == ZX_TASK_RETCODE_SYSCALL_KILL) {
+        log_status(STATUS_WARN, "init", "Process %s (pid=%llu) terminated by SIGKILL.",
+                   path ? path : "?", (unsigned long long)pid);
+    } else if (rc == ZX_TASK_RETCODE_EXCEPTION_KILL) {
+        log_status(STATUS_FAIL, "init", "Process %s (pid=%llu) crashed with unhandled exception.",
+                   path ? path : "?", (unsigned long long)pid);
+    } else if (rc < 0) {
+        log_status(STATUS_WARN, "init", "Process %s (pid=%llu) terminated by signal (code=%lld).",
+                   path ? path : "?", (unsigned long long)pid, (long long)rc);
+    } else if (rc != 0) {
+        log_status(STATUS_WARN, "init", "Process %s (pid=%llu) exited with status %lld.",
+                   path ? path : "?", (unsigned long long)pid, (long long)rc);
+    } else {
+        log_status(STATUS_INFO, "init", "Process %s (pid=%llu) exited cleanly.",
+                   path ? path : "?", (unsigned long long)pid);
+    }
+}
+
+static zx_status_t spawn_bootfs_binary(zx_handle_t job, const char* name, const char* path,
                                        int argc, const char* argv[],
                                        const spawn_handle_t* extra, size_t num_extra,
                                        zx_handle_t* out_proc) __attribute__((noinline));
-static zx_status_t spawn_bootfs_binary(const char* name, const char* path,
+static zx_status_t spawn_bootfs_binary(zx_handle_t job, const char* name, const char* path,
                                        int argc, const char* argv[],
                                        const spawn_handle_t* extra, size_t num_extra,
                                        zx_handle_t* out_proc) {
     uint32_t file_off = 0, file_len = 0;
-    if (!find_bootfs_entry(path, &file_off, &file_len)) return ZX_ERR_NOT_FOUND;
-    return spawn_process_from_elf(name, g_bootfs_data + file_off, (size_t)file_len, argc, argv, extra, num_extra, out_proc);
+    if (!find_bootfs_entry(path, &file_off, &file_len)) {
+        close_spawn_handles(extra, num_extra);
+        return ZX_ERR_NOT_FOUND;
+    }
+    zx_handle_t p = ZX_HANDLE_INVALID;
+    zx_status_t st = spawn_process_from_elf(job, name, g_bootfs_data + file_off, (size_t)file_len, argc, argv, extra, num_extra, &p);
+    if (st == ZX_OK) {
+        log_proc_spawn(p, path, argc, argv);
+        if (out_proc) {
+            *out_proc = p;
+        } else {
+            g_zx_handle_close(p);
+        }
+    }
+    return st;
 }
 
 static zx_status_t vfs_read_file_to_vmo(zx_handle_t fs_ch, const char* path,
@@ -546,6 +749,50 @@ static zx_status_t vfs_read_file_to_vmo(zx_handle_t fs_ch, const char* path,
     }
 
     static uint32_t s_fs_req_txid = 1000;
+
+    /* Fast path: 1-IPC cached VMO lookup via IRIS_FS_OP_GET_EXEC_VMO */
+    {
+        iris_fs_get_exec_vmo_req_t vreq;
+        iris_memset(&vreq, 0, sizeof(vreq));
+        size_t vplen = iris_strlen(path);
+        if (vplen >= sizeof(vreq.path)) vplen = sizeof(vreq.path) - 1;
+        iris_memcpy(vreq.path, path, vplen);
+        vreq.path[vplen] = '\0';
+
+        iris_msg_hdr_t vhdr;
+        iris_msg_hdr_init(&vhdr, IRIS_PROTO_FS, IRIS_FS_OP_GET_EXEC_VMO, ++s_fs_req_txid, sizeof(vreq));
+        uint8_t vtx[sizeof(iris_msg_hdr_t) + sizeof(iris_fs_get_exec_vmo_req_t)];
+        iris_memcpy(vtx, &vhdr, sizeof(vhdr));
+        iris_memcpy(vtx + sizeof(vhdr), &vreq, sizeof(vreq));
+
+        if (g_zx_channel_write(fs_ch, 0, vtx, sizeof(vtx), NULL, 0) == ZX_OK) {
+            zx_signals_t vobs = 0;
+            if (g_zx_object_wait_one(fs_ch, ZX_CHANNEL_READABLE, iris_deadline_after(ZX_SEC(5)), &vobs) == ZX_OK) {
+                uint8_t vrx[sizeof(iris_msg_hdr_t) + sizeof(iris_fs_get_exec_vmo_resp_t) + 64];
+                zx_handle_t exec_vmo = ZX_HANDLE_INVALID;
+                uint32_t vab = 0, vah = 0;
+                if (g_zx_channel_read(fs_ch, 0, vrx, &exec_vmo, sizeof(vrx), 1, &vab, &vah) == ZX_OK &&
+                    vab >= sizeof(iris_msg_hdr_t) + sizeof(iris_fs_get_exec_vmo_resp_t)) {
+                    const iris_msg_hdr_t* vrep = (const iris_msg_hdr_t*)vrx;
+                    const iris_fs_get_exec_vmo_resp_t* eresp =
+                        (const iris_fs_get_exec_vmo_resp_t*)(vrx + sizeof(iris_msg_hdr_t));
+                    if (vrep->status == ZX_OK && vah >= 1 && exec_vmo != ZX_HANDLE_INVALID && eresp->size > 0) {
+                        uint64_t map_sz = (eresp->size + PAGE_SIZE - 1u) & PAGE_MASK;
+                        zx_vaddr_t map_va = 0;
+                        if (g_zx_vmar_map(g_vmar_root_self, ZX_VM_PERM_READ, 0, exec_vmo, 0, map_sz, &map_va) == ZX_OK &&
+                            map_va != 0) {
+                            *out_vmo  = exec_vmo;
+                            *out_size = eresp->size;
+                            *out_data = (const uint8_t*)map_va;
+                            return ZX_OK;
+                        }
+                    }
+                    if (exec_vmo != ZX_HANDLE_INVALID) g_zx_handle_close(exec_vmo);
+                }
+            }
+        }
+    }
+
     iris_fs_open_req_t open_req;
     iris_memset(&open_req, 0, sizeof(open_req));
     open_req.flags = 0;
@@ -742,11 +989,11 @@ static zx_status_t vfs_write_file_from_buffer(zx_handle_t fs_ch, const char* pat
     return (bytes_written == len) ? ZX_OK : ZX_ERR_IO;
 }
 
-static zx_status_t spawn_vfs_binary(zx_handle_t fs_ch, const char* name, const char* path,
+static zx_status_t spawn_vfs_binary(zx_handle_t job, zx_handle_t fs_ch, const char* name, const char* path,
                                     int argc, const char* argv[],
                                     const spawn_handle_t* extra, size_t num_extra,
                                     zx_handle_t* out_proc) __attribute__((noinline, unused));
-static zx_status_t spawn_vfs_binary(zx_handle_t fs_ch, const char* name, const char* path,
+static zx_status_t spawn_vfs_binary(zx_handle_t job, zx_handle_t fs_ch, const char* name, const char* path,
                                     int argc, const char* argv[],
                                     const spawn_handle_t* extra, size_t num_extra,
                                     zx_handle_t* out_proc) {
@@ -754,13 +1001,25 @@ static zx_status_t spawn_vfs_binary(zx_handle_t fs_ch, const char* name, const c
     uint64_t sz = 0;
     const uint8_t* data = NULL;
     zx_status_t st = vfs_read_file_to_vmo(fs_ch, path, &vmo, &sz, &data);
-    if (st != ZX_OK) return st;
+    if (st != ZX_OK) {
+        close_spawn_handles(extra, num_extra);
+        return st;
+    }
 
-    st = spawn_process_from_elf(name, data, (size_t)sz, argc, argv, extra, num_extra, out_proc);
+    zx_handle_t p = ZX_HANDLE_INVALID;
+    st = spawn_process_from_elf(job, name, data, (size_t)sz, argc, argv, extra, num_extra, &p);
 
     uint64_t vmo_sz = (sz + PAGE_SIZE - 1u) & PAGE_MASK;
     if (g_zx_vmar_unmap) g_zx_vmar_unmap(g_vmar_root_self, (zx_vaddr_t)data, vmo_sz);
     g_zx_handle_close(vmo);
+    if (st == ZX_OK) {
+        log_proc_spawn(p, path, argc, argv);
+        if (out_proc) {
+            *out_proc = p;
+        } else {
+            g_zx_handle_close(p);
+        }
+    }
     return st;
 }
 
@@ -773,7 +1032,10 @@ static void register_blk_client(zx_handle_t blk_ch, zx_handle_t new_srv) {
 }
 
 static void register_gpu_client(zx_handle_t gpu_ch, zx_handle_t new_srv) {
-    if (gpu_ch == ZX_HANDLE_INVALID || new_srv == ZX_HANDLE_INVALID) return;
+    if (gpu_ch == ZX_HANDLE_INVALID || new_srv == ZX_HANDLE_INVALID) {
+        if (new_srv != ZX_HANDLE_INVALID && g_zx_handle_close) g_zx_handle_close(new_srv);
+        return;
+    }
     iris_msg_hdr_t req; iris_msg_hdr_init(&req, IRIS_PROTO_DRIVER, IRIS_GPU_OP_GET_INFO, 2, 0);
     g_zx_channel_write(gpu_ch, 0, &req, sizeof(req), &new_srv, 1);
     zx_signals_t obs = 0; g_zx_object_wait_one(gpu_ch, ZX_CHANNEL_READABLE, ZX_TIME_INFINITE, &obs);
@@ -818,7 +1080,7 @@ static zx_handle_t request_pty_client_channel(zx_handle_t pty_ch) {
     if (st != ZX_OK) return ZX_HANDLE_INVALID;
 
     zx_signals_t obs = 0;
-    st = g_zx_object_wait_one(pty_ch, ZX_CHANNEL_READABLE, ZX_TIME_INFINITE, &obs);
+    st = g_zx_object_wait_one(pty_ch, ZX_CHANNEL_READABLE, iris_deadline_after(ZX_SEC(5)), &obs);
     if (st != ZX_OK) return ZX_HANDLE_INVALID;
 
     uint8_t rep[sizeof(iris_msg_hdr_t) + 64];
@@ -842,13 +1104,37 @@ static zx_handle_t request_fs_client_channel(zx_handle_t fs_ch) {
     if (st != ZX_OK) return ZX_HANDLE_INVALID;
 
     zx_signals_t obs = 0;
-    st = g_zx_object_wait_one(fs_ch, ZX_CHANNEL_READABLE, ZX_TIME_INFINITE, &obs);
+    st = g_zx_object_wait_one(fs_ch, ZX_CHANNEL_READABLE, iris_deadline_after(ZX_SEC(5)), &obs);
     if (st != ZX_OK) return ZX_HANDLE_INVALID;
 
     uint8_t rep[sizeof(iris_msg_hdr_t) + 64];
     zx_handle_t cli = ZX_HANDLE_INVALID;
     uint32_t act_b = 0, act_h = 0;
     st = g_zx_channel_read(fs_ch, 0, rep, &cli, sizeof(rep), 1, &act_b, &act_h);
+    if (st != ZX_OK || act_h < 1) {
+        if (cli != ZX_HANDLE_INVALID) g_zx_handle_close(cli);
+        return ZX_HANDLE_INVALID;
+    }
+    return cli;
+}
+
+static zx_handle_t request_net_client_channel(zx_handle_t net_ch) {
+    if (net_ch == ZX_HANDLE_INVALID) return ZX_HANDLE_INVALID;
+    static uint32_t s_net_txid = 900;
+    iris_msg_hdr_t req;
+    iris_msg_hdr_init(&req, IRIS_PROTO_NET, IRIS_NET_OP_OPEN_CLIENT, ++s_net_txid, 0);
+
+    zx_status_t st = g_zx_channel_write(net_ch, 0, &req, sizeof(req), NULL, 0);
+    if (st != ZX_OK) return ZX_HANDLE_INVALID;
+
+    zx_signals_t obs = 0;
+    st = g_zx_object_wait_one(net_ch, ZX_CHANNEL_READABLE, iris_deadline_after(ZX_SEC(5)), &obs);
+    if (st != ZX_OK) return ZX_HANDLE_INVALID;
+
+    uint8_t rep[sizeof(iris_msg_hdr_t) + 64];
+    zx_handle_t cli = ZX_HANDLE_INVALID;
+    uint32_t act_b = 0, act_h = 0;
+    st = g_zx_channel_read(net_ch, 0, rep, &cli, sizeof(rep), 1, &act_b, &act_h);
     if (st != ZX_OK || act_h < 1) {
         if (cli != ZX_HANDLE_INVALID) g_zx_handle_close(cli);
         return ZX_HANDLE_INVALID;
@@ -876,28 +1162,29 @@ static zx_status_t confirm_boot_with_fshost(zx_handle_t fs_ch) {
     return rep.status;
 }
 
-static inline void rtc_outb(uint16_t port, uint8_t val) {
 #if defined(__x86_64__)
+static inline void rtc_outb(uint16_t port, uint8_t val) {
     __asm__ volatile("outb %0, %1" : : "a"(val), "Nd"(port));
-#else
-    (void)port; (void)val;
-#endif
 }
 
 static inline uint8_t rtc_inb(uint16_t port) {
-#if defined(__x86_64__)
     uint8_t ret;
     __asm__ volatile("inb %1, %0" : "=a"(ret) : "Nd"(port));
     return ret;
-#else
-    (void)port; return 0;
-#endif
 }
+#endif
 
 static void init_hardware_rtc(void) {
 #if defined(__x86_64__)
     if (!g_zx_ioports_request || !g_zx_clock_adjust || g_root_resource == ZX_HANDLE_INVALID) return;
-    if (g_zx_ioports_request(g_root_resource, 0x70, 2) != ZX_OK) return;
+    if (g_zx_ioports_request(g_root_resource, 0x70, 2) != ZX_OK) {
+        log_status(STATUS_WARN, "iris_init", "Failed to request RTC I/O ports 0x70-0x71; using fallback UTC epoch.");
+        uint64_t fallback_epoch = 1704067200ULL; /* 2024-01-01 00:00:00 UTC */
+        zx_time_t monotonic = g_zx_clock_get_monotonic ? g_zx_clock_get_monotonic() : 0;
+        int64_t offset = (int64_t)(fallback_epoch * 1000000000ULL) - (int64_t)monotonic;
+        g_zx_clock_adjust(g_root_resource, ZX_CLOCK_UTC, offset);
+        return;
+    }
 
     /* Wait if update in progress (reg A bit 7) */
     for (int i = 0; i < 1000; i++) {
@@ -905,22 +1192,39 @@ static void init_hardware_rtc(void) {
         if (!(rtc_inb(0x71) & 0x80)) break;
     }
 
-    rtc_outb(0x70, 0x00); uint8_t sec  = rtc_inb(0x71);
-    rtc_outb(0x70, 0x02); uint8_t min  = rtc_inb(0x71);
-    rtc_outb(0x70, 0x04); uint8_t hour = rtc_inb(0x71);
-    rtc_outb(0x70, 0x07); uint8_t day  = rtc_inb(0x71);
-    rtc_outb(0x70, 0x08); uint8_t mon  = rtc_inb(0x71);
-    rtc_outb(0x70, 0x09); uint8_t year = rtc_inb(0x71);
-    rtc_outb(0x70, 0x0B); uint8_t regb = rtc_inb(0x71);
+    rtc_outb(0x70, 0x00); uint8_t sec      = rtc_inb(0x71);
+    rtc_outb(0x70, 0x02); uint8_t min      = rtc_inb(0x71);
+    rtc_outb(0x70, 0x04); uint8_t raw_hour = rtc_inb(0x71);
+    rtc_outb(0x70, 0x07); uint8_t day      = rtc_inb(0x71);
+    rtc_outb(0x70, 0x08); uint8_t mon      = rtc_inb(0x71);
+    rtc_outb(0x70, 0x09); uint8_t year     = rtc_inb(0x71);
+    rtc_outb(0x70, 0x0B); uint8_t regb     = rtc_inb(0x71);
 
-    bool bcd = !(regb & 0x04);
+    bool is_24h = (regb & 0x02) != 0;
+    bool bcd    = !(regb & 0x04);
+
+    bool is_pm   = false;
+    uint8_t hour = raw_hour;
+    if (!is_24h) {
+        is_pm = (raw_hour & 0x80) != 0;
+        hour  = raw_hour & 0x7F;
+    }
+
     if (bcd) {
         sec  = ((sec >> 4) * 10) + (sec & 0x0F);
         min  = ((min >> 4) * 10) + (min & 0x0F);
-        hour = (((hour & 0x70) >> 4) * 10) + (hour & 0x0F);
+        hour = ((hour >> 4) * 10) + (hour & 0x0F);
         day  = ((day >> 4) * 10) + (day & 0x0F);
         mon  = ((mon >> 4) * 10) + (mon & 0x0F);
         year = ((year >> 4) * 10) + (year & 0x0F);
+    }
+
+    if (!is_24h) {
+        if (is_pm && hour < 12) {
+            hour += 12;
+        } else if (!is_pm && hour == 12) {
+            hour = 0;
+        }
     }
 
     uint16_t full_year = 2000 + (uint16_t)year;
@@ -942,6 +1246,14 @@ static void init_hardware_rtc(void) {
     if (day >= 1) days += (day - 1);
 
     uint64_t epoch_sec = days * 86400ULL + (uint64_t)hour * 3600ULL + (uint64_t)min * 60ULL + sec;
+
+    /* Validate sanity of decoded values; fallback to baseline if corrupted */
+    if (sec > 59 || min > 59 || hour > 23 || mon < 1 || mon > 12 || day < 1 || day > 31 || full_year > 2100) {
+        log_status(STATUS_WARN, "iris_init", "Corrupt CMOS RTC values (%04u-%02u-%02u %02u:%02u:%02u); using fallback.",
+                   full_year, mon, day, hour, min, sec);
+        epoch_sec = 1704067200ULL;
+    }
+
     zx_time_t monotonic = g_zx_clock_get_monotonic ? g_zx_clock_get_monotonic() : 0;
     int64_t offset = (int64_t)(epoch_sec * 1000000000ULL) - (int64_t)monotonic;
     g_zx_clock_adjust(g_root_resource, ZX_CLOCK_UTC, offset);
@@ -954,22 +1266,35 @@ static void init_hardware_rtc(void) {
     }
     /* QEMU ARM64 'virt' PL031 RTC MMIO base = 0x09010000, RTCDR (Unix epoch seconds) at +0x00 */
     zx_handle_t rtc_vmo = ZX_HANDLE_INVALID;
-    if (g_zx_vmo_create_physical(g_root_resource, 0x09010000ULL, 4096, &rtc_vmo) != ZX_OK) {
-        return;
-    }
-    zx_vaddr_t rtc_va = 0;
-    if (g_zx_vmar_map(g_vmar_root_self, ZX_VM_PERM_READ | ZX_VM_MAP_RANGE, 0, rtc_vmo, 0, 4096, &rtc_va) == ZX_OK &&
-        rtc_va != 0) {
-        uint32_t epoch_sec = *(volatile const uint32_t*)(rtc_va + 0x00);
-        g_zx_vmar_unmap(g_vmar_root_self, rtc_va, 4096);
-        if (epoch_sec > 0) {
-            zx_time_t monotonic = g_zx_clock_get_monotonic ? g_zx_clock_get_monotonic() : 0;
-            int64_t offset = (int64_t)((uint64_t)epoch_sec * 1000000000ULL) - (int64_t)monotonic;
-            g_zx_clock_adjust(g_root_resource, ZX_CLOCK_UTC, offset);
-            log_status(STATUS_OKAY, "iris_init", "Synchronized PL031 hardware RTC clock (UTC epoch %u).", epoch_sec);
+    zx_status_t st = g_zx_vmo_create_physical(g_root_resource, 0x09010000ULL, 4096, &rtc_vmo);
+    uint32_t epoch_sec = 0;
+
+    if (st == ZX_OK) {
+        zx_vaddr_t rtc_va = 0;
+        st = g_zx_vmar_map(g_vmar_root_self, ZX_VM_PERM_READ | ZX_VM_MAP_RANGE, 0, rtc_vmo, 0, 4096, &rtc_va);
+        if (st == ZX_OK && rtc_va != 0) {
+            epoch_sec = *(volatile const uint32_t*)(rtc_va + 0x00);
+            g_zx_vmar_unmap(g_vmar_root_self, rtc_va, 4096);
+        } else {
+            log_status(STATUS_WARN, "iris_init", "Failed to map PL031 RTC MMIO (st=%d); using fallback UTC epoch.", st);
         }
+        g_zx_handle_close(rtc_vmo);
+    } else {
+        log_status(STATUS_WARN, "iris_init", "Failed to create physical VMO for PL031 RTC (st=%d); using fallback UTC epoch.", st);
     }
-    g_zx_handle_close(rtc_vmo);
+
+    if (epoch_sec == 0) {
+        /* Baseline fallback: 2024-01-01 00:00:00 UTC (1704067200) */
+        epoch_sec = 1704067200u;
+        log_status(STATUS_WARN, "iris_init", "Defaulting hardware clock to baseline UTC epoch %u.", epoch_sec);
+    }
+
+    zx_time_t monotonic = g_zx_clock_get_monotonic ? g_zx_clock_get_monotonic() : 0;
+    int64_t offset = (int64_t)((uint64_t)epoch_sec * 1000000000ULL) - (int64_t)monotonic;
+    g_zx_clock_adjust(g_root_resource, ZX_CLOCK_UTC, offset);
+    if (epoch_sec != 1704067200u) {
+        log_status(STATUS_OKAY, "iris_init", "Synchronized PL031 hardware RTC clock (UTC epoch %u).", epoch_sec);
+    }
 #endif
 }
 
@@ -1074,8 +1399,158 @@ static void stop_process_gracefully(const char* name, zx_handle_t* proc, zx_hand
     }
 }
 
+static void kill_and_wait_job(zx_handle_t* job_ptr) {
+    if (!job_ptr || *job_ptr == ZX_HANDLE_INVALID) return;
+    zx_handle_t job = *job_ptr;
+    if (g_zx_task_kill) {
+        g_zx_task_kill(job);
+    }
+    if (g_zx_object_wait_one) {
+        zx_time_t deadline = iris_deadline_after(2000000000ULL);
+        zx_signals_t obs = 0;
+        zx_status_t wst = g_zx_object_wait_one(job, ZX_JOB_NO_PROCESSES, deadline, &obs);
+        if (wst == ZX_OK && !(obs & ZX_JOB_NO_JOBS)) {
+            g_zx_object_wait_one(job, ZX_JOB_NO_JOBS, deadline, &obs);
+        }
+    }
+    g_zx_handle_close(job);
+    *job_ptr = ZX_HANDLE_INVALID;
+}
+
+/* ==============================================================================
+ * Freestanding Dynamic Array & Zircon Port Supervision Helpers (Zero Static Caps)
+ * ============================================================================== */
+
+static zx_handle_t g_init_port = ZX_HANDLE_INVALID;
+
+static void* init_grow_array(void* old_ptr, size_t old_cap, size_t new_cap, size_t elem_size) {
+    if (!g_zx_vmo_create || !g_zx_vmar_map || !g_vmar_root_self || new_cap == 0 || elem_size == 0) {
+        return NULL;
+    }
+    size_t new_bytes = ((new_cap * elem_size) + PAGE_SIZE - 1ULL) & PAGE_MASK;
+    zx_handle_t vmo = ZX_HANDLE_INVALID;
+    if (g_zx_vmo_create(new_bytes, 0, &vmo) != ZX_OK) return NULL;
+    zx_vaddr_t va = 0;
+    zx_status_t st = g_zx_vmar_map(g_vmar_root_self, ZX_VM_PERM_READ | ZX_VM_PERM_WRITE,
+                                   0, vmo, 0, new_bytes, &va);
+    g_zx_handle_close(vmo);
+    if (st != ZX_OK) return NULL;
+
+    void* new_ptr = (void*)va;
+    iris_memset(new_ptr, 0, new_bytes);
+    if (old_ptr && old_cap > 0) {
+        size_t old_bytes = ((old_cap * elem_size) + PAGE_SIZE - 1ULL) & PAGE_MASK;
+        iris_memcpy(new_ptr, old_ptr, old_cap * elem_size);
+        if (g_zx_vmar_unmap) {
+            g_zx_vmar_unmap(g_vmar_root_self, (zx_vaddr_t)old_ptr, old_bytes);
+        }
+    }
+    return new_ptr;
+}
+
+static inline uint64_t make_port_key(uint32_t kind, uint32_t slot) {
+    return ((uint64_t)kind << 32) | (uint64_t)slot;
+}
+
+static void arm_port_wait(zx_handle_t h, uint32_t kind, uint32_t slot, zx_signals_t signals) {
+    if (g_init_port == ZX_HANDLE_INVALID || h == ZX_HANDLE_INVALID || !g_zx_object_wait_async) return;
+    g_zx_object_wait_async(h, g_init_port, make_port_key(kind, slot), signals, 0);
+}
+
+static zx_handle_t* g_sys_ctrl_srvs = NULL;
+static size_t       g_sys_ctrl_cap  = 0;
+
+typedef struct tracked_app {
+    zx_handle_t proc;
+    zx_koid_t   pid;
+    char        name[32];
+    char        path[128];
+} tracked_app_t;
+static tracked_app_t* g_tracked_apps = NULL;
+static size_t         g_tracked_apps_cap = 0;
+
+static void track_session_app(zx_handle_t proc, const char* name, const char* path) {
+    if (proc == ZX_HANDLE_INVALID) return;
+    size_t slot = g_tracked_apps_cap;
+    for (size_t i = 0; i < g_tracked_apps_cap; ++i) {
+        if (g_tracked_apps[i].proc == ZX_HANDLE_INVALID) {
+            slot = i;
+            break;
+        }
+    }
+    if (slot == g_tracked_apps_cap) {
+        size_t new_cap = (g_tracked_apps_cap == 0) ? 32 : g_tracked_apps_cap * 2;
+        tracked_app_t* grown = (tracked_app_t*)init_grow_array(
+            g_tracked_apps, g_tracked_apps_cap, new_cap, sizeof(tracked_app_t));
+        if (!grown) {
+            g_zx_handle_close(proc);
+            return;
+        }
+        g_tracked_apps = grown;
+        g_tracked_apps_cap = new_cap;
+    }
+    g_tracked_apps[slot].proc = proc;
+    g_tracked_apps[slot].pid  = get_handle_koid(proc);
+    iris_memset(g_tracked_apps[slot].name, 0, sizeof(g_tracked_apps[slot].name));
+    iris_memset(g_tracked_apps[slot].path, 0, sizeof(g_tracked_apps[slot].path));
+    if (name) {
+        for (size_t k = 0; k < sizeof(g_tracked_apps[slot].name) - 1 && name[k] != '\0'; ++k) {
+            g_tracked_apps[slot].name[k] = name[k];
+        }
+    }
+    if (path) {
+        for (size_t k = 0; k < sizeof(g_tracked_apps[slot].path) - 1 && path[k] != '\0'; ++k) {
+            g_tracked_apps[slot].path[k] = path[k];
+        }
+    }
+    arm_port_wait(proc, 8, (uint32_t)slot, ZX_PROCESS_TERMINATED);
+}
+
+static zx_handle_t create_sys_ctrl_client(void) {
+    if (!g_zx_channel_create) return ZX_HANDLE_INVALID;
+    size_t slot = g_sys_ctrl_cap;
+    for (size_t i = 0; i < g_sys_ctrl_cap; ++i) {
+        if (g_sys_ctrl_srvs[i] == ZX_HANDLE_INVALID) {
+            slot = i;
+            break;
+        }
+    }
+    if (slot == g_sys_ctrl_cap) {
+        size_t new_cap = (g_sys_ctrl_cap == 0) ? 32 : g_sys_ctrl_cap * 2;
+        zx_handle_t* grown = (zx_handle_t*)init_grow_array(
+            g_sys_ctrl_srvs, g_sys_ctrl_cap, new_cap, sizeof(zx_handle_t));
+        if (!grown) return ZX_HANDLE_INVALID;
+        g_sys_ctrl_srvs = grown;
+        g_sys_ctrl_cap = new_cap;
+    }
+    zx_handle_t srv = ZX_HANDLE_INVALID, cli = ZX_HANDLE_INVALID;
+    if (g_zx_channel_create(0, &srv, &cli) != ZX_OK) return ZX_HANDLE_INVALID;
+    g_sys_ctrl_srvs[slot] = srv;
+    arm_port_wait(srv, 0, (uint32_t)slot, ZX_CHANNEL_READABLE | ZX_CHANNEL_PEER_CLOSED);
+    return cli;
+}
+
+static bool query_kmem_stats(iris_sys_mem_stats_t* out) {
+    if (!out) return false;
+    iris_memset(out, 0, sizeof(*out));
+    if (g_root_resource == ZX_HANDLE_INVALID || !g_zx_object_get_info) return false;
+    zx_info_kmem_stats_t ks;
+    iris_memset(&ks, 0, sizeof(ks));
+    if (g_zx_object_get_info(g_root_resource, ZX_INFO_KMEM_STATS, &ks, sizeof(ks), NULL, NULL) != ZX_OK) {
+        return false;
+    }
+    out->total_bytes = ks.total_bytes;
+    out->free_bytes  = ks.free_bytes;
+    uint64_t thresh  = ks.total_bytes / 20ULL; /* 5% of physical RAM */
+    if (thresh > (24ULL * 1024ULL * 1024ULL)) thresh = 24ULL * 1024ULL * 1024ULL;
+    if (thresh < (12ULL * 1024ULL * 1024ULL)) thresh = 12ULL * 1024ULL * 1024ULL;
+    out->low_mem_threshold = thresh;
+    return true;
+}
+
 static zx_status_t spawn_compositor(zx_handle_t gpu_ch, zx_handle_t fs_ch,
                                     zx_handle_t sys_ctrl_cli,
+                                    zx_handle_t pty_ch,
                                     bool boot_splash,
                                     bool show_crash_dialog,
                                     zx_handle_t* out_comp_client,
@@ -1092,18 +1567,12 @@ static zx_status_t spawn_compositor(zx_handle_t gpu_ch, zx_handle_t fs_ch,
     zx_handle_t comp_client = ZX_HANDLE_INVALID, comp_server = ZX_HANDLE_INVALID;
     g_zx_channel_create(0, &comp_client, &comp_server);
 
-    spawn_handle_t comp_hnds[6];
+    spawn_handle_t comp_hnds[8];
     size_t num_comp_hnds = 0;
     comp_hnds[num_comp_hnds++] = (spawn_handle_t){ comp_server,  PA_HND(PA_USER0, 0) };
     comp_hnds[num_comp_hnds++] = (spawn_handle_t){ gpu_for_comp, PA_HND(PA_USER1, 0) };
     if (comp_fs_client != ZX_HANDLE_INVALID) {
         comp_hnds[num_comp_hnds++] = (spawn_handle_t){ comp_fs_client, PA_HND(PA_NS_DIR, 0) };
-    }
-    if (g_bootfs_vmo != ZX_HANDLE_INVALID) {
-        zx_handle_t bootfs_dup = ZX_HANDLE_INVALID;
-        if (g_zx_handle_duplicate(g_bootfs_vmo, ZX_RIGHT_SAME_RIGHTS, &bootfs_dup) == ZX_OK) {
-            comp_hnds[num_comp_hnds++] = (spawn_handle_t){ bootfs_dup, PA_HND(PA_VMO_BOOTFS, 0) };
-        }
     }
     if (g_root_resource != ZX_HANDLE_INVALID) {
         zx_handle_t root_res_comp = ZX_HANDLE_INVALID;
@@ -1111,11 +1580,14 @@ static zx_status_t spawn_compositor(zx_handle_t gpu_ch, zx_handle_t fs_ch,
             comp_hnds[num_comp_hnds++] = (spawn_handle_t){ root_res_comp, PA_HND(PA_RESOURCE, 0) };
         }
     }
-    if (sys_ctrl_cli != ZX_HANDLE_INVALID) {
-        zx_handle_t sys_dup = ZX_HANDLE_INVALID;
-        if (g_zx_handle_duplicate(sys_ctrl_cli, ZX_RIGHT_SAME_RIGHTS, &sys_dup) == ZX_OK) {
-            comp_hnds[num_comp_hnds++] = (spawn_handle_t){ sys_dup, PA_HND(PA_USER2, 1) };
-        }
+    (void)sys_ctrl_cli;
+    zx_handle_t comp_sys_cli = create_sys_ctrl_client();
+    if (comp_sys_cli != ZX_HANDLE_INVALID) {
+        comp_hnds[num_comp_hnds++] = (spawn_handle_t){ comp_sys_cli, PA_HND(PA_USER2, 1) };
+    }
+    zx_handle_t comp_pty_client = (pty_ch != ZX_HANDLE_INVALID) ? request_pty_client_channel(pty_ch) : ZX_HANDLE_INVALID;
+    if (comp_pty_client != ZX_HANDLE_INVALID) {
+        comp_hnds[num_comp_hnds++] = (spawn_handle_t){ comp_pty_client, PA_HND(PA_USER0, 2) };
     }
 
     const char* comp_argv[3];
@@ -1125,11 +1597,8 @@ static zx_status_t spawn_compositor(zx_handle_t gpu_ch, zx_handle_t fs_ch,
     if (show_crash_dialog) comp_argv[comp_argc++] = "--show-crash-dialog";
 
     zx_handle_t proc_comp = ZX_HANDLE_INVALID;
-    zx_status_t st = spawn_bootfs_binary("iris_compositor", "bin/iris_compositor",
-                                         comp_argc, comp_argv,
-                                         comp_hnds, num_comp_hnds, &proc_comp);
-    g_zx_handle_close(comp_server);
-    g_zx_handle_close(gpu_for_comp);
+    zx_status_t st = spawn_bootfs_binary(g_job_servers, "iris_compositor", "bin/iris_compositor",
+                                         comp_argc, comp_argv, comp_hnds, num_comp_hnds, &proc_comp);
 
     if (st == ZX_OK) {
         if (out_comp_client) *out_comp_client = comp_client;
@@ -1138,6 +1607,61 @@ static zx_status_t spawn_compositor(zx_handle_t gpu_ch, zx_handle_t fs_ch,
         if (comp_client != ZX_HANDLE_INVALID) g_zx_handle_close(comp_client);
     }
     return st;
+}
+
+static zx_status_t spawn_session_app(zx_handle_t term_job,
+                                     zx_handle_t fshost_client,
+                                     zx_handle_t pty_client,
+                                     zx_handle_t comp_client,
+                                     zx_handle_t sys_ctrl_cli,
+                                     zx_handle_t net_client,
+                                     zx_handle_t opt_comp_cli,
+                                     const char* app_id,
+                                     const char* bin_path,
+                                     bool is_guest,
+                                     const char* username,
+                                     zx_handle_t* out_proc) {
+    if (!app_id || app_id[0] == '\0' || !bin_path || bin_path[0] == '\0' || !out_proc) {
+        if (opt_comp_cli != ZX_HANDLE_INVALID && g_zx_handle_close) g_zx_handle_close(opt_comp_cli);
+        return ZX_ERR_INVALID_ARGS;
+    }
+    *out_proc = ZX_HANDLE_INVALID;
+    if (fshost_client == ZX_HANDLE_INVALID || pty_client == ZX_HANDLE_INVALID ||
+        (opt_comp_cli == ZX_HANDLE_INVALID && comp_client == ZX_HANDLE_INVALID)) {
+        if (opt_comp_cli != ZX_HANDLE_INVALID && g_zx_handle_close) g_zx_handle_close(opt_comp_cli);
+        return ZX_ERR_UNAVAILABLE;
+    }
+
+    zx_handle_t app_comp_client = (opt_comp_cli != ZX_HANDLE_INVALID)
+                                      ? opt_comp_cli
+                                      : request_compositor_client_channel(comp_client);
+    zx_handle_t app_fs_client   = request_fs_client_channel(fshost_client);
+    zx_handle_t app_pty_client  = request_pty_client_channel(pty_client);
+    zx_handle_t app_net_client  = request_net_client_channel(net_client);
+    (void)sys_ctrl_cli;
+    zx_handle_t sys_dup_app     = create_sys_ctrl_client();
+
+    spawn_handle_t app_hnds[5];
+    size_t num_app_hnds = 0;
+    if (app_fs_client != ZX_HANDLE_INVALID)   app_hnds[num_app_hnds++] = (spawn_handle_t){ app_fs_client,   PA_HND(PA_NS_DIR, 0) };
+    if (app_pty_client != ZX_HANDLE_INVALID)  app_hnds[num_app_hnds++] = (spawn_handle_t){ app_pty_client,  PA_HND(PA_USER0, 0) };
+    if (app_comp_client != ZX_HANDLE_INVALID) app_hnds[num_app_hnds++] = (spawn_handle_t){ app_comp_client, PA_HND(PA_USER0, 1) };
+    if (sys_dup_app != ZX_HANDLE_INVALID)     app_hnds[num_app_hnds++] = (spawn_handle_t){ sys_dup_app,     PA_HND(PA_USER2, 1) };
+    if (app_net_client != ZX_HANDLE_INVALID)  app_hnds[num_app_hnds++] = (spawn_handle_t){ app_net_client,  PA_HND(PA_USER2, 2) };
+
+    const char* app_argv[4];
+    int app_argc = 0;
+    app_argv[app_argc++] = app_id;
+    if (is_guest) {
+        app_argv[app_argc++] = "--guest";
+    } else if (username && username[0] != '\0') {
+        app_argv[app_argc++] = "--user";
+        app_argv[app_argc++] = username;
+    }
+    app_argv[app_argc] = NULL;
+
+    return spawn_vfs_binary(term_job, fshost_client, app_id, bin_path,
+                            app_argc, app_argv, app_hnds, num_app_hnds, out_proc);
 }
 
 /* ==============================================================================
@@ -1169,6 +1693,14 @@ __attribute__((noreturn)) void _start(void* start_arg, void* vdso_base) {
                 else if (info[i] == PA_HND(PA_VMO_VDSO, 0)) g_vdso_vmo = handles[i];
                 else if (info[i] == PA_HND(PA_VMAR_ROOT, 0)) g_vmar_root_self = handles[i];
             }
+
+            /* Extract kernel command-line environment strings */
+            if (args->environ_num > 0 && args->environ_off >= sizeof(zx_proc_args_t) &&
+                args->environ_off < act_bytes) {
+                const char* env_buf = (const char*)(msg_buf + args->environ_off);
+                size_t env_len = (size_t)(act_bytes - args->environ_off);
+                parse_kernel_cmdline(env_buf, env_len, args->environ_num);
+            }
         }
     }
     if (bootstrap_channel != ZX_HANDLE_INVALID) g_zx_handle_close(bootstrap_channel);
@@ -1191,9 +1723,40 @@ __attribute__((noreturn)) void _start(void* start_arg, void* vdso_base) {
         /* 1. Extract root capabilities from userboot */
         if (g_root_resource != ZX_HANDLE_INVALID) log_status(STATUS_OKAY, "iris_init", "Extracted Root Resource capability.");
         if (g_bootfs_vmo != ZX_HANDLE_INVALID)    log_status(STATUS_OKAY, "iris_init", "Extracted BOOTFS VMO capability.");
-        if (g_root_job != ZX_HANDLE_INVALID)      log_status(STATUS_OKAY, "iris_init", "Extracted Root Job capability.");
+        if (g_root_job != ZX_HANDLE_INVALID) {
+            log_status(STATUS_OKAY, "iris_init", "Extracted Root Job capability.");
+            if (g_zx_job_create != NULL) {
+                zx_status_t sjd = g_zx_job_create(g_root_job, 0, &g_job_drivers);
+                if (sjd == ZX_OK) {
+                    log_status(STATUS_OKAY, "iris_init", "Created sandboxed Drivers Job.");
+                } else {
+                    log_status(STATUS_FAIL, "iris_init", "Failed to create Drivers Job (%d).", sjd);
+                    g_job_drivers = g_root_job;
+                }
+                zx_status_t sjs = g_zx_job_create(g_root_job, 0, &g_job_servers);
+                if (sjs == ZX_OK) {
+                    log_status(STATUS_OKAY, "iris_init", "Created sandboxed System Servers Job.");
+                } else {
+                    log_status(STATUS_FAIL, "iris_init", "Failed to create System Servers Job (%d).", sjs);
+                    g_job_servers = g_root_job;
+                }
+                zx_status_t sja = g_zx_job_create(g_root_job, 0, &g_job_apps);
+                if (sja == ZX_OK) {
+                    log_status(STATUS_OKAY, "iris_init", "Created sandboxed Applications Job.");
+                } else {
+                    log_status(STATUS_FAIL, "iris_init", "Failed to create Applications Job (%d).", sja);
+                    g_job_apps = g_root_job;
+                }
+            } else {
+                g_job_drivers = g_root_job;
+                g_job_servers = g_root_job;
+                g_job_apps    = g_root_job;
+            }
+        }
         if (g_vdso_vmo != ZX_HANDLE_INVALID)      log_status(STATUS_OKAY, "iris_init", "Extracted vDSO VMO capability.");
         if (g_vmar_root_self != ZX_HANDLE_INVALID)log_status(STATUS_OKAY, "iris_init", "Extracted Root VMAR capability.");
+        log_status(STATUS_OKAY, "iris_init", "Parsed kernel cmdline (iris.mode=\"%s\", iris.slot=\"%s\").",
+                   g_iris_mode, g_iris_slot);
 
         /* Map BOOTFS VMO */
         uint64_t bsize = 0; g_zx_vmo_get_size(g_bootfs_vmo, &bsize);
@@ -1239,13 +1802,52 @@ __attribute__((noreturn)) void _start(void* start_arg, void* vdso_base) {
             log_status(STATUS_WARN, "iris_init", "VirtIO GPU Device not detected on PCIe bus.");
         }
 
+        virtio_pci_dev_t net_dev; iris_memset(&net_dev, 0, sizeof(net_dev));
+        bool has_net = pci_find_virtio_device(ecam_va, 16, 0x1041u, &net_dev) ||
+                       pci_find_virtio_device(ecam_va, 16, 0x1000u, &net_dev);
+        if (has_net) {
+            log_status(STATUS_OKAY, "iris_init", "Discovered VirtIO Network Device at PCI %02x:%02x.%x (Device: 0x%04x).",
+                       net_dev.bus, net_dev.dev, net_dev.func, net_dev.device_id);
+        } else {
+            log_status(STATUS_WARN, "iris_init", "VirtIO Network Device not detected; netstack will use loopback.");
+        }
+
+        bool has_gop = false;
+        uint32_t gop_format = 0, gop_width = 0, gop_height = 0, gop_stride = 0;
+        if (!has_gpu && g_zx_framebuffer_get_info != NULL) {
+            zx_status_t gst = g_zx_framebuffer_get_info(g_root_resource, &gop_format, &gop_width, &gop_height, &gop_stride);
+            if (gst == ZX_OK && gop_width > 0 && gop_height > 0) {
+                has_gop = true;
+                log_status(STATUS_OKAY, "iris_init", "Discovered UEFI GOP Framebuffer (%ux%u, stride %u, format 0x%08x).",
+                           gop_width, gop_height, gop_stride, gop_format);
+            }
+        }
+        bool has_display = has_gpu || has_gop;
+
         /* 3. Spawn core system daemons in dependency order:
-         *    virtio_blk -> virtio_gpu -> iris_crypt -> iris_pty -> [passphrase] -> iris_fshost -> iris_compositor */
+         *    iris_pty -> virtio_gpu/gop_fb -> iris_compositor -> virtio_blk -> iris_crypt -> iris_fshost */
         zx_handle_t blk_client = ZX_HANDLE_INVALID, blk_server = ZX_HANDLE_INVALID;
         g_zx_channel_create(0, &blk_client, &blk_server);
-        zx_handle_t root_res_blk = ZX_HANDLE_INVALID;
-        zx_handle_t sys_ctrl_srv = ZX_HANDLE_INVALID, sys_ctrl_cli = ZX_HANDLE_INVALID;
-        g_zx_channel_create(0, &sys_ctrl_srv, &sys_ctrl_cli);
+        zx_handle_t sys_ctrl_cli = ZX_HANDLE_INVALID;
+
+        zx_handle_t pty_client = ZX_HANDLE_INVALID, pty_server = ZX_HANDLE_INVALID;
+        zx_handle_t proc_pty = ZX_HANDLE_INVALID;
+        g_zx_channel_create(0, &pty_client, &pty_server);
+        if (!has_display) {
+            zx_handle_t root_res_pty = ZX_HANDLE_INVALID;
+            g_zx_handle_duplicate(g_root_resource, ZX_RIGHT_SAME_RIGHTS, &root_res_pty);
+            spawn_handle_t pty_hnds[] = {
+                { pty_server,   PA_HND(PA_USER0, 0) },
+                { root_res_pty, PA_HND(PA_RESOURCE, 0) }
+            };
+            spawn_bootfs_binary(g_job_servers, "iris_pty", "bin/iris_pty", 0, NULL, pty_hnds, 2, &proc_pty);
+        } else {
+            spawn_handle_t pty_hnds[] = {
+                { pty_server, PA_HND(PA_USER0, 0) }
+            };
+            spawn_bootfs_binary(g_job_servers, "iris_pty", "bin/iris_pty", 0, NULL, pty_hnds, 1, &proc_pty);
+        }
+        log_status(STATUS_OKAY, "iris_init", "Spawned Pseudo-Terminal Server (bin/iris_pty).");
 
         zx_handle_t gpu_client = ZX_HANDLE_INVALID, gpu_server = ZX_HANDLE_INVALID;
         zx_handle_t proc_gpu = ZX_HANDLE_INVALID;
@@ -1273,45 +1875,84 @@ __attribute__((noreturn)) void _start(void* start_arg, void* vdso_base) {
             gpu_hnds[num_gpu_hnds++] = (spawn_handle_t){ root_res_gpu, PA_HND(PA_RESOURCE, 0) };
             if (gpu_bti != ZX_HANDLE_INVALID) gpu_hnds[num_gpu_hnds++] = (spawn_handle_t){ gpu_bti, PA_HND(PA_USER1, 0) };
 
-            spawn_bootfs_binary("virtio_gpu", "bin/virtio_gpu", 0, NULL, gpu_hnds, num_gpu_hnds, &proc_gpu);
-            g_zx_handle_close(gpu_server);
+            spawn_bootfs_binary(g_job_drivers, "virtio_gpu", "bin/virtio_gpu", 0, NULL, gpu_hnds, num_gpu_hnds, &proc_gpu);
             log_status(STATUS_OKAY, "iris_init", "Spawned VirtIO GPU Driver (bin/virtio_gpu).");
 
-            if (spawn_compositor(gpu_client, ZX_HANDLE_INVALID, sys_ctrl_cli,
+            if (spawn_compositor(gpu_client, ZX_HANDLE_INVALID, sys_ctrl_cli, pty_client,
                                  true, false, &comp_client, &proc_comp) == ZX_OK) {
                 log_status(STATUS_OKAY, "iris_init", "Spawned Window Compositor (--boot-splash).");
                 send_compositor_boot_stage(comp_client, 1u, ZX_HANDLE_INVALID);
+                send_compositor_boot_stage(comp_client, 2u, ZX_HANDLE_INVALID);
+            }
+        } else if (has_gop) {
+            g_zx_channel_create(0, &gpu_client, &gpu_server);
+            zx_handle_t root_res_gop = ZX_HANDLE_INVALID;
+            g_zx_handle_duplicate(g_root_resource, ZX_RIGHT_SAME_RIGHTS, &root_res_gop);
+
+            spawn_handle_t gop_hnds[2];
+            size_t num_gop_hnds = 0;
+            gop_hnds[num_gop_hnds++] = (spawn_handle_t){ gpu_server,   PA_HND(PA_USER0, 0) };
+            gop_hnds[num_gop_hnds++] = (spawn_handle_t){ root_res_gop, PA_HND(PA_RESOURCE, 0) };
+
+            spawn_bootfs_binary(g_job_drivers, "gop_fb", "bin/gop_fb", 0, NULL, gop_hnds, num_gop_hnds, &proc_gpu);
+            log_status(STATUS_OKAY, "iris_init", "Spawned UEFI GOP Fallback Driver (bin/gop_fb).");
+
+            if (spawn_compositor(gpu_client, ZX_HANDLE_INVALID, sys_ctrl_cli, pty_client,
+                                 true, false, &comp_client, &proc_comp) == ZX_OK) {
+                log_status(STATUS_OKAY, "iris_init", "Spawned Window Compositor (--boot-splash) via GOP fallback.");
+                send_compositor_boot_stage(comp_client, 1u, ZX_HANDLE_INVALID);
+                send_compositor_boot_stage(comp_client, 2u, ZX_HANDLE_INVALID);
             }
         }
 
-        zx_handle_t pty_client = ZX_HANDLE_INVALID, pty_server = ZX_HANDLE_INVALID;
-        zx_handle_t proc_pty = ZX_HANDLE_INVALID;
-        g_zx_channel_create(0, &pty_client, &pty_server);
-        if (!has_gpu) {
-            zx_handle_t root_res_pty = ZX_HANDLE_INVALID;
-            g_zx_handle_duplicate(g_root_resource, ZX_RIGHT_SAME_RIGHTS, &root_res_pty);
-            spawn_handle_t pty_hnds[] = {
-                { pty_server,   PA_HND(PA_USER0, 0) },
-                { root_res_pty, PA_HND(PA_RESOURCE, 0) }
-            };
-            spawn_bootfs_binary("iris_pty", "bin/iris_pty", 0, NULL, pty_hnds, 2, &proc_pty);
-        } else {
-            spawn_handle_t pty_hnds[] = {
-                { pty_server, PA_HND(PA_USER0, 0) }
-            };
-            spawn_bootfs_binary("iris_pty", "bin/iris_pty", 0, NULL, pty_hnds, 1, &proc_pty);
+        /* Derive least-privilege BTI handle for virtio_blk using discovered PCI BDF */
+        zx_handle_t blk_bti = ZX_HANDLE_INVALID;
+        if (g_zx_iommu_create && g_zx_bti_create) {
+            zx_iommu_desc_dummy_t dummy_desc = {0};
+            zx_handle_t iommu = ZX_HANDLE_INVALID;
+            if (g_zx_iommu_create(g_root_resource, ZX_IOMMU_TYPE_DUMMY, &dummy_desc, sizeof(dummy_desc), &iommu) == ZX_OK) {
+                uint64_t bti_id = ((uint64_t)blk_dev.bus << 8) | ((uint64_t)blk_dev.dev << 3) | blk_dev.func;
+                g_zx_bti_create(iommu, 0, bti_id, &blk_bti);
+                g_zx_handle_close(iommu);
+            }
         }
-        g_zx_handle_close(pty_server);
-        log_status(STATUS_OKAY, "iris_init", "Spawned Pseudo-Terminal Server (bin/iris_pty).");
-        if (has_gpu) send_compositor_boot_stage(comp_client, 2u, ZX_HANDLE_INVALID);
 
-        g_zx_handle_duplicate(g_root_resource, ZX_RIGHT_SAME_RIGHTS, &root_res_blk);
-        spawn_handle_t blk_hnds[] = { { blk_server, PA_HND(PA_USER0, 0) }, { root_res_blk, PA_HND(PA_RESOURCE, 0) } };
+        /* Create scoped MMIO resource for virtio_blk registers (no root resource privilege) */
+        zx_handle_t blk_rsrc = ZX_HANDLE_INVALID;
+        if (g_zx_resource_create && g_root_resource != ZX_HANDLE_INVALID) {
+            zx_status_t st = g_zx_resource_create(g_root_resource, ZX_RSRC_KIND_MMIO, 0, 0x0000FFFFFFFFF000ULL, "blk_mmio", 8, &blk_rsrc);
+            if (st != ZX_OK) {
+                st = g_zx_resource_create(g_root_resource, ZX_RSRC_KIND_MMIO, 0, 0x000000FFFFFFF000ULL, "blk_mmio", 8, &blk_rsrc);
+            }
+            if (st != ZX_OK) {
+                /* On x86_64, RAM [0..512MB) is exclusively reserved by the kernel resource allocator.
+                 * Request scoped MMIO window above RAM (from 512MB to 48-bit or 40-bit physical space). */
+                st = g_zx_resource_create(g_root_resource, ZX_RSRC_KIND_MMIO, 0x20000000ULL,
+                                          0x0000FFFFFFFFF000ULL - 0x20000000ULL, "blk_mmio", 8, &blk_rsrc);
+            }
+            if (st != ZX_OK) {
+                st = g_zx_resource_create(g_root_resource, ZX_RSRC_KIND_MMIO, 0x20000000ULL,
+                                          0x000000FFFFFFF000ULL - 0x20000000ULL, "blk_mmio", 8, &blk_rsrc);
+            }
+            if (st != ZX_OK) {
+                log_status(STATUS_WARN, "iris_init", "Failed to create scoped MMIO resource for virtio_blk (status %d).", st);
+            }
+        }
+
+        spawn_handle_t blk_hnds[3];
+        size_t num_blk_hnds = 0;
+        blk_hnds[num_blk_hnds++] = (spawn_handle_t){ blk_server, PA_HND(PA_USER0, 0) };
+        if (blk_rsrc != ZX_HANDLE_INVALID) {
+            blk_hnds[num_blk_hnds++] = (spawn_handle_t){ blk_rsrc, PA_HND(PA_RESOURCE, 0) };
+        }
+        if (blk_bti != ZX_HANDLE_INVALID) {
+            blk_hnds[num_blk_hnds++] = (spawn_handle_t){ blk_bti, PA_HND(PA_USER1, 0) };
+        }
+
         zx_handle_t proc_blk = ZX_HANDLE_INVALID;
-        spawn_bootfs_binary("virtio_blk", "bin/virtio_blk", 0, NULL, blk_hnds, 2, &proc_blk);
-        g_zx_handle_close(blk_server);
+        spawn_bootfs_binary(g_job_drivers, "virtio_blk", "bin/virtio_blk", 0, NULL, blk_hnds, num_blk_hnds, &proc_blk);
         log_status(STATUS_OKAY, "iris_init", "Spawned VirtIO Block Driver (bin/virtio_blk).");
-        if (has_gpu) send_compositor_boot_stage(comp_client, 3u, ZX_HANDLE_INVALID);
+        if (has_display) send_compositor_boot_stage(comp_client, 3u, ZX_HANDLE_INVALID);
 
         zx_handle_t blk_for_crypt = ZX_HANDLE_INVALID, blk_srv_crypt = ZX_HANDLE_INVALID;
         g_zx_channel_create(0, &blk_for_crypt, &blk_srv_crypt);
@@ -1332,9 +1973,7 @@ __attribute__((noreturn)) void _start(void* start_arg, void* vdso_base) {
             { crypt_srv_for_fshost, PA_HND(PA_USER0, 1) }
         };
         zx_handle_t proc_crypt = ZX_HANDLE_INVALID;
-        spawn_bootfs_binary("iris_crypt", "bin/iris_crypt", 0, NULL, crypt_hnds, 3, &proc_crypt);
-        g_zx_handle_close(crypt_srv_for_its); g_zx_handle_close(crypt_srv_for_fshost);
-        g_zx_handle_close(blk_for_crypt);
+        spawn_bootfs_binary(g_job_servers, "iris_crypt", "bin/iris_crypt", 0, NULL, crypt_hnds, 3, &proc_crypt);
         log_status(STATUS_OKAY, "iris_init", "Spawned Storage Encryption Daemon (bin/iris_crypt).");
 
         zx_handle_t fshost_client = ZX_HANDLE_INVALID, fshost_server = ZX_HANDLE_INVALID;
@@ -1345,11 +1984,10 @@ __attribute__((noreturn)) void _start(void* start_arg, void* vdso_base) {
             { crypt_client_for_fshost, PA_HND(PA_USER2, 0) }
         };
         zx_handle_t proc_fshost = ZX_HANDLE_INVALID;
-        spawn_bootfs_binary("iris_fshost", "bin/iris_fshost", 0, NULL, fshost_hnds, 3, &proc_fshost);
-        g_zx_handle_close(fshost_server); g_zx_handle_close(blk_for_fshost); g_zx_handle_close(crypt_client_for_fshost);
+        spawn_bootfs_binary(g_job_servers, "iris_fshost", "bin/iris_fshost", 0, NULL, fshost_hnds, 3, &proc_fshost);
         log_status(STATUS_OKAY, "iris_init", "Spawned VFS Router & Filesystem Daemon (bin/iris_fshost).");
 
-        if (has_gpu) {
+        if (has_display) {
             zx_handle_t comp_fs_ch = request_fs_client_channel(fshost_client);
             send_compositor_boot_stage(comp_client, 4u, comp_fs_ch);
             send_compositor_boot_stage(comp_client, 5u, ZX_HANDLE_INVALID);
@@ -1358,196 +1996,533 @@ __attribute__((noreturn)) void _start(void* start_arg, void* vdso_base) {
         /* Confirm active A/B GPT slot boot after compositor reaches login stage */
         if (fshost_client != ZX_HANDLE_INVALID) {
             if (confirm_boot_with_fshost(fshost_client) == ZX_OK) {
-                log_status(STATUS_OKAY, "iris_init", "Confirmed active A/B GPT slot (boot_successful=1).");
+                log_status(STATUS_OKAY, "iris_init", "Confirmed active A/B GPT slot '%s' (boot_successful=1).", g_iris_slot);
             }
         }
 
+        /* Spawn VirtIO-Net PCIe Driver (if NIC present) & Ring 3 lwIP Network Stack (iris_netstack) */
+        zx_handle_t proc_net_drv = ZX_HANDLE_INVALID;
+        zx_handle_t net_drv_cli  = ZX_HANDLE_INVALID;
+        if (has_net) {
+            zx_handle_t net_drv_srv = ZX_HANDLE_INVALID;
+            g_zx_channel_create(0, &net_drv_cli, &net_drv_srv);
+
+            zx_handle_t net_bti = ZX_HANDLE_INVALID;
+            if (g_zx_iommu_create && g_zx_bti_create) {
+                zx_iommu_desc_dummy_t dummy_desc = {0};
+                zx_handle_t iommu = ZX_HANDLE_INVALID;
+                if (g_zx_iommu_create(g_root_resource, ZX_IOMMU_TYPE_DUMMY, &dummy_desc, sizeof(dummy_desc), &iommu) == ZX_OK) {
+                    uint64_t bti_id = ((uint64_t)net_dev.bus << 8) | ((uint64_t)net_dev.dev << 3) | net_dev.func;
+                    g_zx_bti_create(iommu, 0, bti_id, &net_bti);
+                    g_zx_handle_close(iommu);
+                }
+            }
+            zx_handle_t root_res_net = ZX_HANDLE_INVALID;
+            g_zx_handle_duplicate(g_root_resource, ZX_RIGHT_SAME_RIGHTS, &root_res_net);
+
+            spawn_handle_t net_drv_hnds[3];
+            size_t num_net_drv_hnds = 0;
+            net_drv_hnds[num_net_drv_hnds++] = (spawn_handle_t){ net_drv_srv,  PA_HND(PA_USER0, 0) };
+            net_drv_hnds[num_net_drv_hnds++] = (spawn_handle_t){ root_res_net, PA_HND(PA_RESOURCE, 0) };
+            if (net_bti != ZX_HANDLE_INVALID) {
+                net_drv_hnds[num_net_drv_hnds++] = (spawn_handle_t){ net_bti, PA_HND(PA_USER1, 0) };
+            }
+            if (spawn_bootfs_binary(g_job_drivers, "virtio_net", "bin/virtio_net", 0, NULL,
+                                    net_drv_hnds, num_net_drv_hnds, &proc_net_drv) == ZX_OK) {
+                log_status(STATUS_OKAY, "iris_init", "Spawned VirtIO-Net PCIe Driver (bin/virtio_net).");
+            }
+        }
+
+        zx_handle_t net_client = ZX_HANDLE_INVALID, net_server = ZX_HANDLE_INVALID;
+        zx_handle_t proc_netstack = ZX_HANDLE_INVALID;
+        g_zx_channel_create(0, &net_client, &net_server);
+        {
+            spawn_handle_t ns_hnds[2];
+            size_t num_ns_hnds = 0;
+            ns_hnds[num_ns_hnds++] = (spawn_handle_t){ net_server, PA_HND(PA_USER0, 0) };
+            if (net_drv_cli != ZX_HANDLE_INVALID) {
+                ns_hnds[num_ns_hnds++] = (spawn_handle_t){ net_drv_cli, PA_HND(PA_USER1, 0) };
+                net_drv_cli = ZX_HANDLE_INVALID;
+            }
+            if (spawn_bootfs_binary(g_job_servers, "iris_netstack", "bin/iris_netstack", 0, NULL,
+                                    ns_hnds, num_ns_hnds, &proc_netstack) == ZX_OK) {
+                log_status(STATUS_OKAY, "init", "Started network stack daemon (netd).");
+                if (has_display && comp_client != ZX_HANDLE_INVALID && net_client != ZX_HANDLE_INVALID) {
+                    zx_handle_t comp_net_ch = request_net_client_channel(net_client);
+                    if (comp_net_ch != ZX_HANDLE_INVALID) {
+                        send_compositor_boot_stage(comp_client, 6u, comp_net_ch);
+                    }
+                }
+            }
+        }
+
+        /* In headless mode (!has_display), request a PTY client channel and
+         * spawn an interactive serial console shell on iris_pty. In GUI mode,
+         * graphical /System/Bin/terminal owns iris_pty exclusively. */
+        zx_handle_t proc_headless_shell = ZX_HANDLE_INVALID;
+        if (!has_display) {
+            if (fshost_client != ZX_HANDLE_INVALID && pty_client != ZX_HANDLE_INVALID) {
+                zx_handle_t sh_pty_client = request_pty_client_channel(pty_client);
+                zx_handle_t sh_fs_client  = request_fs_client_channel(fshost_client);
+                zx_handle_t sh_net_client = request_net_client_channel(net_client);
+                zx_handle_t sh_sys_client = create_sys_ctrl_client();
+
+                spawn_handle_t sh_hnds[4];
+                size_t num_sh_hnds = 0;
+                if (sh_fs_client != ZX_HANDLE_INVALID)   sh_hnds[num_sh_hnds++] = (spawn_handle_t){ sh_fs_client,  PA_HND(PA_NS_DIR, 0) };
+                if (sh_pty_client != ZX_HANDLE_INVALID)  sh_hnds[num_sh_hnds++] = (spawn_handle_t){ sh_pty_client, PA_HND(PA_USER0, 0) };
+                if (sh_sys_client != ZX_HANDLE_INVALID)  sh_hnds[num_sh_hnds++] = (spawn_handle_t){ sh_sys_client, PA_HND(PA_USER2, 1) };
+                if (sh_net_client != ZX_HANDLE_INVALID)  sh_hnds[num_sh_hnds++] = (spawn_handle_t){ sh_net_client, PA_HND(PA_USER2, 2) };
+
+                const char* sh_argv[] = { "sh", "-i", NULL };
+                zx_status_t sh_st = spawn_vfs_binary(g_job_apps, fshost_client, "sh", "/System/Bin/sh", 2, sh_argv,
+                                                     sh_hnds, num_sh_hnds, &proc_headless_shell);
+                if (sh_st == ZX_OK) {
+                    log_status(STATUS_OKAY, "iris_init", "Spawned interactive serial console shell (/System/Bin/sh).");
+                } else {
+                    log_status(STATUS_FAIL, "iris_init", "Failed to spawn headless serial shell (status %d).", sh_st);
+                }
+            } else {
+                log_status(STATUS_FAIL, "iris_init", "Cannot spawn headless shell: fshost or pty unavailable.");
+            }
+        }
+
+        zx_handle_t session_job = ZX_HANDLE_INVALID;
         zx_handle_t proc_session_term = ZX_HANDLE_INVALID;
+        bool session_is_guest = false;
+        char session_username[64];
+        iris_memset(session_username, 0, sizeof(session_username));
 
         /* ======================================================================
-         * Phase 7: Full Service Supervision & Graceful Shutdown Loop
+         * Service Supervision & Graceful Shutdown Loop (Zircon Port — Zero Caps)
          * ====================================================================== */
-        log_status(STATUS_OKAY, "iris_init", "Supervising system services and IRIS_PROTO_SYSTEM control channel.");
+        if (g_zx_port_create && g_zx_port_create(0, &g_init_port) == ZX_OK) {
+            for (size_t sc = 0; sc < g_sys_ctrl_cap; ++sc) {
+                if (g_sys_ctrl_srvs[sc] != ZX_HANDLE_INVALID) {
+                    arm_port_wait(g_sys_ctrl_srvs[sc], 0, (uint32_t)sc, ZX_CHANNEL_READABLE | ZX_CHANNEL_PEER_CLOSED);
+                }
+            }
+            if (proc_comp != ZX_HANDLE_INVALID)           arm_port_wait(proc_comp,           1, 0, ZX_PROCESS_TERMINATED);
+            if (proc_fshost != ZX_HANDLE_INVALID)         arm_port_wait(proc_fshost,         2, 0, ZX_PROCESS_TERMINATED);
+            if (proc_crypt != ZX_HANDLE_INVALID)          arm_port_wait(proc_crypt,          3, 0, ZX_PROCESS_TERMINATED);
+            if (proc_pty != ZX_HANDLE_INVALID)            arm_port_wait(proc_pty,            4, 0, ZX_PROCESS_TERMINATED);
+            if (proc_gpu != ZX_HANDLE_INVALID)            arm_port_wait(proc_gpu,            5, 0, ZX_PROCESS_TERMINATED);
+            if (proc_blk != ZX_HANDLE_INVALID)            arm_port_wait(proc_blk,            6, 0, ZX_PROCESS_TERMINATED);
+            if (proc_headless_shell != ZX_HANDLE_INVALID) arm_port_wait(proc_headless_shell, 7, 0, ZX_PROCESS_TERMINATED);
+            for (size_t ta = 0; ta < g_tracked_apps_cap; ++ta) {
+                if (g_tracked_apps[ta].proc != ZX_HANDLE_INVALID) {
+                    arm_port_wait(g_tracked_apps[ta].proc, 8, (uint32_t)ta, ZX_PROCESS_TERMINATED);
+                }
+            }
+        }
+        log_status(STATUS_OKAY, "init", "Supervising system services and process lifecycle.");
         bool do_shutdown = false;
         bool do_reboot = false;
 
-        while (!do_shutdown && g_zx_object_wait_many != NULL) {
-            zx_wait_item_t items[8];
-            uint32_t kinds[8]; /* 0=sys_ctrl, 1=comp, 2=fshost, 3=crypt, 4=pty, 5=gpu, 6=blk */
-            size_t nitems = 0;
+        while (!do_shutdown && g_init_port != ZX_HANDLE_INVALID && g_zx_port_wait != NULL) {
+            zx_port_packet_t pkt;
+            iris_memset(&pkt, 0, sizeof(pkt));
+            if (g_zx_port_wait(g_init_port, ZX_TIME_INFINITE, &pkt) != ZX_OK) break;
 
-            if (sys_ctrl_srv != ZX_HANDLE_INVALID) {
-                items[nitems] = (zx_wait_item_t){ sys_ctrl_srv, ZX_CHANNEL_READABLE, 0 };
-                kinds[nitems++] = 0;
-            }
-            if (proc_comp != ZX_HANDLE_INVALID) {
-                items[nitems] = (zx_wait_item_t){ proc_comp, ZX_PROCESS_TERMINATED, 0 };
-                kinds[nitems++] = 1;
-            }
-            if (proc_fshost != ZX_HANDLE_INVALID) {
-                items[nitems] = (zx_wait_item_t){ proc_fshost, ZX_PROCESS_TERMINATED, 0 };
-                kinds[nitems++] = 2;
-            }
-            if (proc_crypt != ZX_HANDLE_INVALID) {
-                items[nitems] = (zx_wait_item_t){ proc_crypt, ZX_PROCESS_TERMINATED, 0 };
-                kinds[nitems++] = 3;
-            }
-            if (proc_pty != ZX_HANDLE_INVALID) {
-                items[nitems] = (zx_wait_item_t){ proc_pty, ZX_PROCESS_TERMINATED, 0 };
-                kinds[nitems++] = 4;
-            }
-            if (proc_gpu != ZX_HANDLE_INVALID) {
-                items[nitems] = (zx_wait_item_t){ proc_gpu, ZX_PROCESS_TERMINATED, 0 };
-                kinds[nitems++] = 5;
-            }
-            if (proc_blk != ZX_HANDLE_INVALID) {
-                items[nitems] = (zx_wait_item_t){ proc_blk, ZX_PROCESS_TERMINATED, 0 };
-                kinds[nitems++] = 6;
-            }
+            uint32_t kind = (uint32_t)(pkt.key >> 32);
+            uint32_t slot = (uint32_t)(pkt.key & 0xFFFFFFFFu);
+            zx_signals_t pending = pkt.signal.observed;
 
-            if (nitems == 0) break;
-            if (g_zx_object_wait_many(items, nitems, ZX_TIME_INFINITE) != ZX_OK) break;
-
-            for (size_t idx = 0; idx < nitems; ++idx) {
-                if (items[idx].pending == 0) continue;
-
-                if (kinds[idx] == 0 && (items[idx].pending & ZX_CHANNEL_READABLE)) {
-                    uint8_t msg_buf[sizeof(iris_msg_hdr_t) + sizeof(iris_sys_session_req_t)] __attribute__((aligned(8)));
+            if (kind == 0) {
+                if (slot >= g_sys_ctrl_cap || g_sys_ctrl_srvs[slot] == ZX_HANDLE_INVALID) continue;
+                zx_handle_t active_srv = g_sys_ctrl_srvs[slot];
+                if ((pending & ZX_CHANNEL_PEER_CLOSED) && !(pending & ZX_CHANNEL_READABLE)) {
+                    g_zx_handle_close(active_srv);
+                    g_sys_ctrl_srvs[slot] = ZX_HANDLE_INVALID;
+                    continue;
+                }
+                if (pending & ZX_CHANNEL_READABLE) {
+                    uint8_t msg_buf[sizeof(iris_msg_hdr_t) + 256] __attribute__((aligned(8)));
+                    zx_handle_t in_hnds[4] = { ZX_HANDLE_INVALID, ZX_HANDLE_INVALID, ZX_HANDLE_INVALID, ZX_HANDLE_INVALID };
                     uint32_t ab = 0, ah = 0;
-                    while (g_zx_channel_read(sys_ctrl_srv, 0, msg_buf, NULL, sizeof(msg_buf), 0, &ab, &ah) == ZX_OK) {
+                    while (g_zx_channel_read(active_srv, 0, msg_buf, in_hnds, sizeof(msg_buf), 4, &ab, &ah) == ZX_OK) {
                         const iris_msg_hdr_t* req = (const iris_msg_hdr_t*)msg_buf;
                         if (ab < sizeof(iris_msg_hdr_t) || !iris_msg_hdr_is_valid(req, IRIS_PROTO_SYSTEM)) {
+                            for (uint32_t hi = 0; hi < ah && hi < 4u; ++hi) {
+                                if (in_hnds[hi] != ZX_HANDLE_INVALID) g_zx_handle_close(in_hnds[hi]);
+                                in_hnds[hi] = ZX_HANDLE_INVALID;
+                            }
+                            ah = 0;
                             continue;
                         }
                         if (req->opcode == IRIS_SYS_OP_SHUTDOWN || req->opcode == IRIS_SYS_OP_REBOOT) {
+                            for (uint32_t hi = 0; hi < ah && hi < 4u; ++hi) {
+                                if (in_hnds[hi] != ZX_HANDLE_INVALID) g_zx_handle_close(in_hnds[hi]);
+                                in_hnds[hi] = ZX_HANDLE_INVALID;
+                            }
                             do_shutdown = true;
                             do_reboot = (req->opcode == IRIS_SYS_OP_REBOOT);
                             iris_msg_hdr_t rep;
                             iris_msg_hdr_init_reply(&rep, req, ZX_OK, 0);
-                            g_zx_channel_write(sys_ctrl_srv, 0, &rep, sizeof(rep), NULL, 0);
+                            g_zx_channel_write(active_srv, 0, &rep, sizeof(rep), NULL, 0);
                             break;
                         } else if (req->opcode == IRIS_SYS_OP_SESSION_LOGIN) {
+                            zx_handle_t opt_comp_cli = (ah >= 1u) ? in_hnds[0] : ZX_HANDLE_INVALID;
+                            for (uint32_t hi = 1u; hi < ah && hi < 4u; ++hi) {
+                                if (in_hnds[hi] != ZX_HANDLE_INVALID) g_zx_handle_close(in_hnds[hi]);
+                            }
+                            for (uint32_t hi = 0; hi < 4u; ++hi) in_hnds[hi] = ZX_HANDLE_INVALID;
+                            ah = 0;
+
+                            bool is_guest = false;
+                            char safe_username[64];
+                            iris_memset(safe_username, 0, sizeof(safe_username));
+                            if (ab >= sizeof(iris_msg_hdr_t) + sizeof(iris_sys_session_req_t) &&
+                                req->payload_len >= sizeof(iris_sys_session_req_t)) {
+                                const iris_sys_session_req_t* sreq =
+                                    (const iris_sys_session_req_t*)(msg_buf + sizeof(iris_msg_hdr_t));
+                                is_guest = (sreq->is_guest != 0);
+                                for (size_t u = 0; u < sizeof(sreq->username) && u < sizeof(safe_username) - 1; ++u) {
+                                    safe_username[u] = sreq->username[u];
+                                    if (sreq->username[u] == '\0') break;
+                                }
+                            }
+                            if (safe_username[0] == '\0' || safe_username[0] == '-' ||
+                                iris_strcmp(safe_username, ".") == 0 || iris_strcmp(safe_username, "..") == 0 ||
+                                iris_contains(safe_username, "/") || iris_contains(safe_username, "\\") ||
+                                iris_contains(safe_username, "..")) {
+                                safe_username[0] = 'a'; safe_username[1] = 'd'; safe_username[2] = 'm';
+                                safe_username[3] = 'i'; safe_username[4] = 'n'; safe_username[5] = '\0';
+                            }
+
                             if (proc_session_term != ZX_HANDLE_INVALID) {
                                 stop_process_gracefully("terminal", &proc_session_term, NULL, true);
                             }
-                            if (has_gpu && comp_client != ZX_HANDLE_INVALID && pty_client != ZX_HANDLE_INVALID) {
-                                zx_handle_t term_fs_client   = request_fs_client_channel(fshost_client);
-                                zx_handle_t term_pty_client  = request_pty_client_channel(pty_client);
-                                zx_handle_t term_comp_client = request_compositor_client_channel(comp_client);
-                                zx_handle_t sys_dup_term     = ZX_HANDLE_INVALID;
-                                if (sys_ctrl_cli != ZX_HANDLE_INVALID) {
-                                    g_zx_handle_duplicate(sys_ctrl_cli, ZX_RIGHT_SAME_RIGHTS, &sys_dup_term);
+                            kill_and_wait_job(&session_job);
+
+                            session_is_guest = is_guest;
+                            iris_memset(session_username, 0, sizeof(session_username));
+                            iris_memcpy(session_username, safe_username, sizeof(session_username));
+
+                            if (g_zx_job_create && g_job_apps != ZX_HANDLE_INVALID) {
+                                zx_status_t jst = g_zx_job_create(g_job_apps, 0, &session_job);
+                                if (jst != ZX_OK) session_job = ZX_HANDLE_INVALID;
+                            }
+                            zx_handle_t term_job = (session_job != ZX_HANDLE_INVALID) ? session_job : g_job_apps;
+
+                            if (has_display && pty_client != ZX_HANDLE_INVALID &&
+                                (opt_comp_cli != ZX_HANDLE_INVALID || comp_client != ZX_HANDLE_INVALID)) {
+                                zx_handle_t spawned_term = ZX_HANDLE_INVALID;
+                                zx_status_t tst = spawn_session_app(term_job, fshost_client, pty_client, comp_client, sys_ctrl_cli,
+                                                                    net_client, opt_comp_cli, "terminal", "/System/Bin/terminal",
+                                                                    session_is_guest, session_username, &spawned_term);
+                                if (tst == ZX_OK) {
+                                    track_session_app(spawned_term, "Terminal", "/System/Bin/terminal");
+                                    log_status(STATUS_OKAY, "init", "Started session terminal (user=%s).",
+                                               session_is_guest ? "guest" : session_username);
+                                } else {
+                                    if (spawned_term != ZX_HANDLE_INVALID) g_zx_handle_close(spawned_term);
+                                    log_status(STATUS_FAIL, "init", "Failed to start /System/Bin/terminal (status=%d).", tst);
                                 }
-                                spawn_handle_t term_hnds[4];
-                                size_t num_term_hnds = 0;
-                                if (term_fs_client != ZX_HANDLE_INVALID)   term_hnds[num_term_hnds++] = (spawn_handle_t){ term_fs_client,   PA_HND(PA_NS_DIR, 0) };
-                                if (term_pty_client != ZX_HANDLE_INVALID)  term_hnds[num_term_hnds++] = (spawn_handle_t){ term_pty_client,  PA_HND(PA_USER0, 0) };
-                                if (term_comp_client != ZX_HANDLE_INVALID) term_hnds[num_term_hnds++] = (spawn_handle_t){ term_comp_client, PA_HND(PA_USER0, 1) };
-                                if (sys_dup_term != ZX_HANDLE_INVALID)     term_hnds[num_term_hnds++] = (spawn_handle_t){ sys_dup_term,     PA_HND(PA_USER2, 1) };
-                                if (spawn_vfs_binary(fshost_client, "terminal", "/System/Bin/terminal", 0, NULL,
-                                                     term_hnds, num_term_hnds, &proc_session_term) == ZX_OK) {
-                                    log_status(STATUS_OKAY, "iris_init", "Spawned session terminal (/System/Bin/terminal).");
-                                }
+                            } else if (opt_comp_cli != ZX_HANDLE_INVALID) {
+                                g_zx_handle_close(opt_comp_cli);
                             }
                             iris_msg_hdr_t rep;
                             iris_msg_hdr_init_reply(&rep, req, ZX_OK, 0);
-                            g_zx_channel_write(sys_ctrl_srv, 0, &rep, sizeof(rep), NULL, 0);
+                            g_zx_channel_write(active_srv, 0, &rep, sizeof(rep), NULL, 0);
+                        } else if (req->opcode == IRIS_SYS_OP_SPAWN_APP) {
+                            zx_handle_t opt_comp_cli = (ah >= 1u) ? in_hnds[0] : ZX_HANDLE_INVALID;
+                            for (uint32_t hi = 1u; hi < ah && hi < 4u; ++hi) {
+                                if (in_hnds[hi] != ZX_HANDLE_INVALID) g_zx_handle_close(in_hnds[hi]);
+                            }
+                            for (uint32_t hi = 0; hi < 4u; ++hi) in_hnds[hi] = ZX_HANDLE_INVALID;
+                            ah = 0;
+
+                            zx_status_t spawn_st = ZX_ERR_INVALID_ARGS;
+                            zx_handle_t target_job = (session_job != ZX_HANDLE_INVALID) ? session_job : g_job_apps;
+                            iris_sys_mem_stats_t mem_stats;
+                            bool low_mem = query_kmem_stats(&mem_stats) &&
+                                           (mem_stats.free_bytes < mem_stats.low_mem_threshold);
+
+                            if (ab < sizeof(iris_msg_hdr_t) + sizeof(iris_sys_spawn_app_req_t) ||
+                                req->payload_len < sizeof(iris_sys_spawn_app_req_t)) {
+                                if (opt_comp_cli != ZX_HANDLE_INVALID) g_zx_handle_close(opt_comp_cli);
+                            } else if (low_mem) {
+                                if (opt_comp_cli != ZX_HANDLE_INVALID) g_zx_handle_close(opt_comp_cli);
+                                spawn_st = ZX_ERR_NO_MEMORY;
+                                log_status(STATUS_WARN, "init", "Low memory (%llu MB free) — blocking new app launch.",
+                                           (unsigned long long)(mem_stats.free_bytes / (1024ULL * 1024ULL)));
+                            } else if (target_job == ZX_HANDLE_INVALID) {
+                                if (opt_comp_cli != ZX_HANDLE_INVALID) g_zx_handle_close(opt_comp_cli);
+                                spawn_st = ZX_ERR_BAD_STATE;
+                                log_status(STATUS_FAIL, "init", "Cannot start app: no valid session job handle.");
+                            } else {
+                                const iris_sys_spawn_app_req_t* sreq =
+                                    (const iris_sys_spawn_app_req_t*)(msg_buf + sizeof(iris_msg_hdr_t));
+                                char safe_app_id[32];
+                                char safe_bin_path[128];
+                                iris_memset(safe_app_id, 0, sizeof(safe_app_id));
+                                iris_memset(safe_bin_path, 0, sizeof(safe_bin_path));
+                                for (size_t k = 0; k < sizeof(sreq->app_id) && k < sizeof(safe_app_id) - 1; ++k) {
+                                    safe_app_id[k] = sreq->app_id[k];
+                                    if (sreq->app_id[k] == '\0') break;
+                                }
+                                for (size_t k = 0; k < sizeof(sreq->bin_path) && k < sizeof(safe_bin_path) - 1; ++k) {
+                                    safe_bin_path[k] = sreq->bin_path[k];
+                                    if (sreq->bin_path[k] == '\0') break;
+                                }
+
+                                bool path_ok = (safe_app_id[0] != '\0') &&
+                                               (iris_starts_with(safe_bin_path, "/System/Bin/") ||
+                                                iris_starts_with(safe_bin_path, "/Applications/")) &&
+                                               !iris_contains(safe_bin_path, "..") &&
+                                               !iris_contains(safe_bin_path, "\\");
+                                if (!path_ok) {
+                                    if (opt_comp_cli != ZX_HANDLE_INVALID) g_zx_handle_close(opt_comp_cli);
+                                    spawn_st = ZX_ERR_INVALID_ARGS;
+                                } else {
+                                    zx_handle_t spawned_proc = ZX_HANDLE_INVALID;
+                                    spawn_st = spawn_session_app(target_job, fshost_client, pty_client, comp_client,
+                                                                 sys_ctrl_cli, net_client, opt_comp_cli, safe_app_id, safe_bin_path,
+                                                                 session_is_guest, session_username, &spawned_proc);
+                                    if (spawn_st == ZX_OK) {
+                                        track_session_app(spawned_proc, safe_app_id, safe_bin_path);
+                                    } else {
+                                        if (spawned_proc != ZX_HANDLE_INVALID) g_zx_handle_close(spawned_proc);
+                                        log_status(STATUS_FAIL, "init", "Failed to start %s (%s, status=%d).",
+                                                   safe_app_id, safe_bin_path, spawn_st);
+                                    }
+                                }
+                            }
+                            iris_msg_hdr_t rep;
+                            iris_msg_hdr_init_reply(&rep, req, spawn_st, 0);
+                            g_zx_channel_write(active_srv, 0, &rep, sizeof(rep), NULL, 0);
+                        } else if (req->opcode == IRIS_SYS_OP_LIST_APPS) {
+                            for (uint32_t hi = 0; hi < ah && hi < 4u; ++hi) {
+                                if (in_hnds[hi] != ZX_HANDLE_INVALID) g_zx_handle_close(in_hnds[hi]);
+                                in_hnds[hi] = ZX_HANDLE_INVALID;
+                            }
+                            ah = 0;
+                            uint8_t rep_buf[sizeof(iris_msg_hdr_t) + 32 * sizeof(iris_sys_app_info_t)] __attribute__((aligned(8)));
+                            iris_sys_app_info_t* out_list = (iris_sys_app_info_t*)(rep_buf + sizeof(iris_msg_hdr_t));
+                            uint32_t count = 0;
+                            for (size_t ta = 0; ta < g_tracked_apps_cap && count < 32u; ++ta) {
+                                if (g_tracked_apps[ta].proc != ZX_HANDLE_INVALID) {
+                                    out_list[count].pid = g_tracked_apps[ta].pid;
+                                    iris_memcpy(out_list[count].name, g_tracked_apps[ta].name, sizeof(out_list[count].name));
+                                    iris_memcpy(out_list[count].path, g_tracked_apps[ta].path, sizeof(out_list[count].path));
+                                    count++;
+                                }
+                            }
+                            uint32_t plen = count * (uint32_t)sizeof(iris_sys_app_info_t);
+                            iris_msg_hdr_init_reply((iris_msg_hdr_t*)rep_buf, req, ZX_OK, plen);
+                            g_zx_channel_write(active_srv, 0, rep_buf, (uint32_t)(sizeof(iris_msg_hdr_t) + plen), NULL, 0);
+                        } else if (req->opcode == IRIS_SYS_OP_KILL_APP) {
+                            for (uint32_t hi = 0; hi < ah && hi < 4u; ++hi) {
+                                if (in_hnds[hi] != ZX_HANDLE_INVALID) g_zx_handle_close(in_hnds[hi]);
+                                in_hnds[hi] = ZX_HANDLE_INVALID;
+                            }
+                            ah = 0;
+                            zx_status_t kst = ZX_ERR_NOT_FOUND;
+                            if (ab >= sizeof(iris_msg_hdr_t) + sizeof(iris_sys_kill_app_req_t)) {
+                                const iris_sys_kill_app_req_t* kreq =
+                                    (const iris_sys_kill_app_req_t*)(msg_buf + sizeof(iris_msg_hdr_t));
+                                for (size_t ta = 0; ta < g_tracked_apps_cap; ++ta) {
+                                    if (g_tracked_apps[ta].proc != ZX_HANDLE_INVALID && g_tracked_apps[ta].pid == kreq->pid) {
+                                        kst = g_zx_task_kill ? g_zx_task_kill(g_tracked_apps[ta].proc) : ZX_ERR_NOT_SUPPORTED;
+                                        break;
+                                    }
+                                }
+                            }
+                            iris_msg_hdr_t rep;
+                            iris_msg_hdr_init_reply(&rep, req, kst, 0);
+                            g_zx_channel_write(active_srv, 0, &rep, sizeof(rep), NULL, 0);
+                        } else if (req->opcode == IRIS_SYS_OP_GET_MEM_STATS) {
+                            for (uint32_t hi = 0; hi < ah && hi < 4u; ++hi) {
+                                if (in_hnds[hi] != ZX_HANDLE_INVALID) g_zx_handle_close(in_hnds[hi]);
+                                in_hnds[hi] = ZX_HANDLE_INVALID;
+                            }
+                            ah = 0;
+                            uint8_t rep_buf[sizeof(iris_msg_hdr_t) + sizeof(iris_sys_mem_stats_t)] __attribute__((aligned(8)));
+                            iris_sys_mem_stats_t* ms = (iris_sys_mem_stats_t*)(rep_buf + sizeof(iris_msg_hdr_t));
+                            zx_status_t mst = query_kmem_stats(ms) ? ZX_OK : ZX_ERR_NOT_SUPPORTED;
+                            iris_msg_hdr_init_reply((iris_msg_hdr_t*)rep_buf, req, mst,
+                                                    (mst == ZX_OK) ? (uint32_t)sizeof(iris_sys_mem_stats_t) : 0u);
+                            g_zx_channel_write(active_srv, 0, rep_buf,
+                                               (uint32_t)(sizeof(iris_msg_hdr_t) + ((mst == ZX_OK) ? sizeof(iris_sys_mem_stats_t) : 0u)),
+                                               NULL, 0);
                         } else if (req->opcode == IRIS_SYS_OP_SESSION_LOGOUT) {
+                            for (uint32_t hi = 0; hi < ah && hi < 4u; ++hi) {
+                                if (in_hnds[hi] != ZX_HANDLE_INVALID) g_zx_handle_close(in_hnds[hi]);
+                                in_hnds[hi] = ZX_HANDLE_INVALID;
+                            }
+                            ah = 0;
                             if (proc_session_term != ZX_HANDLE_INVALID) {
                                 stop_process_gracefully("terminal", &proc_session_term, NULL, true);
                             }
+                            if (session_job != ZX_HANDLE_INVALID) {
+                                kill_and_wait_job(&session_job);
+                                log_status(STATUS_OKAY, "init", "Terminated session processes on logout.");
+                            }
+                            session_is_guest = false;
+                            iris_memset(session_username, 0, sizeof(session_username));
                             send_fshost_user_logout(fshost_client);
                             iris_msg_hdr_t rep;
                             iris_msg_hdr_init_reply(&rep, req, ZX_OK, 0);
-                            g_zx_channel_write(sys_ctrl_srv, 0, &rep, sizeof(rep), NULL, 0);
+                            g_zx_channel_write(active_srv, 0, &rep, sizeof(rep), NULL, 0);
                         } else if (req->opcode == IRIS_SYS_OP_PING) {
+                            for (uint32_t hi = 0; hi < ah && hi < 4u; ++hi) {
+                                if (in_hnds[hi] != ZX_HANDLE_INVALID) g_zx_handle_close(in_hnds[hi]);
+                                in_hnds[hi] = ZX_HANDLE_INVALID;
+                            }
+                            ah = 0;
                             iris_msg_hdr_t rep;
                             iris_msg_hdr_init(&rep, IRIS_PROTO_SYSTEM, IRIS_SYS_OP_PONG, req->txid, 0);
-                            g_zx_channel_write(sys_ctrl_srv, 0, &rep, sizeof(rep), NULL, 0);
+                            g_zx_channel_write(active_srv, 0, &rep, sizeof(rep), NULL, 0);
                         } else if (req->opcode == IRIS_SYS_OP_GET_VERSION) {
+                            for (uint32_t hi = 0; hi < ah && hi < 4u; ++hi) {
+                                if (in_hnds[hi] != ZX_HANDLE_INVALID) g_zx_handle_close(in_hnds[hi]);
+                                in_hnds[hi] = ZX_HANDLE_INVALID;
+                            }
+                            ah = 0;
                             iris_msg_hdr_t rep;
                             iris_msg_hdr_init_reply(&rep, req, ZX_OK, 0);
-                            g_zx_channel_write(sys_ctrl_srv, 0, &rep, sizeof(rep), NULL, 0);
+                            g_zx_channel_write(active_srv, 0, &rep, sizeof(rep), NULL, 0);
+                        } else {
+                            for (uint32_t hi = 0; hi < ah && hi < 4u; ++hi) {
+                                if (in_hnds[hi] != ZX_HANDLE_INVALID) g_zx_handle_close(in_hnds[hi]);
+                                in_hnds[hi] = ZX_HANDLE_INVALID;
+                            }
+                            ah = 0;
                         }
                     }
-                } else if (kinds[idx] == 1 && (items[idx].pending & ZX_PROCESS_TERMINATED)) {
-                    zx_info_process_t pinfo;
-                    iris_memset(&pinfo, 0, sizeof(pinfo));
-                    if (g_zx_object_get_info) {
-                        g_zx_object_get_info(proc_comp, ZX_INFO_PROCESS, &pinfo, sizeof(pinfo), NULL, NULL);
-                    }
-                    g_zx_handle_close(proc_comp);
-                    proc_comp = ZX_HANDLE_INVALID;
-                    if (comp_client != ZX_HANDLE_INVALID) {
-                        g_zx_handle_close(comp_client);
-                        comp_client = ZX_HANDLE_INVALID;
-                    }
+                }
+                if (pending & ZX_CHANNEL_PEER_CLOSED) {
+                    g_zx_handle_close(active_srv);
+                    g_sys_ctrl_srvs[slot] = ZX_HANDLE_INVALID;
+                } else if (!do_shutdown) {
+                    arm_port_wait(active_srv, 0, slot, ZX_CHANNEL_READABLE | ZX_CHANNEL_PEER_CLOSED);
+                }
+            } else if (kind == 8 && (pending & ZX_PROCESS_TERMINATED)) {
+                if (slot < g_tracked_apps_cap && g_tracked_apps[slot].proc != ZX_HANDLE_INVALID) {
+                    log_proc_exit(g_tracked_apps[slot].proc, g_tracked_apps[slot].pid, g_tracked_apps[slot].path);
+                    g_zx_handle_close(g_tracked_apps[slot].proc);
+                    g_tracked_apps[slot].proc = ZX_HANDLE_INVALID;
+                    g_tracked_apps[slot].pid  = 0;
+                }
+            } else if (kind == 1 && (pending & ZX_PROCESS_TERMINATED)) {
+                zx_info_process_t pinfo;
+                iris_memset(&pinfo, 0, sizeof(pinfo));
+                if (g_zx_object_get_info) {
+                    g_zx_object_get_info(proc_comp, ZX_INFO_PROCESS, &pinfo, sizeof(pinfo), NULL, NULL);
+                }
+                g_zx_handle_close(proc_comp);
+                proc_comp = ZX_HANDLE_INVALID;
+                if (comp_client != ZX_HANDLE_INVALID) {
+                    g_zx_handle_close(comp_client);
+                    comp_client = ZX_HANDLE_INVALID;
+                }
 
-                    char crash_buf[256];
-                    snprintf(crash_buf, sizeof(crash_buf),
-                             "Process: bin/iris_compositor\n"
-                             "Return code: %lld\n"
-                             "Observed signals: 0x%08x\n"
-                             "Supervised recovery: iris_init respawned compositor\n",
-                             (long long)pinfo.return_code, (unsigned int)items[idx].pending);
+                char crash_buf[256];
+                snprintf(crash_buf, sizeof(crash_buf),
+                         "Process: bin/iris_compositor\n"
+                         "Return code: %lld\n"
+                         "Observed signals: 0x%08x\n"
+                         "Supervised recovery: init respawned display server\n",
+                         (long long)pinfo.return_code, (unsigned int)pending);
 
-                    log_status(STATUS_FAIL, "iris_init",
-                               "iris_compositor terminated (exit=%lld). Respawning with --show-crash-dialog.",
-                               (long long)pinfo.return_code);
-                    vfs_write_file_from_buffer(fshost_client, "/tmp/compositor_crash.log",
-                                               crash_buf, iris_strlen(crash_buf));
-                    if (spawn_compositor(gpu_client, fshost_client, sys_ctrl_cli,
-                                         false, true, &comp_client, &proc_comp) != ZX_OK) {
-                        log_status(STATUS_FAIL, "iris_init", "Failed to respawn iris_compositor.");
+                log_status(STATUS_FAIL, "init",
+                           "Display server terminated (exit=%lld). Respawning.",
+                           (long long)pinfo.return_code);
+                vfs_write_file_from_buffer(fshost_client, "/tmp/compositor_crash.log",
+                                           crash_buf, iris_strlen(crash_buf));
+                zx_handle_t respawn_sys = create_sys_ctrl_client();
+                if (spawn_compositor(gpu_client, fshost_client, respawn_sys, pty_client,
+                                     false, true, &comp_client, &proc_comp) != ZX_OK) {
+                    log_status(STATUS_FAIL, "init", "Failed to respawn display server.");
+                } else {
+                    arm_port_wait(proc_comp, 1, 0, ZX_PROCESS_TERMINATED);
+                }
+            } else if (kind == 7 && (pending & ZX_PROCESS_TERMINATED)) {
+                g_zx_handle_close(proc_headless_shell);
+                proc_headless_shell = ZX_HANDLE_INVALID;
+                log_status(STATUS_WARN, "init", "Headless serial console shell exited.");
+                if (!do_shutdown && (!has_display || iris_strcmp(g_iris_mode, "shell") == 0) &&
+                    fshost_client != ZX_HANDLE_INVALID && pty_client != ZX_HANDLE_INVALID) {
+                    zx_handle_t sh_pty_client = request_pty_client_channel(pty_client);
+                    zx_handle_t sh_fs_client  = request_fs_client_channel(fshost_client);
+                    zx_handle_t sh_sys_client = create_sys_ctrl_client();
+                    spawn_handle_t sh_hnds[3];
+                    size_t num_sh_hnds = 0;
+                    if (sh_fs_client != ZX_HANDLE_INVALID)   sh_hnds[num_sh_hnds++] = (spawn_handle_t){ sh_fs_client,  PA_HND(PA_NS_DIR, 0) };
+                    if (sh_pty_client != ZX_HANDLE_INVALID)  sh_hnds[num_sh_hnds++] = (spawn_handle_t){ sh_pty_client, PA_HND(PA_USER0, 0) };
+                    if (sh_sys_client != ZX_HANDLE_INVALID)  sh_hnds[num_sh_hnds++] = (spawn_handle_t){ sh_sys_client, PA_HND(PA_USER2, 1) };
+                    const char* sh_argv[] = { "sh", "-i", NULL };
+                    if (spawn_vfs_binary(g_job_apps, fshost_client, "sh", "/System/Bin/sh", 2, sh_argv,
+                                         sh_hnds, num_sh_hnds, &proc_headless_shell) == ZX_OK) {
+                        arm_port_wait(proc_headless_shell, 7, 0, ZX_PROCESS_TERMINATED);
+                        log_status(STATUS_OKAY, "init", "Respawned interactive serial shell (/System/Bin/sh).");
                     }
-                } else if (kinds[idx] == 4 && (items[idx].pending & ZX_PROCESS_TERMINATED)) {
-                    zx_info_process_t pinfo;
-                    iris_memset(&pinfo, 0, sizeof(pinfo));
-                    if (g_zx_object_get_info) {
-                        g_zx_object_get_info(proc_pty, ZX_INFO_PROCESS, &pinfo, sizeof(pinfo), NULL, NULL);
+                }
+            } else if (kind == 4 && (pending & ZX_PROCESS_TERMINATED)) {
+                zx_info_process_t pinfo;
+                iris_memset(&pinfo, 0, sizeof(pinfo));
+                if (g_zx_object_get_info) {
+                    g_zx_object_get_info(proc_pty, ZX_INFO_PROCESS, &pinfo, sizeof(pinfo), NULL, NULL);
+                }
+                g_zx_handle_close(proc_pty);
+                proc_pty = ZX_HANDLE_INVALID;
+                if (pty_client != ZX_HANDLE_INVALID) {
+                    g_zx_handle_close(pty_client);
+                    pty_client = ZX_HANDLE_INVALID;
+                }
+                log_status(STATUS_FAIL, "init",
+                           "ptyd terminated (exit=%lld). Respawning.",
+                           (long long)pinfo.return_code);
+                zx_handle_t pty_srv = ZX_HANDLE_INVALID;
+                g_zx_channel_create(0, &pty_client, &pty_srv);
+                if (!has_display) {
+                    zx_handle_t root_res_pty = ZX_HANDLE_INVALID;
+                    g_zx_handle_duplicate(g_root_resource, ZX_RIGHT_SAME_RIGHTS, &root_res_pty);
+                    spawn_handle_t pty_hnds[] = {
+                        { pty_srv,      PA_HND(PA_USER0, 0) },
+                        { root_res_pty, PA_HND(PA_RESOURCE, 0) }
+                    };
+                    if (spawn_bootfs_binary(g_job_servers, "iris_pty", "bin/iris_pty", 0, NULL, pty_hnds, 2, &proc_pty) == ZX_OK) {
+                        arm_port_wait(proc_pty, 4, 0, ZX_PROCESS_TERMINATED);
                     }
-                    g_zx_handle_close(proc_pty);
-                    proc_pty = ZX_HANDLE_INVALID;
-                    if (pty_client != ZX_HANDLE_INVALID) {
-                        g_zx_handle_close(pty_client);
-                        pty_client = ZX_HANDLE_INVALID;
+                } else {
+                    spawn_handle_t pty_hnds[] = { { pty_srv, PA_HND(PA_USER0, 0) } };
+                    if (spawn_bootfs_binary(g_job_servers, "iris_pty", "bin/iris_pty", 0, NULL, pty_hnds, 1, &proc_pty) == ZX_OK) {
+                        arm_port_wait(proc_pty, 4, 0, ZX_PROCESS_TERMINATED);
                     }
-                    log_status(STATUS_FAIL, "iris_init",
-                               "iris_pty terminated (exit=%lld). Respawning Pseudo-Terminal Server.",
-                               (long long)pinfo.return_code);
-                    zx_handle_t pty_srv = ZX_HANDLE_INVALID;
-                    g_zx_channel_create(0, &pty_client, &pty_srv);
-                    if (!has_gpu) {
-                        zx_handle_t root_res_pty = ZX_HANDLE_INVALID;
-                        g_zx_handle_duplicate(g_root_resource, ZX_RIGHT_SAME_RIGHTS, &root_res_pty);
-                        spawn_handle_t pty_hnds[] = {
-                            { pty_srv,      PA_HND(PA_USER0, 0) },
-                            { root_res_pty, PA_HND(PA_RESOURCE, 0) }
-                        };
-                        spawn_bootfs_binary("iris_pty", "bin/iris_pty", 0, NULL, pty_hnds, 2, &proc_pty);
-                    } else {
-                        spawn_handle_t pty_hnds[] = { { pty_srv, PA_HND(PA_USER0, 0) } };
-                        spawn_bootfs_binary("iris_pty", "bin/iris_pty", 0, NULL, pty_hnds, 1, &proc_pty);
+                }
+            } else if (pending & ZX_PROCESS_TERMINATED) {
+                const char* sname = (kind == 2) ? "fsd" :
+                                    (kind == 3) ? "cryptd" :
+                                    (kind == 4) ? "ptyd" :
+                                    (kind == 5) ? (has_gpu ? "virtio_gpu" : "gop_fb") : "virtio_blk";
+                zx_handle_t* ph = (kind == 2) ? &proc_fshost :
+                                  (kind == 3) ? &proc_crypt :
+                                  (kind == 4) ? &proc_pty :
+                                  (kind == 5) ? &proc_gpu : &proc_blk;
+                zx_info_process_t pinfo;
+                iris_memset(&pinfo, 0, sizeof(pinfo));
+                if (g_zx_object_get_info) {
+                    g_zx_object_get_info(*ph, ZX_INFO_PROCESS, &pinfo, sizeof(pinfo), NULL, NULL);
+                }
+                log_status(STATUS_FAIL, "init", "Core service %s terminated unexpectedly (exit=%lld).",
+                           sname, (long long)pinfo.return_code);
+                g_zx_handle_close(*ph);
+                *ph = ZX_HANDLE_INVALID;
+
+                if (!do_shutdown && (kind == 2 || kind == 3 || kind == 6)) {
+                    log_status(STATUS_FAIL, "init",
+                               "Critical storage service %s crashed. Triggering emergency system reboot...",
+                               sname);
+                    if (g_zx_system_powerctl && g_root_resource != ZX_HANDLE_INVALID) {
+                        g_zx_system_powerctl(g_root_resource, ZX_SYSTEM_POWERCTL_REBOOT, NULL);
                     }
-                    g_zx_handle_close(pty_srv);
-                } else if (items[idx].pending & ZX_PROCESS_TERMINATED) {
-                    const char* sname = (kinds[idx] == 2) ? "iris_fshost" :
-                                        (kinds[idx] == 3) ? "iris_crypt" :
-                                        (kinds[idx] == 4) ? "iris_pty" :
-                                        (kinds[idx] == 5) ? "virtio_gpu" : "virtio_blk";
-                    zx_handle_t* ph = (kinds[idx] == 2) ? &proc_fshost :
-                                      (kinds[idx] == 3) ? &proc_crypt :
-                                      (kinds[idx] == 4) ? &proc_pty :
-                                      (kinds[idx] == 5) ? &proc_gpu : &proc_blk;
-                    zx_info_process_t pinfo;
-                    iris_memset(&pinfo, 0, sizeof(pinfo));
-                    if (g_zx_object_get_info) {
-                        g_zx_object_get_info(*ph, ZX_INFO_PROCESS, &pinfo, sizeof(pinfo), NULL, NULL);
+                    for (;;) {
+                        if (g_zx_nanosleep) {
+                            g_zx_nanosleep(ZX_TIME_INFINITE);
+                        }
                     }
-                    log_status(STATUS_FAIL, "iris_init", "Core service %s terminated unexpectedly (exit=%lld).",
-                               sname, (long long)pinfo.return_code);
-                    g_zx_handle_close(*ph);
-                    *ph = ZX_HANDLE_INVALID;
                 }
             }
         }
@@ -1555,17 +2530,34 @@ __attribute__((noreturn)) void _start(void* start_arg, void* vdso_base) {
         if (do_shutdown) {
             log_status(STATUS_OKAY, "iris_init", "Initiating reverse-dependency graceful %s...",
                        do_reboot ? "reboot" : "poweroff");
+            if (proc_headless_shell != ZX_HANDLE_INVALID) {
+                stop_process_gracefully("sh", &proc_headless_shell, NULL, true);
+            }
             if (proc_session_term != ZX_HANDLE_INVALID) {
                 stop_process_gracefully("terminal", &proc_session_term, NULL, true);
             }
+            kill_and_wait_job(&session_job);
+            if (g_job_apps != ZX_HANDLE_INVALID && g_job_apps != g_root_job && g_zx_task_kill) {
+                g_zx_task_kill(g_job_apps);
+                if (g_zx_object_wait_one) {
+                    zx_time_t app_deadline = iris_deadline_after(1000000000ULL);
+                    zx_signals_t obs = 0;
+                    zx_status_t wst = g_zx_object_wait_one(g_job_apps, ZX_JOB_NO_PROCESSES, app_deadline, &obs);
+                    if (wst == ZX_OK && !(obs & ZX_JOB_NO_JOBS)) {
+                        g_zx_object_wait_one(g_job_apps, ZX_JOB_NO_JOBS, app_deadline, &obs);
+                    }
+                }
+            }
             send_fshost_user_logout(fshost_client);
-            stop_process_gracefully("iris_compositor", &proc_comp, &comp_client, true);
+            stop_process_gracefully("iris_compositor", &proc_comp, &comp_client, false);
+            stop_process_gracefully("iris_netstack", &proc_netstack, &net_client, false);
+            stop_process_gracefully("virtio_net", &proc_net_drv, NULL, true);
             stop_process_gracefully("iris_pty", &proc_pty, &pty_client, true);
             send_fshost_sync(fshost_client);
-            stop_process_gracefully("iris_fshost", &proc_fshost, &fshost_client, true);
+            stop_process_gracefully("iris_fshost", &proc_fshost, &fshost_client, false);
             send_crypt_lock(crypt_client_for_its);
             stop_process_gracefully("iris_crypt", &proc_crypt, &crypt_client_for_its, false);
-            stop_process_gracefully("virtio_gpu", &proc_gpu, &gpu_client, false);
+            stop_process_gracefully(has_gpu ? "virtio_gpu" : "gop_fb", &proc_gpu, &gpu_client, false);
             stop_process_gracefully("virtio_blk", &proc_blk, &blk_client, false);
 
             if (g_zx_system_powerctl && g_root_resource != ZX_HANDLE_INVALID) {

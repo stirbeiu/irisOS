@@ -41,8 +41,6 @@
 
 #define COMP_PAGE_SIZE          4096ULL
 #define COMP_PAGE_MASK          (~(COMP_PAGE_SIZE - 1ULL))
-#define MAX_COMP_CLIENTS        32
-#define MAX_COMP_WINDOWS        32
 #define MAX_INPUT_DEVS          4
 #define WIN_KEY_FIFO_MAX        256
 #define CURSOR_SPRITE_W         24
@@ -161,11 +159,15 @@ typedef struct comp_window {
     bool            is_maximized;   /**< True when maximized to work area */
     int32_t         saved_x;        /**< Pre-maximize X coordinate */
     int32_t         saved_y;        /**< Pre-maximize Y coordinate */
-    zx_handle_t     vmo;            /**< Mapped shared client VMO handle */
-    zx_vaddr_t      vaddr;          /**< Mapped virtual address of client pixels */
-    uint64_t        vmo_size;       /**< Mapped VMO byte size */
-    pixman_image_t* client_surface; /**< Pixman image wrapping client VMO */
-    char            title[64];      /**< Window title string */
+    zx_handle_t     vmo;               /**< Mapped shared client VMO handle */
+    zx_vaddr_t      vaddr;             /**< Mapped virtual address of client pixels */
+    uint64_t        vmo_size;          /**< Mapped VMO byte size */
+    pixman_image_t* client_surface;    /**< Active front Pixman image wrapping client VMO */
+    pixman_image_t* client_surfaces[2];/**< Double-buffered Pixman images (0 and 1) */
+    uint32_t        active_buf;        /**< Active front buffer index (0 or 1) */
+    bool            double_buffered;   /**< True when VMO holds 2 swapchain buffers */
+    zx_handle_t     event_channel;     /**< Server-side push event channel to client */
+    char            title[64];         /**< Window title string */
 
     /* Per-window keyboard input FIFO */
     char            key_fifo[WIN_KEY_FIFO_MAX];
@@ -213,20 +215,16 @@ extern bool              g_cursor_visible;
 extern bool              g_cursor_dirty;
 extern bool              g_btn_left_down;
 extern uint32_t          g_drag_window_id;
-extern bool              g_drag_welcome;
 extern bool              g_drag_crash;
 extern int32_t           g_drag_off_x;
 extern int32_t           g_drag_off_y;
 
-/* Default welcome window shown when no client windows are open */
-extern uint32_t*         g_welcome_pixels;
-extern pixman_image_t*   g_welcome_surface;
-extern comp_window_t     g_welcome_win;
-extern char              g_welcome_typed[48];
-extern size_t            g_welcome_typed_len;
+/* Live network stack channel (received from init after netd starts) */
+extern zx_handle_t       g_net_channel;
 
-/* Modal Crash Recovery Dialog */
+/* Modal Crash / Error / Out-of-Memory Dialog */
 extern bool              g_crash_dialog_active;
+extern bool              g_oom_dialog_active;
 extern comp_window_t     g_crash_win;
 extern uint32_t*         g_crash_pixels;
 extern pixman_image_t*   g_crash_surface;
@@ -242,8 +240,9 @@ extern uint32_t          g_uart_head;
 extern uint32_t          g_uart_tail;
 extern uint32_t          g_uart_count;
 
-/* Window List State */
-extern comp_window_t     g_windows[MAX_COMP_WINDOWS];
+/* Window List State (dynamically growing, zero artificial cap) */
+extern comp_window_t*    g_windows;
+extern size_t            g_windows_cap;
 extern size_t            g_num_windows;
 extern uint32_t          g_next_window_id;
 
@@ -262,6 +261,7 @@ extern uint32_t          g_boot_stage;
 zx_status_t init_font_subsystem(void);
 zx_status_t init_material_icons_from_memory(const uint8_t* ttf_bytes, size_t len);
 zx_status_t init_ui_font_from_memory(const uint8_t* otf_bytes, size_t len);
+void font_flush_glyph_cache(void);
 void cleanup_font_subsystem(void);
 void draw_string_8x8(uint32_t* pixels, uint32_t buf_w, uint32_t buf_h,
                      int32_t x, int32_t y, const char* str, uint32_t color);
@@ -315,9 +315,10 @@ void render_eye_svg(uint32_t* dst_pixels, uint32_t fb_w, uint32_t fb_h,
                     bool dark_mode);
 void render_eye_light_svg(uint32_t* dst_pixels, uint32_t fb_w, uint32_t fb_h,
                           int32_t dst_x, int32_t dst_y, uint32_t dst_w, uint32_t dst_h);
-void render_welcome_surface_contents(void);
-void redraw_welcome_input_strip(void);
 void init_crash_dialog(const char* details);
+void compositor_show_error_dialog(const char* title, const char* headline, const char* details);
+void compositor_show_oom_dialog(void);
+bool oom_dialog_handle_click(int32_t local_x, int32_t local_y);
 void render_crash_dialog_contents(void);
 void close_crash_dialog(void);
 void composite_window(const comp_window_t* win, bool is_focused);
@@ -333,6 +334,7 @@ void route_key_to_focused_window(char ch);
 void handle_mouse_button(bool pressed);
 
 /* main.c */
+zx_handle_t compositor_create_local_client_channel(void);
 comp_window_t* find_window(uint32_t window_id, size_t* out_idx);
 void release_window_resources(comp_window_t* win);
 void destroy_client_windows(int client_slot);

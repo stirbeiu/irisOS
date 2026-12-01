@@ -5,6 +5,7 @@
 #include <stdint.h>
 #include <pixman.h>
 #include <zircon/types.h>
+#include <iris/ipc.h>
 
 #ifdef __cplusplus
 extern "C" {
@@ -24,6 +25,9 @@ void login_render(uint32_t* dst_pixels, pixman_image_t* dst_surface,
 bool login_handle_click(int32_t mx, int32_t my, uint32_t fb_w, uint32_t fb_h);
 void login_handle_key(char ch);
 void login_trigger_logout(void);
+zx_status_t login_spawn_session_app(const char* app_id, const char* bin_path);
+zx_status_t login_list_running_apps(iris_sys_app_info_t* out, uint32_t max_count, uint32_t* out_count);
+zx_status_t login_kill_app(uint64_t pid);
 
 #ifdef __cplusplus
 }
