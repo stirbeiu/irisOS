@@ -168,34 +168,63 @@ static uint32_t app_color_for_path(const char* path) {
 
 static void draw_graph(ui_window_t* win, int32_t gx, int32_t gy, uint32_t gw, uint32_t gh,
                        const uint8_t* hist, uint32_t line_col, uint32_t fill_col) {
+    if (gw < 4u || gh < 4u) return;
     ui_draw_rect(win, gx, gy, gw, gh, UI_COLOR_BG_CANVAS);
-    /* Grid lines (4 horizontal, 6 vertical) */
+
+    int32_t inner_x0 = gx + 1;
+    int32_t inner_y0 = gy + 1;
+    int32_t inner_x1 = gx + (int32_t)gw - 2;
+    int32_t inner_y1 = gy + (int32_t)gh - 2;
+    int32_t inner_w  = inner_x1 - inner_x0;
+    int32_t inner_h  = inner_y1 - inner_y0;
+    if (inner_w <= 0 || inner_h <= 0) return;
+
+    /* Grid lines (4 horizontal, 6 vertical) strictly inside border */
     for (int i = 1; i < 4; ++i) {
-        int32_t ly = gy + (int32_t)((gh * (uint32_t)i) / 4u);
-        ui_draw_rect(win, gx, ly, gw, 1, 0xFFE5EAF0u);
+        int32_t ly = inner_y0 + (inner_h * i) / 4;
+        ui_draw_rect(win, inner_x0, ly, (uint32_t)(inner_w + 1), 1, 0xFFE5EAF0u);
     }
     for (int i = 1; i < 6; ++i) {
-        int32_t lx = gx + (int32_t)((gw * (uint32_t)i) / 6u);
-        ui_draw_rect(win, lx, gy, 1, gh, 0xFFE5EAF0u);
+        int32_t lx = inner_x0 + (inner_w * i) / 6;
+        ui_draw_rect(win, lx, inner_y0, 1, (uint32_t)(inner_h + 1), 0xFFE5EAF0u);
     }
-    /* Filled area + polyline */
-    for (int i = 0; i < HIST_LEN; ++i) {
-        int32_t x0 = gx + (int32_t)(((uint32_t)i * gw) / (HIST_LEN - 1u));
-        int32_t y0 = gy + (int32_t)gh - (int32_t)(((uint32_t)hist[i] * (gh - 2u)) / 100u) - 1;
-        if (y0 < gy + 1) y0 = gy + 1;
-        uint32_t bar_w = (gw / (HIST_LEN - 1u)) + 1u;
-        uint32_t bar_h = (uint32_t)(gy + (int32_t)gh - y0);
-        if (bar_h > 0) {
-            ui_draw_rect_alpha(win, x0, y0, bar_w, bar_h, fill_col);
-        }
-        if (i > 0) {
-            int32_t px = gx + (int32_t)(((uint32_t)(i - 1) * gw) / (HIST_LEN - 1u));
-            int32_t py = gy + (int32_t)gh - (int32_t)(((uint32_t)hist[i - 1] * (gh - 2u)) / 100u) - 1;
-            if (py < gy + 1) py = gy + 1;
-            ui_draw_line(win, px, py, x0, y0, line_col);
-            ui_draw_line(win, px, py + 1, x0, y0 + 1, line_col);
+
+    /* Smooth per-pixel interpolated fill strictly clipped inside [inner_x0..inner_x1] */
+    for (int32_t px = inner_x0; px <= inner_x1; ++px) {
+        int32_t rel = px - inner_x0;
+        int32_t num = rel * (HIST_LEN - 1);
+        int32_t i0  = num / inner_w;
+        int32_t rem = num % inner_w;
+        if (i0 >= HIST_LEN - 1) { i0 = HIST_LEN - 1; rem = 0; }
+        int32_t v0 = (int32_t)hist[i0];
+        int32_t v1 = (i0 + 1 < HIST_LEN) ? (int32_t)hist[i0 + 1] : v0;
+        int32_t v  = v0 + ((v1 - v0) * rem) / inner_w;
+        if (v < 0) v = 0;
+        if (v > 100) v = 100;
+        int32_t py = inner_y1 - (v * inner_h) / 100;
+        if (py < inner_y0) py = inner_y0;
+        if (py > inner_y1) py = inner_y1;
+        if (v > 0) {
+            ui_draw_rect_alpha(win, px, py, 1u, (uint32_t)(inner_y1 - py + 1), fill_col);
         }
     }
+
+    /* Crisp polyline strictly clipped inside border */
+    for (int i = 1; i < HIST_LEN; ++i) {
+        int32_t x0 = inner_x0 + ((i - 1) * inner_w) / (HIST_LEN - 1);
+        int32_t x1 = inner_x0 + (i * inner_w) / (HIST_LEN - 1);
+        int32_t y0 = inner_y1 - ((int32_t)hist[i - 1] * inner_h) / 100;
+        int32_t y1 = inner_y1 - ((int32_t)hist[i] * inner_h) / 100;
+        if (y0 < inner_y0) y0 = inner_y0;
+        if (y0 > inner_y1) y0 = inner_y1;
+        if (y1 < inner_y0) y1 = inner_y0;
+        if (y1 > inner_y1) y1 = inner_y1;
+        ui_draw_line(win, x0, y0, x1, y1, line_col);
+        if (gw >= 120u && y0 < inner_y1 && y1 < inner_y1) {
+            ui_draw_line(win, x0, y0 + 1, x1, y1 + 1, line_col);
+        }
+    }
+
     ui_draw_border(win, gx, gy, gw, gh, line_col);
 }
 
@@ -222,7 +251,7 @@ static int hit_test(const taskmgr_app_t* app, uint32_t w, uint32_t h, int32_t x,
             }
         } else {
             /* Performance sidebar cards */
-            if (x >= 12 && x < 172) {
+            if (x >= 12 && x < 192) {
                 if (y >= 46 && y < 118)  return 20; /* CPU */
                 if (y >= 126 && y < 198) return 21; /* Memory */
             }
@@ -336,13 +365,13 @@ static void on_draw(ui_window_t* win, void* user) {
             }
         } else {
             /* Performance Tab: Left Metric Cards + Right Live 60s Scrolling Graph */
-            ui_draw_rect(win, 0, 35, 184, h - 89, UI_COLOR_BG_SURFACE);
-            ui_draw_rect(win, 184, 35, 1, h - 89, UI_COLOR_BORDER);
+            ui_draw_rect(win, 0, 35, 202, h - 89, UI_COLOR_BG_SURFACE);
+            ui_draw_rect(win, 202, 35, 1, h - 89, UI_COLOR_BORDER);
 
             /* CPU Sidebar Card */
             bool c_sel = (app->perf_metric == 0);
-            if (c_sel) ui_draw_rect(win, 12, 46, 160, 72, UI_COLOR_BG_ACTIVE);
-            else if (app->hover_id == 20) ui_draw_rect(win, 12, 46, 160, 72, UI_COLOR_BG_HOVER);
+            if (c_sel) ui_draw_rect(win, 12, 46, 178, 72, UI_COLOR_BG_ACTIVE);
+            else if (app->hover_id == 20) ui_draw_rect(win, 12, 46, 178, 72, UI_COLOR_BG_HOVER);
             if (c_sel) ui_draw_rect(win, 12, 46, 3, 72, UI_COLOR_ACCENT);
             draw_graph(win, 22, 58, 56, 48, app->cpu_hist, UI_COLOR_ACCENT, 0x380067C0u);
             char c_sub[32];
@@ -355,19 +384,19 @@ static void on_draw(ui_window_t* win, void* user) {
             uint64_t free_mb  = app->mem.free_bytes  / (1024ULL * 1024ULL);
             uint64_t used_mb  = (total_mb >= free_mb) ? (total_mb - free_mb) : 0;
             bool m_sel = (app->perf_metric == 1);
-            if (m_sel) ui_draw_rect(win, 12, 126, 160, 72, UI_COLOR_BG_ACTIVE);
-            else if (app->hover_id == 21) ui_draw_rect(win, 12, 126, 160, 72, UI_COLOR_BG_HOVER);
+            if (m_sel) ui_draw_rect(win, 12, 126, 178, 72, UI_COLOR_BG_ACTIVE);
+            else if (app->hover_id == 21) ui_draw_rect(win, 12, 126, 178, 72, UI_COLOR_BG_HOVER);
             if (m_sel) ui_draw_rect(win, 12, 126, 3, 72, 0xFF5C2D91u);
             draw_graph(win, 22, 138, 56, 48, app->mem_hist, 0xFF5C2D91u, 0x385C2D91u);
             char m_sub[32];
             snprintf(m_sub, sizeof(m_sub), "%llu/%llu MB (%u%%)",
                      (unsigned long long)used_mb, (unsigned long long)total_mb, app->mem_pct);
             ui_draw_text(win, 86, 136, 14, UI_FONT_WEIGHT_REGULAR, false, false, "Memory", UI_COLOR_TEXT_PRIMARY);
-            ui_draw_text(win, 86, 158, 11, UI_FONT_WEIGHT_LIGHT, false, false, m_sub, UI_COLOR_TEXT_SECONDARY);
+            ui_draw_text(win, 86, 158, 10, UI_FONT_WEIGHT_LIGHT, false, false, m_sub, UI_COLOR_TEXT_SECONDARY);
 
             /* Main Right Performance Graph */
-            int32_t rx = 204;
-            uint32_t rw = w - 224u;
+            int32_t rx = 220;
+            uint32_t rw = w - 238u;
             if (app->perf_metric == 0) {
                 ui_draw_text(win, rx, 44, 24, UI_FONT_WEIGHT_LIGHT, false, false, "CPU", UI_COLOR_TEXT_PRIMARY);
                 ui_draw_text(win, rx, 76, 12, UI_FONT_WEIGHT_LIGHT, false, false, "% Utilization (60 seconds)", UI_COLOR_TEXT_SECONDARY);
