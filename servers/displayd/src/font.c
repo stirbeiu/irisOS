@@ -413,7 +413,7 @@ zx_status_t init_font_subsystem(void) {
 
     /* 3. JetBrains Mono Variable */
     new_faces[FONT_FAMILY_JETBRAINS][0] =
-        load_face_with_fallback(JETBRAINS_VAR_PATH, "/System/Resources/Fonts/JetBrainsMono-Regular.ttf", NULL);
+        load_face_with_fallback(JETBRAINS_VAR_PATH, UI_FONT_PATH_MONO, NULL);
     if (!new_faces[FONT_FAMILY_JETBRAINS][0]) {
         new_faces[FONT_FAMILY_JETBRAINS][0] = new_faces[FONT_FAMILY_INTER_DISPLAY][0];
     }

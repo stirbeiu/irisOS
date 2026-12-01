@@ -60,13 +60,15 @@
 #define TERM_FG_BRIGHT        0xFFFFFFFFu
 #define TERM_CURSOR_COLOR     0xFFE5E9F0u
 
-#define JETBRAINS_VAR_PATH     "/System/Resources/Fonts/FiraMono-Regular.ttf"
-#define JETBRAINS_IT_VAR_PATH  "/System/Resources/Fonts/FiraMono-Bold.ttf"
-#define JETBRAINS_REGULAR_PATH "/System/Resources/Fonts/FiraMono-Regular.ttf"
-#define JETBRAINS_BOLD_PATH    "/System/Resources/Fonts/FiraMono-Bold.ttf"
-#define INTER_VAR_PATH         "/System/Resources/Fonts/FiraSans-Regular.ttf"
-#define INTER_REGULAR_PATH     "/System/Resources/Fonts/InterDisplay-Regular.otf"
-#define INTER_BOLD_PATH        "/System/Resources/Fonts/InterDisplay-Bold.otf"
+#include <ui/theme.h>
+
+#define JETBRAINS_VAR_PATH     UI_FONT_PATH_MONO
+#define JETBRAINS_IT_VAR_PATH  UI_FONT_PATH_MONO_BOLD
+#define JETBRAINS_REGULAR_PATH UI_FONT_PATH_MONO
+#define JETBRAINS_BOLD_PATH    UI_FONT_PATH_MONO_BOLD
+#define INTER_VAR_PATH         UI_FONT_PATH_SANS
+#define INTER_REGULAR_PATH     UI_FONT_PATH_SANS
+#define INTER_BOLD_PATH        UI_FONT_PATH_SANS_BOLD
 
 extern char** environ;
 

@@ -152,8 +152,11 @@ dd if=/dev/zero of="${PART1_ESP}" bs=512 count=65536 status=none
 SYS_A_IMG="${IMAGES_DIR}/system_a_${ARCH_NAME}.ufs2"
 SYS_B_IMG="${IMAGES_DIR}/system_b_${ARCH_NAME}.ufs2"
 FIRA_SANS_REG="${ROOT_DIR}/resources/fonts/FiraSans-Regular.ttf"
+FIRA_SANS_IT="${ROOT_DIR}/resources/fonts/FiraSans-Italic.ttf"
 FIRA_SANS_BOLD="${ROOT_DIR}/resources/fonts/FiraSans-SemiBold.ttf"
+FIRA_SANS_BOLD_IT="${ROOT_DIR}/resources/fonts/FiraSans-SemiBoldItalic.ttf"
 FIRA_COND_MED="${ROOT_DIR}/resources/fonts/FiraSansCondensed-Medium.ttf"
+FIRA_COND_MED_IT="${ROOT_DIR}/resources/fonts/FiraSansCondensed-MediumItalic.ttf"
 FIRA_MONO_REG="${ROOT_DIR}/resources/fonts/FiraMono-Regular.ttf"
 FIRA_MONO_BOLD="${ROOT_DIR}/resources/fonts/FiraMono-Bold.ttf"
 INSTRUMENT_SERIF_REG="${ROOT_DIR}/resources/fonts/InstrumentSerif-Regular.ttf"
@@ -170,10 +173,12 @@ LOGO_DARK_V_SVG="${ROOT_DIR}/resources/icons/dark_text_vertical.svg"
 LOGO_LIGHT_H_SVG="${ROOT_DIR}/resources/icons/light_text_horizontal.svg"
 LOGO_LIGHT_V_SVG="${ROOT_DIR}/resources/icons/light_text_vertical.svg"
 
-if [[ ! -f "${FIRA_SANS_REG}" || ! -f "${FIRA_SANS_BOLD}" || \
-      ! -f "${FIRA_COND_MED}" || ! -f "${FIRA_MONO_REG}" || \
-      ! -f "${FIRA_MONO_BOLD}" || ! -f "${INSTRUMENT_SERIF_REG}" || \
-      ! -f "${INSTRUMENT_SERIF_IT}" || ! -f "${MATERIAL_ICONS_TTF}" ]]; then
+if [[ ! -f "${FIRA_SANS_REG}" || ! -f "${FIRA_SANS_IT}" || \
+      ! -f "${FIRA_SANS_BOLD}" || ! -f "${FIRA_SANS_BOLD_IT}" || \
+      ! -f "${FIRA_COND_MED}" || ! -f "${FIRA_COND_MED_IT}" || \
+      ! -f "${FIRA_MONO_REG}" || ! -f "${FIRA_MONO_BOLD}" || \
+      ! -f "${INSTRUMENT_SERIF_REG}" || ! -f "${INSTRUMENT_SERIF_IT}" || \
+      ! -f "${MATERIAL_ICONS_TTF}" ]]; then
     echo "==> Fetching Mozilla Fira, Instrument Serif, and Material Icons..."
     bash "${ROOT_DIR}/scripts/fetch_fonts.sh"
 fi
@@ -201,8 +206,11 @@ SYS_LIBS=(
     "${BUILD_DIR}/bin/terminal"
     "${BUILD_DIR}/bin/iris_net"
     "${FIRA_SANS_REG}"
+    "${FIRA_SANS_IT}"
     "${FIRA_SANS_BOLD}"
+    "${FIRA_SANS_BOLD_IT}"
     "${FIRA_COND_MED}"
+    "${FIRA_COND_MED_IT}"
     "${FIRA_MONO_REG}"
     "${FIRA_MONO_BOLD}"
     "${INSTRUMENT_SERIF_REG}"

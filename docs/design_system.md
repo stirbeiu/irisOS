@@ -33,15 +33,15 @@ irisOS adopts a **Light Metro** visual language grounded in **KISS** and **conte
 ### 2.2 Typography Scale
 All fonts are bundled in `/System/Resources/Fonts/` (SIL OFL 1.1 / Apache 2.0):
 
-| Role | Font Family | Size | Weight | Token |
+| Role | Font Family | Size | Styles Bundled | Header Token (`<ui/theme.h>`) |
 | :--- | :--- | :--- | :--- | :--- |
-| **Display / Hero Title** | **Instrument Serif** | `32px` | Regular | `UI_FONT_DISPLAY` |
-| **Section Header** | **Instrument Serif** | `24px` | Regular | `UI_FONT_HEADING` |
-| **Window Title / Subhead** | **Fira Sans** | `15px` | SemiBold | `UI_FONT_SUBHEAD` |
-| **Body / UI Control** | **Fira Sans** | `13px` | Regular | `UI_FONT_BODY` |
-| **Dense Label / Tray / Tab** | **Fira Sans Condensed** | `12px` | Medium | `UI_FONT_CAPTION` |
-| **Code / Terminal / Paths** | **Fira Mono** | `13px` | Regular | `UI_FONT_MONO` |
-| **System Icons** | **Material Icons** | `16–24px` | Regular | `UI_FONT_ICONS` |
+| **Display / Hero Title** | **Instrument Serif** | `32px` | Regular, Italic | `UI_FONT_PATH_DISPLAY` / `_ITALIC` |
+| **Section Header** | **Instrument Serif** | `24px` | Regular, Italic | `UI_FONT_PATH_DISPLAY` / `_ITALIC` |
+| **Window Title / Subhead** | **Fira Sans** | `15px` | SemiBold, SemiBold Italic | `UI_FONT_PATH_SANS_BOLD` / `_ITALIC` |
+| **Body / UI Control** | **Fira Sans** | `13px` | Regular, Italic | `UI_FONT_PATH_SANS` / `_ITALIC` |
+| **Dense Label / Tray / Tab** | **Fira Sans Condensed** | `12px` | Medium, Medium Italic | `UI_FONT_PATH_CONDENSED` / `_ITALIC` |
+| **Code / Terminal / Paths** | **Fira Mono** | `13px` | Regular, Bold | `UI_FONT_PATH_MONO` / `_BOLD` |
+| **System Icons** | **Material Icons** | `16–24px` | Regular | `UI_FONT_PATH_ICONS` |
 
 ### 2.3 Spacing & Geometry (8px Grid)
 | Token | Value | Usage |

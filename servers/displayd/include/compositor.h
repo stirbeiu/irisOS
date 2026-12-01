@@ -56,20 +56,22 @@
 #define IRIS_TOPBAR_H           0
 #define IRIS_TASKBAR_H          46
 
-/* Font, Wallpaper & Icon Asset Paths */
-#define INTER_VAR_PATH            "/System/Resources/Fonts/FiraSans-Regular.ttf"
-#define INTER_IT_VAR_PATH         "/System/Resources/Fonts/FiraSans-SemiBold.ttf"
-#define INTER_TIGHT_VAR_PATH      "/System/Resources/Fonts/FiraSansCondensed-Medium.ttf"
-#define INTER_TIGHT_IT_VAR_PATH   "/System/Resources/Fonts/FiraSansCondensed-Medium.ttf"
-#define JETBRAINS_VAR_PATH        "/System/Resources/Fonts/FiraMono-Regular.ttf"
-#define JETBRAINS_IT_VAR_PATH     "/System/Resources/Fonts/FiraMono-Bold.ttf"
-#define MATERIAL_ICONS_PATH       "/System/Resources/Fonts/MaterialIcons-Regular.ttf"
-#define INTER_REGULAR_PATH        "/System/Resources/Fonts/FiraSans-Regular.ttf"
-#define INTER_BOLD_PATH           "/System/Resources/Fonts/FiraSans-SemiBold.ttf"
-#define INTER_ITALIC_PATH         "/System/Resources/Fonts/FiraSans-Regular.ttf"
-#define INTER_LEGACY_PATH         "/System/Resources/Fonts/FiraSans-Regular.ttf"
-#define INSTRUMENT_SERIF_REG_PATH "/System/Resources/Fonts/InstrumentSerif-Regular.ttf"
-#define INSTRUMENT_SERIF_IT_PATH  "/System/Resources/Fonts/InstrumentSerif-Italic.ttf"
+#include <ui/theme.h>
+
+/* Font, Wallpaper & Icon Asset Paths (sourced from <ui/theme.h>) */
+#define INTER_VAR_PATH            UI_FONT_PATH_SANS
+#define INTER_IT_VAR_PATH         UI_FONT_PATH_SANS_ITALIC
+#define INTER_TIGHT_VAR_PATH      UI_FONT_PATH_CONDENSED
+#define INTER_TIGHT_IT_VAR_PATH   UI_FONT_PATH_CONDENSED_ITALIC
+#define JETBRAINS_VAR_PATH        UI_FONT_PATH_MONO
+#define JETBRAINS_IT_VAR_PATH     UI_FONT_PATH_MONO_BOLD
+#define MATERIAL_ICONS_PATH       UI_FONT_PATH_ICONS
+#define INTER_REGULAR_PATH        UI_FONT_PATH_SANS
+#define INTER_BOLD_PATH           UI_FONT_PATH_SANS_BOLD
+#define INTER_ITALIC_PATH         UI_FONT_PATH_SANS_ITALIC
+#define INTER_LEGACY_PATH         UI_FONT_PATH_SANS
+#define INSTRUMENT_SERIF_REG_PATH UI_FONT_PATH_DISPLAY
+#define INSTRUMENT_SERIF_IT_PATH  UI_FONT_PATH_DISPLAY_ITALIC
 #define WALLPAPER_QOI_PATH        "/System/Resources/wallpaper.qoi"
 #define EYE_LIGHT_SVG_PATH        "/System/Resources/eye_light.svg"
 #define EYE_DARK_SVG_PATH         "/System/Resources/eye_dark.svg"

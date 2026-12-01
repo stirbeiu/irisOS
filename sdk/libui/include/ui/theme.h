@@ -43,15 +43,23 @@
 #define UI_COLOR_PANIC_BG        0xFF0A0A0Eu /* Solid dark center box for fatal panic */
 
 /* ==============================================================================
- * Typography Scale & Asset Paths (/System/Resources/Fonts/)
+ * System Typography Scale & Asset Paths (Single Source of Truth)
+ * Apps pull system fonts and icons from here unless they bundle custom assets.
  * ============================================================================== */
 
-#define UI_FONT_PATH_DISPLAY     "/System/Resources/Fonts/InstrumentSerif-Regular.ttf"
-#define UI_FONT_PATH_SANS        "/System/Resources/Fonts/FiraSans-Regular.ttf"
-#define UI_FONT_PATH_SANS_BOLD   "/System/Resources/Fonts/FiraSans-SemiBold.ttf"
-#define UI_FONT_PATH_CONDENSED   "/System/Resources/Fonts/FiraSansCondensed-Medium.ttf"
-#define UI_FONT_PATH_MONO        "/System/Resources/Fonts/FiraMono-Regular.ttf"
-#define UI_FONT_PATH_ICONS       "/System/Resources/Fonts/MaterialIcons-Regular.ttf"
+#define UI_FONT_DIR                     "/System/Resources/Fonts"
+
+#define UI_FONT_PATH_DISPLAY            UI_FONT_DIR "/InstrumentSerif-Regular.ttf"
+#define UI_FONT_PATH_DISPLAY_ITALIC     UI_FONT_DIR "/InstrumentSerif-Italic.ttf"
+#define UI_FONT_PATH_SANS               UI_FONT_DIR "/FiraSans-Regular.ttf"
+#define UI_FONT_PATH_SANS_ITALIC        UI_FONT_DIR "/FiraSans-Italic.ttf"
+#define UI_FONT_PATH_SANS_BOLD          UI_FONT_DIR "/FiraSans-SemiBold.ttf"
+#define UI_FONT_PATH_SANS_BOLD_ITALIC   UI_FONT_DIR "/FiraSans-SemiBoldItalic.ttf"
+#define UI_FONT_PATH_CONDENSED          UI_FONT_DIR "/FiraSansCondensed-Medium.ttf"
+#define UI_FONT_PATH_CONDENSED_ITALIC   UI_FONT_DIR "/FiraSansCondensed-MediumItalic.ttf"
+#define UI_FONT_PATH_MONO               UI_FONT_DIR "/FiraMono-Regular.ttf"
+#define UI_FONT_PATH_MONO_BOLD          UI_FONT_DIR "/FiraMono-Bold.ttf"
+#define UI_FONT_PATH_ICONS              UI_FONT_DIR "/MaterialIcons-Regular.ttf"
 
 #define UI_FONT_SIZE_DISPLAY     32u /* Instrument Serif hero/launcher titles */
 #define UI_FONT_SIZE_HEADING     24u /* Instrument Serif dialog/section headers */

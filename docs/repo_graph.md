@@ -158,8 +158,8 @@ Use these exact `Lstart-Lend` ranges with `read_file` instead of reading whole f
 ### `apps/sysutils/net/main.c` (318 LOC)
 `fmt_ipv4` (L32-L35), `parse_ipv4` (L37-L43), `net_rpc` (L45-L80), `cmd_info` (L82-L107), `cmd_ping` (L109-L142), `cmd_resolve` (L144-L158), `loopback_server_thread` (L165-L196), `cmd_loopback` (L198-L246), `cmd_http` (L248-L298), `main` (L300-L318)
 
-### `apps/terminal/main.c` (1163 LOC)
-`apply_term_var_weight` (L220-L240), `init_terminal_font` (L242-L261), `get_term_glyph` (L263-L301), `clear_cell` (L334-L339), `mark_all_rows_dirty` (L341-L345), `term_reset_grid` (L347-L360), `term_scroll_up` (L362-L371), `term_newline` (L373-L381), `term_put_char` (L383-L411), `handle_sgr` (L413-L440), `handle_csi_dispatch` (L442-L526), `term_feed_byte` (L528-L600), `fill_rect_raw` (L606-L632), `draw_glyph_cell` (L634-L715), `find_prompt_prefix_end` (L722-L742), `draw_proportional_run` (L744-L797), `render_terminal_surface` (L799-L877), `is_valid_username` (L883-L907), `spawn_interactive_shell` (L909-L976), `main` (L982-L1163)
+### `apps/terminal/main.c` (1165 LOC)
+`apply_term_var_weight` (L222-L242), `init_terminal_font` (L244-L263), `get_term_glyph` (L265-L303), `clear_cell` (L336-L341), `mark_all_rows_dirty` (L343-L347), `term_reset_grid` (L349-L362), `term_scroll_up` (L364-L373), `term_newline` (L375-L383), `term_put_char` (L385-L413), `handle_sgr` (L415-L442), `handle_csi_dispatch` (L444-L528), `term_feed_byte` (L530-L602), `fill_rect_raw` (L608-L634), `draw_glyph_cell` (L636-L717), `find_prompt_prefix_end` (L724-L744), `draw_proportional_run` (L746-L799), `render_terminal_surface` (L801-L879), `is_valid_username` (L885-L909), `spawn_interactive_shell` (L911-L978), `main` (L984-L1165)
 
 ### `sdk/libsys/src/channel.c` (348 LOC)
 `iris_memcpy` (L30-L37), `iris_close_handles` (L39-L49), `iris_temp_vmo_map` (L51-L70), `iris_temp_vmo_unmap` (L72-L79), `iris_channel_create` (L81-L92), `iris_channel_send` (L94-L160), `iris_channel_parse_msg` (L162-L205), `iris_channel_recv` (L207-L272), `iris_channel_call` (L274-L327), `iris_channel_send_simple` (L329-L336), `iris_channel_reply` (L338-L348)
