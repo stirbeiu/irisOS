@@ -100,9 +100,9 @@ static void fetch_user_list(void) {
         snprintf(g_user_list.users[0].username, sizeof(g_user_list.users[0].username), "admin");
         snprintf(g_user_list.users[0].display_name, sizeof(g_user_list.users[0].display_name), "Administrator");
         snprintf(g_user_list.users[0].avatar_path, sizeof(g_user_list.users[0].avatar_path),
-                 "/System/Resources/avatar_admin.qoi");
+                 "/System/Resources/avatar_admin.png");
         snprintf(g_user_list.users[0].wallpaper_path, sizeof(g_user_list.users[0].wallpaper_path),
-                 "/System/Resources/wallpaper_admin.qoi");
+                 "/System/Resources/wallpaper_admin.png");
         snprintf(g_user_list.users[0].vault_path, sizeof(g_user_list.users[0].vault_path),
                  "/Vaults/admin.img");
         g_user_list.users[0].is_guest = 0;
@@ -110,7 +110,7 @@ static void fetch_user_list(void) {
         snprintf(g_user_list.users[1].username, sizeof(g_user_list.users[1].username), "guest");
         snprintf(g_user_list.users[1].display_name, sizeof(g_user_list.users[1].display_name), "Guest");
         snprintf(g_user_list.users[1].wallpaper_path, sizeof(g_user_list.users[1].wallpaper_path),
-                 "/System/Resources/wallpaper_guest.qoi");
+                 "/System/Resources/wallpaper_guest.png");
         g_user_list.users[1].is_guest = 1;
     }
 
@@ -213,7 +213,7 @@ static zx_status_t attempt_user_login(int idx, const char* passphrase, size_t pl
 
     /* Load user's personal or profile wallpaper if present */
     char user_wp[160];
-    snprintf(user_wp, sizeof(user_wp), "/Users/%s/wallpaper.qoi", u->username);
+    snprintf(user_wp, sizeof(user_wp), "/Users/%s/wallpaper.png", u->username);
     FILE* f = fopen(user_wp, "rb");
     if (f) {
         fclose(f);

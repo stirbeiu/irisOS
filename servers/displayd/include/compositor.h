@@ -33,6 +33,7 @@
 #include <iris/pci.h>
 #include <iris/log.h>
 #include <ui/theme.h>
+#include <ui/image.h>
 #include <wayland-server.h>
 #include <servers/drivers/pci/pci.h>
 #include <servers/drivers/virtio_input/include/virtio_input.h>
@@ -57,6 +58,7 @@
 #define IRIS_TASKBAR_H          46
 
 #include <ui/theme.h>
+#include <ui/image.h>
 
 /* Font, Wallpaper & Icon Asset Paths (sourced from <ui/theme.h>) */
 #define INTER_VAR_PATH            UI_FONT_PATH_SANS
@@ -72,7 +74,7 @@
 #define INTER_LEGACY_PATH         UI_FONT_PATH_SANS
 #define INSTRUMENT_SERIF_REG_PATH UI_FONT_PATH_SANS
 #define INSTRUMENT_SERIF_IT_PATH  UI_FONT_PATH_SANS_ITALIC
-#define WALLPAPER_QOI_PATH        "/System/Resources/wallpaper.qoi"
+#define WALLPAPER_QOI_PATH        "/System/Resources/wallpaper.png"
 #define EYE_LIGHT_SVG_PATH        "/System/Resources/eye_light.svg"
 #define EYE_DARK_SVG_PATH         "/System/Resources/eye_dark.svg"
 
@@ -267,6 +269,7 @@ extern size_t            g_num_wl_layers;
 
 void wl_compositor_try_init(void);
 bool wl_compositor_handle_pointer(int32_t mx, int32_t my, bool is_click, bool pressed);
+void wl_compositor_send_window_pointer(comp_window_t* win, int32_t lx, int32_t ly, bool is_click, bool pressed);
 void wl_compositor_send_key(comp_window_t* win, char ch);
 
 /* Window List State (dynamically growing, zero artificial cap) */

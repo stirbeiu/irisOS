@@ -399,6 +399,16 @@ bool wl_compositor_handle_pointer(int32_t mx, int32_t my, bool is_click, bool pr
     return false;
 }
 
+void wl_compositor_send_window_pointer(comp_window_t* win, int32_t lx, int32_t ly, bool is_click, bool pressed) {
+    if (!g_wl_server || !win || !win->is_wayland) return;
+    if (is_click) {
+        wl_server_send_pointer_button(g_wl_server, win->wl_client_fd, win->wl_surface_id,
+                                      0x110u, pressed ? 1u : 0u, lx, ly);
+    } else {
+        wl_server_send_pointer_motion(g_wl_server, win->wl_client_fd, win->wl_surface_id, lx, ly);
+    }
+}
+
 void wl_compositor_send_key(comp_window_t* win, char ch) {
     if (!g_wl_server || !win || !win->is_wayland) return;
     wl_server_send_keyboard_key(g_wl_server, win->wl_client_fd, win->wl_surface_id, (uint32_t)(uint8_t)ch, 1u);

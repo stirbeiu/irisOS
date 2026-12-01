@@ -154,10 +154,10 @@ OPEN_SANS_IT_VAR="${ROOT_DIR}/resources/fonts/OpenSans-Italic-Variable.ttf"
 SOURCE_CODE_VAR="${ROOT_DIR}/resources/fonts/SourceCodePro-Variable.ttf"
 SOURCE_CODE_IT_VAR="${ROOT_DIR}/resources/fonts/SourceCodePro-Italic-Variable.ttf"
 MATERIAL_ICONS_TTF="${ROOT_DIR}/resources/fonts/MaterialIcons-Regular.ttf"
-WALLPAPER_QOI="${ROOT_DIR}/resources/wallpaper/wallpaper.qoi"
-WALLPAPER_ADMIN_QOI="${ROOT_DIR}/resources/wallpaper/wallpaper_admin.qoi"
-WALLPAPER_GUEST_QOI="${ROOT_DIR}/resources/wallpaper/wallpaper_guest.qoi"
-AVATAR_ADMIN_QOI="${ROOT_DIR}/resources/avatars/avatar_admin.qoi"
+WALLPAPER_PNG="${ROOT_DIR}/resources/wallpaper/wallpaper.png"
+WALLPAPER_ADMIN_PNG="${ROOT_DIR}/resources/wallpaper/wallpaper_admin.png"
+WALLPAPER_GUEST_PNG="${ROOT_DIR}/resources/wallpaper/wallpaper_guest.png"
+AVATAR_ADMIN_PNG="${ROOT_DIR}/resources/avatars/avatar_admin.png"
 EYE_LIGHT_SVG="${ROOT_DIR}/resources/icons/eye_light.svg"
 EYE_DARK_SVG="${ROOT_DIR}/resources/icons/eye_dark.svg"
 LOGO_DARK_H_SVG="${ROOT_DIR}/resources/icons/dark_text_horizontal.svg"
@@ -171,12 +171,8 @@ if [[ ! -f "${OPEN_SANS_VAR}" || ! -f "${OPEN_SANS_IT_VAR}" || \
     echo "==> Fetching Open Sans (Variable), Source Code Pro (Variable), and Material Icons..."
     bash "${ROOT_DIR}/scripts/fetch_fonts.sh"
 fi
-if [[ ! -f "${WALLPAPER_QOI}" ]]; then
-    echo "==> Fetching Unsplash wallpaper (${WALLPAPER_QOI})..."
-    python3 "${ROOT_DIR}/scripts/fetch_wallpaper.py"
-fi
-if [[ ! -f "${WALLPAPER_ADMIN_QOI}" || ! -f "${WALLPAPER_GUEST_QOI}" || ! -f "${AVATAR_ADMIN_QOI}" ]]; then
-    echo "==> Generating default per-user wallpapers and avatars..."
+if [[ ! -f "${WALLPAPER_PNG}" || ! -f "${WALLPAPER_ADMIN_PNG}" || ! -f "${WALLPAPER_GUEST_PNG}" || ! -f "${AVATAR_ADMIN_PNG}" ]]; then
+    echo "==> Generating standard PNG wallpapers and user avatars..."
     python3 "${ROOT_DIR}/scripts/gen_user_assets.py"
 fi
 SYS_LIBS=(
@@ -192,6 +188,8 @@ SYS_LIBS=(
     "${BUILD_DIR}/lib/libfreetype.a"
     "${BUILD_DIR}/bin/iris_compositor"
     "${BUILD_DIR}/bin/shell"
+    "${BUILD_DIR}/bin/files"
+    "${BUILD_DIR}/bin/sysmon"
     "${BUILD_DIR}/bin/terminal"
     "${BUILD_DIR}/bin/iris_net"
     "${OPEN_SANS_VAR}"
@@ -199,10 +197,10 @@ SYS_LIBS=(
     "${SOURCE_CODE_VAR}"
     "${SOURCE_CODE_IT_VAR}"
     "${MATERIAL_ICONS_TTF}"
-    "${WALLPAPER_QOI}"
-    "${WALLPAPER_ADMIN_QOI}"
-    "${WALLPAPER_GUEST_QOI}"
-    "${AVATAR_ADMIN_QOI}"
+    "${WALLPAPER_PNG}"
+    "${WALLPAPER_ADMIN_PNG}"
+    "${WALLPAPER_GUEST_PNG}"
+    "${AVATAR_ADMIN_PNG}"
     "${EYE_LIGHT_SVG}"
     "${EYE_DARK_SVG}"
     "${LOGO_DARK_H_SVG}"

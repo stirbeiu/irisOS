@@ -438,8 +438,9 @@ static int format_ufs2_file(int fd, uint64_t total_sectors, const char* volname,
             const char* slash = strrchr(lib_paths[i], '/');
             const char* bname = slash ? (slash + 1) : lib_paths[i];
             bool is_font = (strstr(bname, ".otf") != NULL || strstr(bname, ".ttf") != NULL);
-            bool is_res_asset = (strstr(bname, ".qoi") != NULL || strstr(bname, ".bmp") != NULL ||
-                                 strstr(bname, ".svg") != NULL);
+            bool is_res_asset = (strstr(bname, ".png") != NULL || strstr(bname, ".jpg") != NULL ||
+                                 strstr(bname, ".jpeg") != NULL || strstr(bname, ".bmp") != NULL ||
+                                 strstr(bname, ".gif") != NULL || strstr(bname, ".svg") != NULL);
             bool is_srv_bin = (!is_font && !is_res_asset &&
                                strstr(bname, ".so") == NULL && strstr(bname, ".a") == NULL);
             if (is_font && strcmp(bname, "Inter-Regular.otf") == 0) {
@@ -561,11 +562,16 @@ static int format_ufs2_file(int fd, uint64_t total_sectors, const char* volname,
         for (size_t i = 0; i < valid_libs; ++i) {
             bool is_font = (strstr(lib_allocs[i].name, ".otf") != NULL ||
                             strstr(lib_allocs[i].name, ".ttf") != NULL);
-            bool is_res_asset = (strstr(lib_allocs[i].name, ".qoi") != NULL ||
+            bool is_res_asset = (strstr(lib_allocs[i].name, ".png") != NULL ||
+                                 strstr(lib_allocs[i].name, ".jpg") != NULL ||
+                                 strstr(lib_allocs[i].name, ".jpeg") != NULL ||
                                  strstr(lib_allocs[i].name, ".bmp") != NULL ||
+                                 strstr(lib_allocs[i].name, ".gif") != NULL ||
                                  strstr(lib_allocs[i].name, ".svg") != NULL);
             bool is_bin_app = (strcmp(lib_allocs[i].name, "terminal") == 0 ||
                                strcmp(lib_allocs[i].name, "shell") == 0 ||
+                               strcmp(lib_allocs[i].name, "files") == 0 ||
+                               strcmp(lib_allocs[i].name, "sysmon") == 0 ||
                                strcmp(lib_allocs[i].name, "iris_net") == 0);
             bool is_srv_bin = (!is_font && !is_res_asset && !is_bin_app &&
                                strstr(lib_allocs[i].name, ".so") == NULL &&
@@ -794,8 +800,8 @@ static int format_ufs2_file(int fd, uint64_t total_sectors, const char* volname,
         pwrite(fd, dir_blk, 4096, (off_t)blk_vaults * 4096);
 
         const char* accounts_txt =
-            "admin|Administrator|/System/Resources/avatar_admin.qoi|/System/Resources/wallpaper_admin.qoi|/Vaults/admin.img|0\n"
-            "guest|Guest||/System/Resources/wallpaper_guest.qoi||1\n";
+            "admin|Administrator|/System/Resources/avatar_admin.png|/System/Resources/wallpaper_admin.png|/Vaults/admin.img|0\n"
+            "guest|Guest||/System/Resources/wallpaper_guest.png||1\n";
         uint8_t acc_blk[4096];
         memset(acc_blk, 0, sizeof(acc_blk));
         memcpy(acc_blk, accounts_txt, strlen(accounts_txt));

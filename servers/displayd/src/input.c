@@ -146,8 +146,16 @@ void handle_mouse_button(bool pressed) {
             login_handle_mouse_up(g_cursor_x, g_cursor_y, g_fb_width, g_fb_height);
             return;
         }
-        if (g_num_wl_layers > 0) {
-            wl_compositor_handle_pointer(g_cursor_x, g_cursor_y, true, false);
+        if (g_num_wl_layers > 0 && wl_compositor_handle_pointer(g_cursor_x, g_cursor_y, true, false)) {
+            return;
+        }
+        if (g_num_windows > 0) {
+            comp_window_t* top = &g_windows[g_num_windows - 1];
+            if (top->is_wayland && !top->is_minimized) {
+                int32_t lx = g_cursor_x - (top->x + IRIS_WIN_BORDER_PX);
+                int32_t ly = g_cursor_y - (top->y + IRIS_WIN_BORDER_PX + IRIS_WIN_TITLEBAR_H);
+                wl_compositor_send_window_pointer(top, lx, ly, true, false);
+            }
         }
         return;
     }
@@ -276,6 +284,10 @@ void handle_mouse_button(bool pressed) {
                 g_drag_window_id = w->window_id;
                 g_drag_off_x     = g_cursor_x - w->x;
                 g_drag_off_y     = g_cursor_y - w->y;
+            } else if (w->is_wayland) {
+                int32_t lx = g_cursor_x - (w->x + IRIS_WIN_BORDER_PX);
+                int32_t ly = g_cursor_y - (w->y + IRIS_WIN_BORDER_PX + IRIS_WIN_TITLEBAR_H);
+                wl_compositor_send_window_pointer(w, lx, ly, true, true);
             }
             break;
         }
@@ -435,8 +447,18 @@ void poll_input_devices(void) {
         } else if (login_is_active()) {
             login_handle_hover(g_cursor_x, g_cursor_y, g_fb_width, g_fb_height);
         } else {
-            if (g_num_wl_layers > 0) {
-                wl_compositor_handle_pointer(g_cursor_x, g_cursor_y, false, false);
+            bool over_layer = (g_num_wl_layers > 0) &&
+                              wl_compositor_handle_pointer(g_cursor_x, g_cursor_y, false, false);
+            if (!over_layer && g_num_windows > 0) {
+                comp_window_t* top = &g_windows[g_num_windows - 1];
+                if (top->is_wayland && !top->is_minimized) {
+                    int32_t cx = top->x + IRIS_WIN_BORDER_PX;
+                    int32_t cy = top->y + IRIS_WIN_BORDER_PX + IRIS_WIN_TITLEBAR_H;
+                    if (g_cursor_x >= cx && g_cursor_x < cx + (int32_t)top->client_w &&
+                        g_cursor_y >= cy && g_cursor_y < cy + (int32_t)top->client_h) {
+                        wl_compositor_send_window_pointer(top, g_cursor_x - cx, g_cursor_y - cy, false, false);
+                    }
+                }
             }
 
             /* 2. Focused window caption button hover state (only dirties 96x30 strip when hovered button changes) */

@@ -1,0 +1,76 @@
+/*
+ * irisOS - Modern 64-bit Microkernel Operating System
+ *
+ * File: sdk/libui/include/ui/ui.h
+ * Purpose: Native Wayland Modern UI Toolkit (libui) — double-buffered wl_shm
+ *          windows, Open Sans / Source Code Pro variable typography, Material
+ *          Icons, ui_image blitting, and press-hold-release hit testing.
+ *
+ * Licensing: MIT License. Permissive Zone 1 SDK header.
+ */
+
+#ifndef UI_UI_H_
+#define UI_UI_H_
+
+#include <ui/theme.h>
+#include <ui/image.h>
+#include <stdint.h>
+#include <stdbool.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+typedef struct ui_window ui_window_t;
+
+typedef struct ui_callbacks {
+    void (*on_draw)(ui_window_t* win, void* user);
+    void (*on_pointer)(ui_window_t* win, int32_t x, int32_t y, bool pressed, bool released, void* user);
+    void (*on_key)(ui_window_t* win, uint32_t key, bool pressed, void* user);
+    void (*on_tick)(ui_window_t* win, void* user);
+} ui_callbacks_t;
+
+/**
+ * @brief Connect to Wayland display and create a double-buffered xdg_toplevel window.
+ */
+ui_window_t* ui_window_create(const char* title, uint32_t width, uint32_t height);
+
+/**
+ * @brief Destroy window, unmap SHM buffer, and disconnect Wayland display.
+ */
+void ui_window_destroy(ui_window_t* win);
+
+/**
+ * @brief Request the event loop to exit cleanly.
+ */
+void ui_window_quit(ui_window_t* win);
+
+/**
+ * @brief Mark window dirty so it re-renders on the next cycle.
+ */
+void ui_window_invalidate(ui_window_t* win);
+
+uint32_t ui_window_width(const ui_window_t* win);
+uint32_t ui_window_height(const ui_window_t* win);
+
+/* Flat Modern UI drawing primitives (write into double-buffered backbuffer) */
+void ui_draw_rect(ui_window_t* win, int32_t x, int32_t y, uint32_t w, uint32_t h, uint32_t argb);
+void ui_draw_border(ui_window_t* win, int32_t x, int32_t y, uint32_t w, uint32_t h, uint32_t argb);
+void ui_draw_text(ui_window_t* win, int32_t x, int32_t y, uint32_t px_size,
+                  uint32_t weight, bool italic, bool mono, const char* text, uint32_t argb);
+int32_t ui_measure_text(ui_window_t* win, uint32_t px_size, uint32_t weight,
+                        bool italic, bool mono, const char* text);
+void ui_draw_icon(ui_window_t* win, int32_t x, int32_t y, uint32_t px_size,
+                  uint32_t codepoint, uint32_t argb);
+void ui_draw_image(ui_window_t* win, int32_t x, int32_t y, const ui_image_t* img);
+
+/**
+ * @brief Run the blocking Wayland poll() event loop until ui_window_quit() or disconnect.
+ */
+int ui_window_run(ui_window_t* win, const ui_callbacks_t* cb, void* user, int tick_ms);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* UI_UI_H_ */

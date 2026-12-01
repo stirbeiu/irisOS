@@ -1214,7 +1214,7 @@ void compositor_tick_wallpaper_crossfade(void) {
 }
 
 /* ==============================================================================
- * Lossless QOI Decoder & Dynamic Aspect-Fill Wallpaper Scaler
+ * Standard Image Decoder (PNG/JPG/BMP/GIF/TGA/SVG via ui_image) & Aspect-Fill Scaler
  * ============================================================================== */
 
 bool load_qoi_wallpaper_aspect_fill(const char* path, pixman_image_t* dst_surface,
@@ -1223,119 +1223,20 @@ bool load_qoi_wallpaper_aspect_fill(const char* path, pixman_image_t* dst_surfac
         return false;
     }
 
-    FILE* fp = fopen(path, "rb");
-    if (!fp) {
+    ui_image_t decoded;
+    if (!ui_image_load(path, &decoded)) {
         return false;
     }
 
-    if (fseek(fp, 0, SEEK_END) != 0) {
-        fclose(fp);
-        return false;
-    }
-    long fsize = ftell(fp);
-    if (fsize < 22 || fsize > 16 * 1024 * 1024) {
-        fclose(fp);
-        return false;
-    }
-    rewind(fp);
+    uint32_t src_w = decoded.width;
+    uint32_t src_h = decoded.height;
+    uint32_t* src_pixels = decoded.pixels;
 
-    uint8_t* data = (uint8_t*)malloc((size_t)fsize);
-    if (!data) {
-        fclose(fp);
-        return false;
-    }
-
-    size_t nread = fread(data, 1, (size_t)fsize, fp);
-    fclose(fp);
-    if (nread != (size_t)fsize) {
-        free(data);
-        return false;
-    }
-
-    /* Validate 14-byte QOI header ("qoif") */
-    if (data[0] != 'q' || data[1] != 'o' || data[2] != 'i' || data[3] != 'f') {
-        free(data);
-        return false;
-    }
-
-    uint32_t src_w = ((uint32_t)data[4] << 24) | ((uint32_t)data[5] << 16) |
-                     ((uint32_t)data[6] << 8)  |  (uint32_t)data[7];
-    uint32_t src_h = ((uint32_t)data[8] << 24) | ((uint32_t)data[9] << 16) |
-                     ((uint32_t)data[10] << 8) |  (uint32_t)data[11];
-    uint8_t channels = data[12];
-
-    if (src_w == 0 || src_h == 0 || src_w > 8192u || src_h > 8192u || (channels != 3 && channels != 4)) {
-        free(data);
-        return false;
-    }
-
-    size_t total_px = (size_t)src_w * (size_t)src_h;
-    uint32_t* src_pixels = (uint32_t*)malloc(total_px * sizeof(uint32_t));
-    if (!src_pixels) {
-        free(data);
-        return false;
-    }
-
-    uint32_t index[64];
-    memset(index, 0, sizeof(index));
-
-    uint8_t r = 0, g = 0, b = 0, a = 255;
-    size_t pos = 14;
-    size_t end_pos = (size_t)fsize - 8;
-    uint32_t run = 0;
-
-    for (size_t px = 0; px < total_px; ++px) {
-        if (run > 0) {
-            run--;
-        } else if (pos < end_pos) {
-            uint8_t b1 = data[pos++];
-            if (b1 == 0xFEu) { /* QOI_OP_RGB */
-                if (pos + 3 <= end_pos) {
-                    r = data[pos++];
-                    g = data[pos++];
-                    b = data[pos++];
-                }
-            } else if (b1 == 0xFFu) { /* QOI_OP_RGBA */
-                if (pos + 4 <= end_pos) {
-                    r = data[pos++];
-                    g = data[pos++];
-                    b = data[pos++];
-                    a = data[pos++];
-                }
-            } else if ((b1 & 0xC0u) == 0x00u) { /* QOI_OP_INDEX */
-                uint32_t c = index[b1 & 63u];
-                r = (uint8_t)((c >> 16) & 0xFFu);
-                g = (uint8_t)((c >> 8)  & 0xFFu);
-                b = (uint8_t)(c & 0xFFu);
-                a = (uint8_t)((c >> 24) & 0xFFu);
-            } else if ((b1 & 0xC0u) == 0x40u) { /* QOI_OP_DIFF */
-                r = (uint8_t)(r + ((int)((b1 >> 4) & 0x03u) - 2));
-                g = (uint8_t)(g + ((int)((b1 >> 2) & 0x03u) - 2));
-                b = (uint8_t)(b + ((int)(b1 & 0x03u) - 2));
-            } else if ((b1 & 0xC0u) == 0x80u) { /* QOI_OP_LUMA */
-                if (pos < end_pos) {
-                    uint8_t b2 = data[pos++];
-                    int vg = (int)(b1 & 0x3Fu) - 32;
-                    r = (uint8_t)(r + vg - 8 + ((int)((b2 >> 4) & 0x0Fu)));
-                    g = (uint8_t)(g + vg);
-                    b = (uint8_t)(b + vg - 8 + ((int)(b2 & 0x0Fu)));
-                }
-            } else if ((b1 & 0xC0u) == 0xC0u) { /* QOI_OP_RUN */
-                run = (uint32_t)(b1 & 0x3Fu);
-            }
-            uint32_t hash = ((uint32_t)r * 3u + (uint32_t)g * 5u + (uint32_t)b * 7u + (uint32_t)a * 11u) & 63u;
-            index[hash] = ((uint32_t)a << 24) | ((uint32_t)r << 16) | ((uint32_t)g << 8) | (uint32_t)b;
-        }
-        src_pixels[px] = 0xFF000000u | ((uint32_t)r << 16) | ((uint32_t)g << 8) | (uint32_t)b;
-    }
-
-    free(data);
-
-    pixman_image_t* src_img = pixman_image_create_bits(PIXMAN_x8r8g8b8,
+    pixman_image_t* src_img = pixman_image_create_bits(PIXMAN_a8r8g8b8,
                                                        (int)src_w, (int)src_h,
                                                        src_pixels, (int)(src_w * 4u));
     if (!src_img) {
-        free(src_pixels);
+        ui_image_free(&decoded);
         return false;
     }
 

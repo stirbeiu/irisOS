@@ -864,12 +864,36 @@ file(COPY_FILE "${IRIS_ROOT}/sdk/libui/include/iris/gui.h"
                "${SYSROOT_INC_DIR}/iris/gui.h" ONLY_IF_DIFFERENT)
 file(COPY_FILE "${IRIS_ROOT}/sdk/libui/include/ui/theme.h"
                "${SYSROOT_INC_DIR}/ui/theme.h" ONLY_IF_DIFFERENT)
+file(COPY_FILE "${IRIS_ROOT}/sdk/libui/include/ui/image.h"
+               "${SYSROOT_INC_DIR}/ui/image.h" ONLY_IF_DIFFERENT)
+file(COPY_FILE "${IRIS_ROOT}/sdk/libui/include/ui/ui.h"
+               "${SYSROOT_INC_DIR}/ui/ui.h" ONLY_IF_DIFFERENT)
 file(COPY_FILE "${IRIS_ROOT}/sdk/libwayland/include/wayland-wire.h"
                "${SYSROOT_INC_DIR}/wayland-wire.h" ONLY_IF_DIFFERENT)
 file(COPY_FILE "${IRIS_ROOT}/sdk/libwayland/include/wayland-client.h"
                "${SYSROOT_INC_DIR}/wayland-client.h" ONLY_IF_DIFFERENT)
 file(COPY_FILE "${IRIS_ROOT}/sdk/libwayland/include/wayland-server.h"
                "${SYSROOT_INC_DIR}/wayland-server.h" ONLY_IF_DIFFERENT)
+
+# Native Modern UI Toolkit (libui.a — Wayland + Open Sans/Source Code Pro + PNG/JPG/SVG)
+add_library(ui_static STATIC
+    "${IRIS_ROOT}/sdk/libui/src/ui_image.c"
+    "${IRIS_ROOT}/sdk/libui/src/ui_kit.c"
+)
+add_dependencies(ui_static zircon_syscall_headers mlibc_target pixman freetype wayland_client_static)
+target_link_libraries(ui_static PRIVATE iris_userland_common)
+target_include_directories(ui_static PUBLIC
+    "${IRIS_ROOT}/sdk/libui/include"
+    "${IRIS_ROOT}/sdk/libwayland/include"
+    "${IRIS_ROOT}/sdk/libsys/include"
+    "${IRIS_ROOT}/vendor/freetype/include"
+    "${SYSROOT_INC_DIR}"
+)
+target_compile_options(ui_static PRIVATE -fPIC -O2 -Wall -Wextra -Wno-unused-parameter)
+set_target_properties(ui_static PROPERTIES
+    OUTPUT_NAME "ui"
+    ARCHIVE_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/lib"
+)
 
 set(LIBIRIS_GUI_SRCS
     "${IRIS_ROOT}/sdk/libui/src/gui.c"
@@ -1202,6 +1226,7 @@ iris_add_userland_executable(iris_compositor
         "${IRIS_ROOT}/servers/displayd/src/taskbar.c"
         "${IRIS_ROOT}/servers/displayd/src/login.c"
         "${IRIS_ROOT}/servers/drivers/virtio_input/src/virtio_input.c"
+        "${IRIS_ROOT}/sdk/libui/src/ui_image.c"
     LIBRARIES pixman freetype wayland_server_static
     INCLUDES
         "${IRIS_ROOT}/servers/displayd/include"
@@ -1218,6 +1243,26 @@ iris_add_userland_executable(shell
     INCLUDES
         "${IRIS_ROOT}/sdk/libwayland/include"
         "${IRIS_ROOT}/sdk/libui/include"
+)
+
+# 5d. Native Modern UI File Explorer (/System/Bin/files)
+iris_add_userland_executable(files
+    SOURCES
+        "${IRIS_ROOT}/apps/files/main.c"
+    LIBRARIES ui_static wayland_client_static pixman freetype
+    INCLUDES
+        "${IRIS_ROOT}/sdk/libui/include"
+        "${IRIS_ROOT}/sdk/libwayland/include"
+)
+
+# 5e. Native Modern UI System Monitor (/System/Bin/sysmon)
+iris_add_userland_executable(sysmon
+    SOURCES
+        "${IRIS_ROOT}/apps/sysmon/main.c"
+    LIBRARIES ui_static wayland_client_static pixman freetype
+    INCLUDES
+        "${IRIS_ROOT}/sdk/libui/include"
+        "${IRIS_ROOT}/sdk/libwayland/include"
 )
 
 # 6. Toybox Multicall Userland Binary
