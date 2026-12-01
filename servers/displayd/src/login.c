@@ -25,6 +25,7 @@ static bool                    g_login_active = false;
 
 static iris_fs_user_list_resp_t     g_user_list;
 static iris_sys_session_list_resp_t g_active_sessions;
+static bool                         g_has_ever_logged_in = false;
 static uint32_t*                    g_avatar_bufs[IRIS_MAX_USER_PROFILES];
 static int                     g_selected_idx = -1;
 static char                    g_pw[128];
@@ -123,22 +124,42 @@ static void fetch_user_list(void) {
     load_user_avatars();
 }
 
+static uint32_t g_sys_txid = 3200u;
+
+static zx_status_t wait_sys_reply(uint32_t expected_txid, uint8_t* rb, uint32_t rb_cap,
+                                  uint32_t* out_ab, uint64_t timeout_ns) {
+    uint64_t deadline = zx_clock_get_monotonic() + timeout_ns;
+    for (int tries = 0; tries < 8; ++tries) {
+        zx_signals_t obs = 0;
+        zx_status_t st = zx_object_wait_one(g_login_sys_ch, ZX_CHANNEL_READABLE | ZX_CHANNEL_PEER_CLOSED,
+                                            deadline, &obs);
+        if (st != ZX_OK) return st;
+        if (!(obs & ZX_CHANNEL_READABLE)) return ZX_ERR_PEER_CLOSED;
+        uint32_t ab = 0, ah = 0;
+        st = zx_channel_read(g_login_sys_ch, 0, rb, NULL, rb_cap, 0, &ab, &ah);
+        if (st != ZX_OK) return st;
+        if (ab >= sizeof(iris_msg_hdr_t)) {
+            const iris_msg_hdr_t* rep = (const iris_msg_hdr_t*)rb;
+            if (rep->txid == expected_txid) {
+                if (out_ab) *out_ab = ab;
+                return ZX_OK;
+            }
+        }
+    }
+    return ZX_ERR_TIMED_OUT;
+}
+
 static void fetch_active_sessions(void) {
     memset(&g_active_sessions, 0, sizeof(g_active_sessions));
-    if (g_login_sys_ch == ZX_HANDLE_INVALID) return;
-    static uint32_t txid = 3150;
+    if (!g_has_ever_logged_in || g_login_sys_ch == ZX_HANDLE_INVALID) return;
+    uint32_t tx = ++g_sys_txid;
     iris_msg_hdr_t req;
-    iris_msg_hdr_init(&req, IRIS_PROTO_SYSTEM, IRIS_SYS_OP_LIST_SESSIONS, txid++, 0);
+    iris_msg_hdr_init(&req, IRIS_PROTO_SYSTEM, IRIS_SYS_OP_LIST_SESSIONS, tx, 0);
     if (zx_channel_write(g_login_sys_ch, 0, &req, sizeof(req), NULL, 0) != ZX_OK) return;
-    zx_signals_t obs = 0;
-    if (zx_object_wait_one(g_login_sys_ch, ZX_CHANNEL_READABLE | ZX_CHANNEL_PEER_CLOSED,
-                           zx_clock_get_monotonic() + 2000000000ULL, &obs) != ZX_OK ||
-        !(obs & ZX_CHANNEL_READABLE)) {
-        return;
-    }
-    uint8_t rb[sizeof(iris_msg_hdr_t) + sizeof(iris_sys_session_list_resp_t)] __attribute__((aligned(8)));
-    uint32_t ab = 0, ah = 0;
-    if (zx_channel_read(g_login_sys_ch, 0, rb, NULL, sizeof(rb), 0, &ab, &ah) == ZX_OK && ab >= sizeof(rb)) {
+    uint8_t rb[sizeof(iris_msg_hdr_t) + sizeof(iris_sys_session_list_resp_t) + 64] __attribute__((aligned(8)));
+    uint32_t ab = 0;
+    if (wait_sys_reply(tx, rb, sizeof(rb), &ab, 2000000000ULL) == ZX_OK &&
+        ab >= sizeof(iris_msg_hdr_t) + sizeof(iris_sys_session_list_resp_t)) {
         const iris_msg_hdr_t* rh = (const iris_msg_hdr_t*)rb;
         if (rh->status == ZX_OK) {
             memcpy(&g_active_sessions, rb + sizeof(iris_msg_hdr_t), sizeof(g_active_sessions));
@@ -164,10 +185,10 @@ static zx_status_t send_sys_op_with_handle(uint32_t opcode, const void* payload,
         if (hnd != ZX_HANDLE_INVALID) zx_handle_close(hnd);
         return ZX_ERR_INVALID_ARGS;
     }
-    static uint32_t txid = 3200;
+    uint32_t tx = ++g_sys_txid;
     uint8_t buf[sizeof(iris_msg_hdr_t) + 256] __attribute__((aligned(8)));
     iris_msg_hdr_t* hdr = (iris_msg_hdr_t*)buf;
-    iris_msg_hdr_init(hdr, IRIS_PROTO_SYSTEM, opcode, txid++, plen);
+    iris_msg_hdr_init(hdr, IRIS_PROTO_SYSTEM, opcode, tx, plen);
     if (plen > 0 && payload) memcpy(buf + sizeof(iris_msg_hdr_t), payload, plen);
     uint32_t nh = (hnd != ZX_HANDLE_INVALID) ? 1u : 0u;
     zx_status_t st = zx_channel_write(g_login_sys_ch, 0, buf,
@@ -175,14 +196,9 @@ static zx_status_t send_sys_op_with_handle(uint32_t opcode, const void* payload,
                                       nh ? &hnd : NULL, nh);
     if (st != ZX_OK) return st;
 
-    zx_signals_t obs = 0;
-    st = zx_object_wait_one(g_login_sys_ch, ZX_CHANNEL_READABLE | ZX_CHANNEL_PEER_CLOSED,
-                            zx_clock_get_monotonic() + 10000000000ULL, &obs);
-    if (st != ZX_OK) return st;
-    if (!(obs & ZX_CHANNEL_READABLE)) return ZX_ERR_PEER_CLOSED;
-    uint8_t rb[sizeof(iris_msg_hdr_t) + 64] __attribute__((aligned(8)));
-    uint32_t ab = 0, ah = 0;
-    st = zx_channel_read(g_login_sys_ch, 0, rb, NULL, sizeof(rb), 0, &ab, &ah);
+    uint8_t rb[sizeof(iris_msg_hdr_t) + sizeof(iris_sys_session_list_resp_t) + 64] __attribute__((aligned(8)));
+    uint32_t ab = 0;
+    st = wait_sys_reply(tx, rb, sizeof(rb), &ab, 10000000000ULL);
     if (st != ZX_OK || ab < sizeof(iris_msg_hdr_t)) return (st != ZX_OK) ? st : ZX_ERR_IO;
     const iris_msg_hdr_t* rep = (const iris_msg_hdr_t*)rb;
     if (out_session_id && ab >= sizeof(iris_msg_hdr_t) + sizeof(iris_sys_session_login_resp_t)) {
@@ -248,7 +264,8 @@ static zx_status_t attempt_user_login(int idx, const char* passphrase, size_t pl
     zx_status_t login_spawn_st = send_sys_op_with_handle(IRIS_SYS_OP_SESSION_LOGIN, &sreq, sizeof(sreq),
                                                          term_comp_cli, &assigned_sid);
     if (assigned_sid != 0u) {
-        g_active_session_id = assigned_sid;
+        g_active_session_id  = assigned_sid;
+        g_has_ever_logged_in = true;
     }
     if (login_spawn_st == ZX_ERR_NO_MEMORY) {
         compositor_show_oom_dialog();
