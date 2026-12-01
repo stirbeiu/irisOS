@@ -2619,17 +2619,21 @@ __attribute__((noreturn)) void _start(void* start_arg, void* vdso_base) {
                 }
             }
             send_fshost_user_logout(fshost_client);
-            stop_process_gracefully("iris_compositor", &proc_comp, &comp_client, false);
-            stop_process_gracefully("iris_netstack", &proc_netstack, &net_client, false);
+            stop_process_gracefully("displayd", &proc_comp, &comp_client, false);
+            stop_process_gracefully("netd", &proc_netstack, &net_client, false);
             stop_process_gracefully("virtio_net", &proc_net_drv, NULL, true);
-            stop_process_gracefully("iris_pty", &proc_pty, &pty_client, true);
+            stop_process_gracefully("ptyd", &proc_pty, &pty_client, true);
             send_fshost_sync(fshost_client);
-            stop_process_gracefully("iris_fshost", &proc_fshost, &fshost_client, false);
+            stop_process_gracefully("fsd", &proc_fshost, &fshost_client, false);
             send_crypt_lock(crypt_client_for_its);
-            stop_process_gracefully("iris_crypt", &proc_crypt, &crypt_client_for_its, false);
+            stop_process_gracefully("cryptd", &proc_crypt, &crypt_client_for_its, false);
             stop_process_gracefully(has_gpu ? "virtio_gpu" : "gop_fb", &proc_gpu, &gpu_client, false);
             stop_process_gracefully("virtio_blk", &proc_blk, &blk_client, false);
 
+            /* Brief pause so host UI / key-up events drain cleanly before ACPI poweroff */
+            if (g_zx_nanosleep) {
+                g_zx_nanosleep(iris_deadline_after(200000000ULL));
+            }
             if (g_zx_system_powerctl && g_root_resource != ZX_HANDLE_INVALID) {
                 zx_system_powerctl_arg_t arg;
                 iris_memset(&arg, 0, sizeof(arg));
