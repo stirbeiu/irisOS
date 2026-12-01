@@ -36,7 +36,7 @@
 #include <libufs.h>
 #include "mbedtls/aes.h"
 #include "mbedtls/sha256.h"
-#include "servers/iris_crypt/include/iris_crypt.h"
+#include "servers/cryptd/include/iris_crypt.h"
 
 uint32_t ffs_calc_sbhash(struct fs *);
 
@@ -565,7 +565,6 @@ static int format_ufs2_file(int fd, uint64_t total_sectors, const char* volname,
                                  strstr(lib_allocs[i].name, ".bmp") != NULL ||
                                  strstr(lib_allocs[i].name, ".svg") != NULL);
             bool is_bin_app = (strcmp(lib_allocs[i].name, "terminal") == 0 ||
-                               strcmp(lib_allocs[i].name, "iris_bench") == 0 ||
                                strcmp(lib_allocs[i].name, "iris_net") == 0);
             bool is_srv_bin = (!is_font && !is_res_asset && !is_bin_app &&
                                strstr(lib_allocs[i].name, ".so") == NULL &&

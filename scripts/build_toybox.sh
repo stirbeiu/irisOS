@@ -113,7 +113,7 @@ COMMON_CFLAGS=(
     "-isystem" "${COMPAT_DIR}"
     "-isystem" "${OUT_DIR}/mlibc"
     "-isystem" "${ROOT_DIR}/sdk/mlibc-sysdeps/iris/include"
-    "-isystem" "${ROOT_DIR}/sdk/libiris/include"
+    "-isystem" "${ROOT_DIR}/sdk/libsys/include"
     "-isystem" "${ROOT_DIR}"
     "-isystem" "${ROOT_DIR}/kernel/zircon/system/public"
     "-isystem" "${OUT_DIR}/gen"

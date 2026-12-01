@@ -41,19 +41,19 @@ if (NOT CMAKE_CROSSCOMPILING)
         "${MBEDTLS_ROOT}/library/sha512.c"
         "${MBEDTLS_ROOT}/library/platform_util.c"
         "${MBEDTLS_ROOT}/library/constant_time.c"
-        "${IRIS_ROOT}/servers/iris_crypt/src/argon2.c"
+        "${IRIS_ROOT}/servers/cryptd/src/argon2.c"
     )
 
     add_executable(mkufs2 ${MKUFS2_SRCS})
 
     target_include_directories(mkufs2 PRIVATE
-        "${IRIS_ROOT}/servers/iris_fshost/include/compat"
+        "${IRIS_ROOT}/servers/fsd/include/compat"
         "${LIBUFS_ROOT}/libufs"
         "${LIBUFS_ROOT}/sys"
         "${MBEDTLS_ROOT}/include"
         "${MBEDTLS_ROOT}/library"
         "${BUILD_DIR}"
-        "${IRIS_ROOT}/servers/iris_crypt/src"
+        "${IRIS_ROOT}/servers/cryptd/src"
         "${IRIS_ROOT}"
     )
 
@@ -225,7 +225,7 @@ add_custom_target(zircon_shared ALL DEPENDS "${CMAKE_BINARY_DIR}/lib/libzircon.s
 set(IRIS_SYSTEM_NODE "irisOS-dev" CACHE STRING "System node name / hostname for irisOS")
 
 set(IRIS_INIT_SRCS
-    "${IRIS_ROOT}/servers/iris_init/src/main.c"
+    "${IRIS_ROOT}/servers/init/src/main.c"
     "${IRIS_ROOT}/servers/drivers/pci/pci.c"
 )
 
@@ -238,7 +238,7 @@ target_compile_definitions(iris_init PRIVATE
 
 target_include_directories(iris_init PRIVATE
     "${IRIS_ROOT}"
-    "${IRIS_ROOT}/sdk/libiris/include"
+    "${IRIS_ROOT}/sdk/libsys/include"
     "${GEN_DIR}"
     "${GEN_DIR}/zircon"
     "${ZIRCON_ROOT}/system/public"
@@ -277,12 +277,12 @@ set_target_properties(iris_init PROPERTIES
 # Target: libiris (irisOS Native SDK - Zone 1 Permissive MIT)
 # ==============================================================================
 set(LIBIRIS_SRCS
-    "${IRIS_ROOT}/sdk/libiris/src/channel.c"
-    "${IRIS_ROOT}/sdk/libiris/src/vmo.c"
-    "${IRIS_ROOT}/sdk/libiris/src/spawn.c"
-    "${IRIS_ROOT}/sdk/libiris/src/init.c"
-    "${IRIS_ROOT}/sdk/libiris/src/pci.c"
-    "${IRIS_ROOT}/sdk/libiris/src/pty.c"
+    "${IRIS_ROOT}/sdk/libsys/src/channel.c"
+    "${IRIS_ROOT}/sdk/libsys/src/vmo.c"
+    "${IRIS_ROOT}/sdk/libsys/src/spawn.c"
+    "${IRIS_ROOT}/sdk/libsys/src/init.c"
+    "${IRIS_ROOT}/sdk/libsys/src/pci.c"
+    "${IRIS_ROOT}/sdk/libsys/src/pty.c"
 )
 
 # 1. Static library (libiris.a)
@@ -290,7 +290,7 @@ add_library(iris_static STATIC ${LIBIRIS_SRCS})
 add_dependencies(iris_static zircon_syscall_headers)
 
 target_include_directories(iris_static PUBLIC
-    "${IRIS_ROOT}/sdk/libiris/include"
+    "${IRIS_ROOT}/sdk/libsys/include"
     "${IRIS_ROOT}"
     "${GEN_DIR}"
     "${GEN_DIR}/zircon"
@@ -339,14 +339,14 @@ add_custom_target(iris_shared ALL DEPENDS "${CMAKE_BINARY_DIR}/lib/libiris.so")
 # Target: test_libiris (Standalone Sanity / Verification Test)
 # ==============================================================================
 set(TEST_LIBIRIS_SRCS
-    "${IRIS_ROOT}/sdk/libiris/tests/test_libiris.c"
+    "${IRIS_ROOT}/sdk/libsys/tests/test_libiris.c"
 )
 
 add_executable(test_libiris ${TEST_LIBIRIS_SRCS})
 add_dependencies(test_libiris zircon_syscall_headers iris_static zircon_static)
 
 target_include_directories(test_libiris PRIVATE
-    "${IRIS_ROOT}/sdk/libiris/include"
+    "${IRIS_ROOT}/sdk/libsys/include"
     "${GEN_DIR}"
     "${GEN_DIR}/zircon"
     "${ZIRCON_ROOT}/system/public"
@@ -451,7 +451,7 @@ if (EXISTS "${MBEDTLS_ROOT}/library/aes.c")
         "${MBEDTLS_ROOT}/library/platform_util.c"
         "${MBEDTLS_ROOT}/library/sha256.c"
         "${MBEDTLS_ROOT}/library/sha512.c"
-        "${IRIS_ROOT}/servers/iris_crypt/src/argon2.c"
+        "${IRIS_ROOT}/servers/cryptd/src/argon2.c"
     )
 
     add_library(mbedcrypto STATIC ${MBEDCRYPTO_SRCS})
@@ -502,18 +502,18 @@ if (EXISTS "${LIBUFS_ROOT}/libufs/sblock.c")
         "${LIBUFS_ROOT}/libufs/sblock.c"
         "${LIBUFS_ROOT}/sys/ufs/ffs/ffs_subr.c"
         "${LIBUFS_ROOT}/sys/ufs/ffs/ffs_tables.c"
-        "${IRIS_ROOT}/servers/iris_fshost/src/ufs_io.c"
+        "${IRIS_ROOT}/servers/fsd/src/ufs_io.c"
     )
 
     add_library(ufs STATIC ${LIBUFS_SRCS})
     add_dependencies(ufs zircon_syscall_headers mlibc_target)
 
     target_include_directories(ufs PUBLIC
-        "${IRIS_ROOT}/servers/iris_fshost/include/compat"
-        "${IRIS_ROOT}/servers/iris_fshost/include"
+        "${IRIS_ROOT}/servers/fsd/include/compat"
+        "${IRIS_ROOT}/servers/fsd/include"
         "${LIBUFS_ROOT}/libufs"
         "${LIBUFS_ROOT}/sys"
-        "${IRIS_ROOT}/sdk/libiris/include"
+        "${IRIS_ROOT}/sdk/libsys/include"
         "${IRIS_ROOT}"
         "${GEN_DIR}"
         "${GEN_DIR}/zircon"
@@ -569,8 +569,8 @@ target_include_directories(iris_userland_common SYSTEM INTERFACE
     "${SYSROOT_INC_DIR}"
     "${CMAKE_BINARY_DIR}/mlibc"
     "${IRIS_ROOT}/sdk/mlibc-sysdeps/iris/include"
-    "${IRIS_ROOT}/sdk/libiris/include"
-    "${IRIS_ROOT}/sdk/libiris_gui/include"
+    "${IRIS_ROOT}/sdk/libsys/include"
+    "${IRIS_ROOT}/sdk/libui/include"
     "${IRIS_ROOT}"
     "${IRIS_ROOT}/kernel/zircon/system/public"
     "${GEN_DIR}"
@@ -860,11 +860,11 @@ endif()
 # Target: libiris_gui (Client Windowing Library - Zone 1 Permissive MIT)
 # ==============================================================================
 file(MAKE_DIRECTORY "${SYSROOT_INC_DIR}/iris")
-file(COPY_FILE "${IRIS_ROOT}/sdk/libiris_gui/include/iris/gui.h"
+file(COPY_FILE "${IRIS_ROOT}/sdk/libui/include/iris/gui.h"
                "${SYSROOT_INC_DIR}/iris/gui.h" ONLY_IF_DIFFERENT)
 
 set(LIBIRIS_GUI_SRCS
-    "${IRIS_ROOT}/sdk/libiris_gui/src/gui.c"
+    "${IRIS_ROOT}/sdk/libui/src/gui.c"
 )
 
 add_library(iris_gui_static STATIC ${LIBIRIS_GUI_SRCS})
@@ -872,8 +872,8 @@ add_dependencies(iris_gui_static zircon_syscall_headers mlibc_target pixman)
 target_link_libraries(iris_gui_static PRIVATE iris_userland_common)
 
 target_include_directories(iris_gui_static PUBLIC
-    "${IRIS_ROOT}/sdk/libiris_gui/include"
-    "${IRIS_ROOT}/sdk/libiris/include"
+    "${IRIS_ROOT}/sdk/libui/include"
+    "${IRIS_ROOT}/sdk/libsys/include"
     "${SYSROOT_INC_DIR}"
 )
 
@@ -976,7 +976,7 @@ endfunction()
 
 # 1. Persistent interactive shell launcher (boot mode "shell")
 iris_add_userland_executable(iris_shell
-    SOURCES "${IRIS_ROOT}/apps/sysutils/iris_shell/main.c"
+    SOURCES "${IRIS_ROOT}/apps/sysutils/shell/main.c"
 )
 
 # 1c. Interactive Disk Passphrase Prompt (Step 5.3)
@@ -984,14 +984,9 @@ iris_add_userland_executable(passphrase
     SOURCES "${IRIS_ROOT}/apps/sysutils/passphrase/main.c"
 )
 
-# 1c2. SMP pthread & Storage Benchmark Utility (Tier 4A)
-iris_add_userland_executable(iris_bench
-    SOURCES "${IRIS_ROOT}/apps/sysutils/iris_bench/main.c"
-)
-
-# 1c3. Networking Diagnostics & BSD Socket Test Utility (Tier 4B)
+# Networking Diagnostics Utility (/System/Bin/iris_net)
 iris_add_userland_executable(iris_net
-    SOURCES "${IRIS_ROOT}/apps/sysutils/iris_net/main.c"
+    SOURCES "${IRIS_ROOT}/apps/sysutils/net/main.c"
 )
 
 # 1d. Graphical Terminal Emulator Application (Step 6.4)
@@ -1062,7 +1057,7 @@ add_library(lwip STATIC
     "${LWIP_SRC_DIR}/netif/ethernet.c"
 )
 target_include_directories(lwip PUBLIC
-    "${IRIS_ROOT}/servers/iris_netstack/include"
+    "${IRIS_ROOT}/servers/netd/include"
     "${LWIP_SRC_DIR}/include"
 )
 target_compile_options(lwip PRIVATE
@@ -1079,16 +1074,16 @@ add_dependencies(lwip mlibc)
 
 # 2g. Ring 3 TCP/IP Network Stack Server (iris_netstack)
 iris_add_userland_executable(iris_netstack
-    SOURCES "${IRIS_ROOT}/servers/iris_netstack/src/main.c"
+    SOURCES "${IRIS_ROOT}/servers/netd/src/main.c"
     LIBRARIES lwip
     INCLUDES
-        "${IRIS_ROOT}/servers/iris_netstack/include"
+        "${IRIS_ROOT}/servers/netd/include"
         "${LWIP_SRC_DIR}/include"
 )
 
 # 3. Block Encryption Proxy Daemon
 iris_add_userland_executable(iris_crypt
-    SOURCES "${IRIS_ROOT}/servers/iris_crypt/src/main.c"
+    SOURCES "${IRIS_ROOT}/servers/cryptd/src/main.c"
     LIBRARIES mbedcrypto
     INCLUDES
         "${IRIS_ROOT}/vendor/mbedtls/include"
@@ -1099,12 +1094,12 @@ iris_add_userland_executable(iris_crypt
 
 # 4. Central VFS Router & UFS2 Filesystem Daemon
 iris_add_userland_executable(iris_fshost
-    SOURCES "${IRIS_ROOT}/servers/iris_fshost/src/main.c"
-            "${IRIS_ROOT}/servers/iris_fshost/src/user_session.c"
+    SOURCES "${IRIS_ROOT}/servers/fsd/src/main.c"
+            "${IRIS_ROOT}/servers/fsd/src/user_session.c"
     LIBRARIES ufs
     INCLUDES
-        "${IRIS_ROOT}/servers/iris_fshost/include/compat"
-        "${IRIS_ROOT}/servers/iris_fshost/include"
+        "${IRIS_ROOT}/servers/fsd/include/compat"
+        "${IRIS_ROOT}/servers/fsd/include"
         "${IRIS_ROOT}/vendor/libufs/libufs"
         "${IRIS_ROOT}/vendor/libufs/sys"
     DEFINITIONS
@@ -1118,26 +1113,26 @@ iris_add_userland_executable(iris_fshost
 # 5. Pseudo-Terminal Server Daemon
 iris_add_userland_executable(iris_pty
     SOURCES
-        "${IRIS_ROOT}/servers/iris_pty/src/main.c"
+        "${IRIS_ROOT}/servers/ptyd/src/main.c"
         "${IRIS_ROOT}/servers/drivers/virtio_input/src/virtio_input.c"
     INCLUDES
-        "${IRIS_ROOT}/servers/iris_pty/include"
+        "${IRIS_ROOT}/servers/ptyd/include"
         "${IRIS_ROOT}/servers/drivers/virtio_input/include"
 )
 
 # 5b. Zero-Copy Window Compositor Daemon (Step 6.3)
 iris_add_userland_executable(iris_compositor
     SOURCES
-        "${IRIS_ROOT}/servers/iris_compositor/src/main.c"
-        "${IRIS_ROOT}/servers/iris_compositor/src/font.c"
-        "${IRIS_ROOT}/servers/iris_compositor/src/render.c"
-        "${IRIS_ROOT}/servers/iris_compositor/src/input.c"
-        "${IRIS_ROOT}/servers/iris_compositor/src/taskbar.c"
-        "${IRIS_ROOT}/servers/iris_compositor/src/login.c"
+        "${IRIS_ROOT}/servers/displayd/src/main.c"
+        "${IRIS_ROOT}/servers/displayd/src/font.c"
+        "${IRIS_ROOT}/servers/displayd/src/render.c"
+        "${IRIS_ROOT}/servers/displayd/src/input.c"
+        "${IRIS_ROOT}/servers/displayd/src/taskbar.c"
+        "${IRIS_ROOT}/servers/displayd/src/login.c"
         "${IRIS_ROOT}/servers/drivers/virtio_input/src/virtio_input.c"
     LIBRARIES pixman freetype
     INCLUDES
-        "${IRIS_ROOT}/servers/iris_compositor/include"
+        "${IRIS_ROOT}/servers/displayd/include"
         "${IRIS_ROOT}/servers/drivers/virtio_input/include"
 )
 

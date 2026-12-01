@@ -198,7 +198,6 @@ SYS_LIBS=(
     "${BUILD_DIR}/lib/libfreetype.a"
     "${BUILD_DIR}/bin/iris_compositor"
     "${BUILD_DIR}/bin/terminal"
-    "${BUILD_DIR}/bin/iris_bench"
     "${BUILD_DIR}/bin/iris_net"
     "${INTER_VAR}"
     "${INTER_IT_VAR}"

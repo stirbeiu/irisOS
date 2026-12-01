@@ -26,7 +26,7 @@ ROOT_DIR = Path(__file__).resolve().parent.parent
 DOCS_DIR = ROOT_DIR / "docs"
 GRAPH_MD = DOCS_DIR / "repo_graph.md"
 GRAPH_JSON = DOCS_DIR / "repo_graph.json"
-IPC_HEADER = ROOT_DIR / "sdk/libiris/include/iris/ipc.h"
+IPC_HEADER = ROOT_DIR / "sdk/libsys/include/iris/ipc.h"
 CMAKE_FILE = ROOT_DIR / "build/CMakeLists.txt"
 
 SCAN_ROOTS = ("sdk", "servers", "apps")
@@ -386,7 +386,7 @@ def render_markdown(graph: dict[str, Any]) -> str:
     out.append("")
 
     # 3. IPC Opcode Dispatch Table
-    out.append("## 3. IPC Opcode Dispatch Map (`sdk/libiris/include/iris/ipc.h`)")
+    out.append("## 3. IPC Opcode Dispatch Map (`sdk/libsys/include/iris/ipc.h`)")
     out.append("| Opcode | Def | Handler (`case`) | Callers / References |")
     out.append("| :--- | :--- | :--- | :--- |")
     for op_name, op_info in graph["opcodes"].items():

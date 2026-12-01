@@ -102,8 +102,8 @@ target = "if host_machine.system() == '\''linux'\''"
 replacement = """if host_machine.system() == '\''iris'\''
 	rtld_include_dirs += include_directories('\''sysdeps/iris/include'\'')
 	libc_include_dirs += include_directories('\''sysdeps/iris/include'\'')
-	rtld_include_dirs += include_directories('\''../../sdk/libiris/include'\'')
-	libc_include_dirs += include_directories('\''../../sdk/libiris/include'\'')
+	rtld_include_dirs += include_directories('\''../../sdk/libsys/include'\'')
+	libc_include_dirs += include_directories('\''../../sdk/libsys/include'\'')
 	rtld_include_dirs += include_directories('\''../../kernel/zircon/system/public'\'')
 	libc_include_dirs += include_directories('\''../../kernel/zircon/system/public'\'')
 	iris_arch_gen = host_machine.cpu_family() == '\''aarch64'\'' ? '\''../../out/build-aarch64/gen'\'' : '\''../../out/build-x86_64/gen'\''
