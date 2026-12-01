@@ -71,6 +71,7 @@
 #include <zircon/syscalls.h>
 
 #include <iris/ipc.h>
+#include <iris/blk_ring.h>
 #include <iris/init.h>
 #include <iris/log.h>
 
@@ -143,10 +144,113 @@ static zx_status_t downstream_get_info(iris_blk_info_t* out_info) {
     return ZX_OK;
 }
 
+/* Downstream zero-copy VMO + zx_fifo_t ring to virtio_blk */
+static zx_vaddr_t  g_ds_vaddr    = 0;
+static uint64_t    g_ds_vmo_size = 0;
+static zx_handle_t g_ds_fifo     = ZX_HANDLE_INVALID;
+static uint32_t    g_ds_req_id   = 1u;
+
+/* Upstream zero-copy VMO + zx_fifo_t ring from iris_fshost */
+static zx_handle_t g_us_vmo      = ZX_HANDLE_INVALID;
+static zx_vaddr_t  g_us_vaddr    = 0;
+static uint64_t    g_us_vmo_size = 0;
+static zx_handle_t g_us_fifo     = ZX_HANDLE_INVALID;
+
+static void init_downstream_ring(void) {
+    if (g_blk_channel == ZX_HANDLE_INVALID || g_ds_fifo != ZX_HANDLE_INVALID) return;
+    uint64_t sz = IRIS_BLK_RING_DEFAULT_VMO;
+    zx_handle_t vmo = ZX_HANDLE_INVALID;
+    if (zx_vmo_create(sz, 0, &vmo) != ZX_OK || vmo == ZX_HANDLE_INVALID) return;
+
+    zx_vaddr_t va = 0;
+    if (zx_vmar_map(zx_vmar_root_self(), ZX_VM_PERM_READ | ZX_VM_PERM_WRITE,
+                    0, vmo, 0, sz, &va) != ZX_OK || va == 0) {
+        zx_handle_close(vmo);
+        return;
+    }
+
+    zx_handle_t dup_vmo = ZX_HANDLE_INVALID;
+    if (zx_handle_duplicate(vmo, ZX_RIGHT_SAME_RIGHTS, &dup_vmo) != ZX_OK) {
+        zx_vmar_unmap(zx_vmar_root_self(), va, sz);
+        zx_handle_close(vmo);
+        return;
+    }
+
+    uint8_t req_buf[sizeof(iris_msg_hdr_t) + sizeof(iris_blk_attach_vmo_req_t)] __attribute__((aligned(8)));
+    iris_msg_hdr_t* hdr = (iris_msg_hdr_t*)req_buf;
+    iris_blk_attach_vmo_req_t* areq = (iris_blk_attach_vmo_req_t*)(req_buf + sizeof(iris_msg_hdr_t));
+    iris_msg_hdr_init(hdr, IRIS_PROTO_DRIVER, IRIS_BLK_OP_ATTACH_VMO, g_next_txid++, sizeof(*areq));
+    areq->vmo_size = sz;
+
+    if (zx_channel_write(g_blk_channel, 0, req_buf, sizeof(req_buf), &dup_vmo, 1) != ZX_OK) {
+        zx_handle_close(dup_vmo);
+        zx_vmar_unmap(zx_vmar_root_self(), va, sz);
+        zx_handle_close(vmo);
+        return;
+    }
+
+    zx_signals_t obs = 0;
+    if (zx_object_wait_one(g_blk_channel, ZX_CHANNEL_READABLE | ZX_CHANNEL_PEER_CLOSED,
+                           ZX_TIME_INFINITE, &obs) != ZX_OK || !(obs & ZX_CHANNEL_READABLE)) {
+        zx_vmar_unmap(zx_vmar_root_self(), va, sz);
+        zx_handle_close(vmo);
+        return;
+    }
+
+    uint8_t rep_buf[128] __attribute__((aligned(8)));
+    zx_handle_t fifo = ZX_HANDLE_INVALID;
+    uint32_t act_b = 0, act_h = 0;
+    zx_status_t rst = zx_channel_read(g_blk_channel, 0, rep_buf, &fifo, sizeof(rep_buf), 1, &act_b, &act_h);
+    if (rst == ZX_OK && act_b >= sizeof(iris_msg_hdr_t) &&
+        ((const iris_msg_hdr_t*)rep_buf)->status == ZX_OK && act_h >= 1 && fifo != ZX_HANDLE_INVALID) {
+        zx_handle_close(vmo); /* VMAR mapping retains VMO reference */
+        g_ds_vaddr    = va;
+        g_ds_vmo_size = sz;
+        g_ds_fifo     = fifo;
+        log_status(STATUS_OKAY, "iris_crypt", "Attached 256 KB zero-copy VMO + zx_fifo ring to virtio_blk.");
+        return;
+    }
+
+    if (fifo != ZX_HANDLE_INVALID) zx_handle_close(fifo);
+    zx_vmar_unmap(zx_vmar_root_self(), va, sz);
+    zx_handle_close(vmo);
+}
+
+static zx_status_t downstream_ring_op(uint32_t op, uint64_t phys_sector, uint32_t num_sectors) {
+    iris_blk_fifo_entry_t req;
+    memset(&req, 0, sizeof(req));
+    req.opcode       = op;
+    req.req_id       = g_ds_req_id++;
+    req.start_sector = phys_sector;
+    req.num_sectors  = num_sectors;
+    req.vmo_offset   = 0;
+
+    size_t actual = 0;
+    zx_status_t st = zx_fifo_write(g_ds_fifo, sizeof(req), &req, 1, &actual);
+    if (st != ZX_OK || actual != 1) return (st != ZX_OK) ? st : ZX_ERR_IO;
+
+    zx_signals_t obs = 0;
+    st = zx_object_wait_one(g_ds_fifo, ZX_FIFO_READABLE | ZX_FIFO_PEER_CLOSED, ZX_TIME_INFINITE, &obs);
+    if (st != ZX_OK || (obs & ZX_FIFO_PEER_CLOSED)) return ZX_ERR_PEER_CLOSED;
+
+    iris_blk_fifo_entry_t resp;
+    st = zx_fifo_read(g_ds_fifo, sizeof(resp), &resp, 1, &actual);
+    if (st != ZX_OK || actual != 1) return (st != ZX_OK) ? st : ZX_ERR_IO;
+    return resp.status;
+}
+
 /**
  * @brief Read physical sectors from downstream virtio_blk.
  */
 static zx_status_t downstream_read_sectors(uint64_t phys_sector, uint32_t num_sectors, void* out_buf) {
+    if (g_ds_fifo != ZX_HANDLE_INVALID &&
+        (uint64_t)num_sectors * IRIS_CRYPT_SECTOR_SIZE <= g_ds_vmo_size) {
+        zx_status_t st = downstream_ring_op(IRIS_BLK_RING_OP_READ, phys_sector, num_sectors);
+        if (st == ZX_OK) {
+            memcpy(out_buf, (const void*)g_ds_vaddr, (size_t)num_sectors * IRIS_CRYPT_SECTOR_SIZE);
+        }
+        return st;
+    }
     uint8_t req_buf[sizeof(iris_msg_hdr_t) + sizeof(iris_blk_rw_req_t)] __attribute__((aligned(8)));
     iris_msg_hdr_t* hdr = (iris_msg_hdr_t*)req_buf;
     iris_blk_rw_req_t* rw = (iris_blk_rw_req_t*)(req_buf + sizeof(iris_msg_hdr_t));
@@ -197,6 +301,12 @@ static zx_status_t downstream_read_sectors(uint64_t phys_sector, uint32_t num_se
  * @brief Write physical sectors to downstream virtio_blk.
  */
 static zx_status_t downstream_write_sectors(uint64_t phys_sector, uint32_t num_sectors, const void* in_buf) {
+    if (g_ds_fifo != ZX_HANDLE_INVALID &&
+        (uint64_t)num_sectors * IRIS_CRYPT_SECTOR_SIZE <= g_ds_vmo_size) {
+        memcpy((void*)g_ds_vaddr, in_buf, (size_t)num_sectors * IRIS_CRYPT_SECTOR_SIZE);
+        __sync_synchronize();
+        return downstream_ring_op(IRIS_BLK_RING_OP_WRITE, phys_sector, num_sectors);
+    }
     uint32_t data_bytes = num_sectors * IRIS_CRYPT_SECTOR_SIZE;
     uint32_t total_msg_bytes = (uint32_t)(sizeof(iris_msg_hdr_t) + sizeof(iris_blk_rw_req_t) + data_bytes);
     if (total_msg_bytes > IRIS_IPC_MAX_MSG_BYTES) {
@@ -947,6 +1057,103 @@ static void handle_client_request(zx_handle_t ch, const uint8_t* req_buf, uint32
     zx_channel_write(ch, 0, rep_buf, rep_total_len, NULL, 0);
 }
 
+static void handle_upstream_fifo(void) {
+    if (g_us_fifo == ZX_HANDLE_INVALID) return;
+    iris_blk_fifo_entry_t batch[16];
+    size_t got = 0;
+    zx_status_t fst = zx_fifo_read(g_us_fifo, sizeof(iris_blk_fifo_entry_t), batch, 16, &got);
+    if (fst == ZX_ERR_PEER_CLOSED) {
+        zx_handle_close(g_us_fifo);
+        g_us_fifo = ZX_HANDLE_INVALID;
+        if (g_us_vaddr && g_us_vmo_size) {
+            zx_vmar_unmap(zx_vmar_root_self(), g_us_vaddr, g_us_vmo_size);
+            g_us_vaddr = 0;
+        }
+        if (g_us_vmo != ZX_HANDLE_INVALID) {
+            zx_handle_close(g_us_vmo);
+            g_us_vmo = ZX_HANDLE_INVALID;
+        }
+        g_us_vmo_size = 0;
+        return;
+    }
+    if (fst != ZX_OK || got == 0) return;
+
+    for (size_t b = 0; b < got; ++b) {
+        iris_blk_fifo_entry_t* e = &batch[b];
+        if (e->opcode == IRIS_BLK_RING_OP_FLUSH) {
+            e->status = (g_ds_fifo != ZX_HANDLE_INVALID)
+                            ? downstream_ring_op(IRIS_BLK_RING_OP_FLUSH, 0, 0)
+                            : downstream_flush();
+            continue;
+        }
+        if (!g_unlocked) {
+            e->status = ZX_ERR_ACCESS_DENIED;
+            continue;
+        }
+        uint64_t data_bytes = (uint64_t)e->num_sectors * IRIS_CRYPT_SECTOR_SIZE;
+        if (e->num_sectors == 0 || e->num_sectors > IRIS_BLK_RING_MAX_SECTORS ||
+            e->start_sector + e->num_sectors > g_logical_sector_count ||
+            (uint64_t)e->vmo_offset + data_bytes > g_us_vmo_size) {
+            e->status = ZX_ERR_OUT_OF_RANGE;
+            continue;
+        }
+        uint8_t* us_ptr = (uint8_t*)(g_us_vaddr + e->vmo_offset);
+        uint64_t phys_sector = g_part_start_sector + e->start_sector + IRIS_CRYPT_HEADER_SECTORS;
+
+        if (e->opcode == IRIS_BLK_RING_OP_READ) {
+            zx_status_t io_st = downstream_read_sectors(phys_sector, e->num_sectors, us_ptr);
+            if (io_st != ZX_OK) {
+                e->status = io_st;
+                continue;
+            }
+            /* Hardware-accelerated in-place AES-256-XTS decryption inside shared VMO */
+            zx_status_t cst = ZX_OK;
+            for (uint32_t i = 0; i < e->num_sectors; ++i) {
+                uint8_t data_unit[16];
+                make_xts_data_unit(e->start_sector + i, data_unit);
+                uint8_t* sec = us_ptr + ((size_t)i * IRIS_CRYPT_SECTOR_SIZE);
+                if (mbedtls_aes_crypt_xts(&g_xts_dec, MBEDTLS_AES_DECRYPT,
+                                          IRIS_CRYPT_SECTOR_SIZE, data_unit, sec, sec) != 0) {
+                    cst = ZX_ERR_INTERNAL;
+                    break;
+                }
+            }
+            __sync_synchronize();
+            e->status = cst;
+        } else if (e->opcode == IRIS_BLK_RING_OP_WRITE) {
+            /* Encrypt from upstream shared VMO directly into downstream shared VMO (0 extra buffers) */
+            if (g_ds_fifo != ZX_HANDLE_INVALID && data_bytes <= g_ds_vmo_size) {
+                uint8_t* ds_ptr = (uint8_t*)g_ds_vaddr;
+                zx_status_t cst = ZX_OK;
+                for (uint32_t i = 0; i < e->num_sectors; ++i) {
+                    uint8_t data_unit[16];
+                    make_xts_data_unit(e->start_sector + i, data_unit);
+                    if (mbedtls_aes_crypt_xts(&g_xts_enc, MBEDTLS_AES_ENCRYPT,
+                                              IRIS_CRYPT_SECTOR_SIZE, data_unit,
+                                              us_ptr + ((size_t)i * IRIS_CRYPT_SECTOR_SIZE),
+                                              ds_ptr + ((size_t)i * IRIS_CRYPT_SECTOR_SIZE)) != 0) {
+                        cst = ZX_ERR_INTERNAL;
+                        break;
+                    }
+                }
+                if (cst != ZX_OK) {
+                    e->status = cst;
+                } else {
+                    __sync_synchronize();
+                    e->status = downstream_ring_op(IRIS_BLK_RING_OP_WRITE, phys_sector, e->num_sectors);
+                }
+            } else {
+                e->status = ZX_ERR_NOT_SUPPORTED;
+            }
+        } else {
+            e->status = ZX_ERR_NOT_SUPPORTED;
+        }
+    }
+
+    size_t written = 0;
+    zx_fifo_write(g_us_fifo, sizeof(iris_blk_fifo_entry_t), batch, got, &written);
+}
+
 static void run_proxy_server(void) {
     log_status(STATUS_OKAY, "iris_crypt", "Block proxy listening (LBA %llu+%u, %llu logical sectors).",
                (unsigned long long)g_part_start_sector,
@@ -957,15 +1164,24 @@ static void run_proxy_server(void) {
     zx_handle_t handles[IRIS_IPC_MAX_HANDLES];
 
     for (;;) {
-        zx_wait_item_t items[MAX_CRYPT_CLIENTS];
+        zx_wait_item_t items[MAX_CRYPT_CLIENTS + 1];
+        bool is_fifo[MAX_CRYPT_CLIENTS + 1];
         uint32_t active_count = 0;
         for (uint32_t i = 0; i < g_num_clients; ++i) {
             if (g_client_channels[i] != ZX_HANDLE_INVALID) {
                 items[active_count].handle  = g_client_channels[i];
                 items[active_count].waitfor = ZX_CHANNEL_READABLE | ZX_CHANNEL_PEER_CLOSED;
                 items[active_count].pending = 0;
+                is_fifo[active_count]       = false;
                 active_count++;
             }
+        }
+        if (g_us_fifo != ZX_HANDLE_INVALID) {
+            items[active_count].handle  = g_us_fifo;
+            items[active_count].waitfor = ZX_FIFO_READABLE | ZX_FIFO_PEER_CLOSED;
+            items[active_count].pending = 0;
+            is_fifo[active_count]       = true;
+            active_count++;
         }
         if (active_count == 0) {
             break;
@@ -977,6 +1193,12 @@ static void run_proxy_server(void) {
         }
 
         for (uint32_t i = 0; i < active_count; ++i) {
+            if (is_fifo[i]) {
+                if (items[i].pending & (ZX_FIFO_READABLE | ZX_FIFO_PEER_CLOSED)) {
+                    handle_upstream_fifo();
+                }
+                continue;
+            }
             zx_handle_t ch = items[i].handle;
             if (items[i].pending & ZX_CHANNEL_READABLE) {
                 for (;;) {
@@ -987,6 +1209,55 @@ static void run_proxy_server(void) {
                                                         &act_bytes, &act_handles);
                     if (rd_st != ZX_OK) {
                         break;
+                    }
+                    if (act_bytes >= sizeof(iris_msg_hdr_t) &&
+                        ((const iris_msg_hdr_t*)req_buf)->magic == IRIS_IPC_MAGIC &&
+                        ((const iris_msg_hdr_t*)req_buf)->opcode == IRIS_BLK_OP_ATTACH_VMO) {
+                        const iris_msg_hdr_t* req_hdr = (const iris_msg_hdr_t*)req_buf;
+                        iris_msg_hdr_t rep_hdr;
+                        zx_handle_t vmo = (act_handles >= 1) ? handles[0] : ZX_HANDLE_INVALID;
+                        for (uint32_t h = 1; h < act_handles; ++h) {
+                            if (handles[h] != ZX_HANDLE_INVALID) zx_handle_close(handles[h]);
+                        }
+                        zx_handle_t cli_fifo = ZX_HANDLE_INVALID;
+                        uint32_t nrep_h = 0;
+                        zx_status_t ast = ZX_ERR_INVALID_ARGS;
+                        if (vmo != ZX_HANDLE_INVALID &&
+                            req_hdr->payload_len >= sizeof(iris_blk_attach_vmo_req_t)) {
+                            const iris_blk_attach_vmo_req_t* areq =
+                                (const iris_blk_attach_vmo_req_t*)(req_buf + sizeof(iris_msg_hdr_t));
+                            zx_vaddr_t va = 0;
+                            if (areq->vmo_size >= 4096u && areq->vmo_size <= (16ULL * 1024ULL * 1024ULL) &&
+                                zx_vmar_map(zx_vmar_root_self(), ZX_VM_PERM_READ | ZX_VM_PERM_WRITE,
+                                            0, vmo, 0, areq->vmo_size, &va) == ZX_OK && va != 0) {
+                                zx_handle_t srv_fifo = ZX_HANDLE_INVALID;
+                                if (zx_fifo_create(IRIS_BLK_RING_DEPTH, sizeof(iris_blk_fifo_entry_t),
+                                                   0, &srv_fifo, &cli_fifo) == ZX_OK) {
+                                    if (g_us_fifo != ZX_HANDLE_INVALID) zx_handle_close(g_us_fifo);
+                                    if (g_us_vaddr && g_us_vmo_size) {
+                                        zx_vmar_unmap(zx_vmar_root_self(), g_us_vaddr, g_us_vmo_size);
+                                    }
+                                    if (g_us_vmo != ZX_HANDLE_INVALID) zx_handle_close(g_us_vmo);
+                                    g_us_fifo     = srv_fifo;
+                                    g_us_vmo      = vmo;
+                                    g_us_vaddr    = va;
+                                    g_us_vmo_size = areq->vmo_size;
+                                    nrep_h        = 1;
+                                    ast           = ZX_OK;
+                                } else {
+                                    zx_vmar_unmap(zx_vmar_root_self(), va, areq->vmo_size);
+                                    zx_handle_close(vmo);
+                                }
+                            } else {
+                                zx_handle_close(vmo);
+                            }
+                        } else if (vmo != ZX_HANDLE_INVALID) {
+                            zx_handle_close(vmo);
+                        }
+                        iris_msg_hdr_init_reply(&rep_hdr, req_hdr, ast, 0);
+                        zx_channel_write(ch, 0, &rep_hdr, sizeof(rep_hdr),
+                                         nrep_h ? &cli_fifo : NULL, nrep_h);
+                        continue;
                     }
                     for (uint32_t h = 0; h < act_handles; ++h) {
                         if (handles[h] != ZX_HANDLE_INVALID) {
@@ -1026,7 +1297,8 @@ int main(int argc, char* argv[]) {
         return 1;
     }
 
-    /* 2. Query downstream virtio_blk geometry */
+    /* 2. Query downstream virtio_blk geometry & attach zero-copy VMO+FIFO ring */
+    init_downstream_ring();
     iris_blk_info_t blk_info;
     memset(&blk_info, 0, sizeof(blk_info));
     zx_status_t st = downstream_get_info(&blk_info);

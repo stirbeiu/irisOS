@@ -64,39 +64,96 @@ void pci_parse_bars(uintptr_t ecam, uint8_t bus, uint8_t dev, uint8_t func, pci_
         bars[i].is_prefetchable = false;
     }
 
+    /*
+     * PCI Local Bus Spec Section 6.2.5.1: Address decoding must be disabled
+     * in the Command register (Memory Space and I/O Space Enable bits cleared)
+     * prior to writing all 1's to size BARs, preventing spurious address decoding.
+     */
+    uint16_t orig_cmd = pci_read16(ecam, bus, dev, func, PCI_CFG_COMMAND);
+    bool disabled_decoding = false;
+    if (orig_cmd & (PCI_COMMAND_IO_ENABLE | PCI_COMMAND_MEMORY_ENABLE)) {
+        pci_write16(ecam, bus, dev, func, PCI_CFG_COMMAND,
+                    orig_cmd & ~(PCI_COMMAND_IO_ENABLE | PCI_COMMAND_MEMORY_ENABLE));
+        disabled_decoding = true;
+    }
+
     for (uint8_t i = 0; i < 6; i++) {
         uint16_t bar_off = PCI_CFG_BAR0 + (i * 4);
-        uint32_t bar_val = pci_read32(ecam, bus, dev, func, bar_off);
+        uint32_t orig_lo = pci_read32(ecam, bus, dev, func, bar_off);
 
-        if (bar_val == 0 || bar_val == 0xFFFFFFFFu) {
+        /* If register returns all 1s on initial read, bus/device is not responding */
+        if (orig_lo == 0xFFFFFFFFu) {
             continue;
         }
 
-        if (bar_val & 1u) {
+        /* Write all 1s to determine the required address space length */
+        pci_write32(ecam, bus, dev, func, bar_off, 0xFFFFFFFFu);
+        uint32_t mask_lo = pci_read32(ecam, bus, dev, func, bar_off);
+        pci_write32(ecam, bus, dev, func, bar_off, orig_lo);
+
+        /* Unimplemented BAR registers return 0 when written with 1s */
+        if (mask_lo == 0 || mask_lo == 0xFFFFFFFFu) {
+            continue;
+        }
+
+        if (orig_lo & 1u) {
             /* I/O Space BAR */
             bars[i].is_io = true;
-            bars[i].phys_addr = bar_val & ~0x3u;
+            bars[i].is_64bit = false;
+            bars[i].is_prefetchable = false;
+            bars[i].phys_addr = orig_lo & ~0x3u;
+
+            uint32_t mask_io = mask_lo & ~0x3u;
+            bars[i].size = (mask_io == 0) ? 0 : ((uint64_t)(~mask_io) + 1);
         } else {
             /* Memory Space BAR */
             bars[i].is_io = false;
-            bars[i].is_prefetchable = ((bar_val & (1u << 3)) != 0);
+            bars[i].is_prefetchable = ((orig_lo & (1u << 3)) != 0);
 
-            uint8_t type = (bar_val >> 1) & 0x3u;
+            uint8_t type = (orig_lo >> 1) & 0x3u;
             if (type == 0x2u) {
-                /* 64-bit Memory Space BAR */
+                /* 64-bit Memory Space BAR: occupies two consecutive registers BAR(i) and BAR(i+1) */
                 bars[i].is_64bit = true;
                 if (i < 5) {
-                    uint32_t bar_high = pci_read32(ecam, bus, dev, func, bar_off + 4);
-                    bars[i].phys_addr = (((uint64_t)bar_high) << 32) | (bar_val & ~0xFULL);
+                    uint16_t bar_off_hi = bar_off + 4;
+                    uint32_t orig_hi = pci_read32(ecam, bus, dev, func, bar_off_hi);
+
+                    pci_write32(ecam, bus, dev, func, bar_off_hi, 0xFFFFFFFFu);
+                    uint32_t mask_hi = pci_read32(ecam, bus, dev, func, bar_off_hi);
+                    pci_write32(ecam, bus, dev, func, bar_off_hi, orig_hi);
+
+                    bars[i].phys_addr = (((uint64_t)orig_hi) << 32) | (orig_lo & ~0xFULL);
+
+                    uint32_t mask_addr_lo = mask_lo & ~0xFu;
+                    uint64_t mask64;
+                    if (mask_hi != 0) {
+                        mask64 = (((uint64_t)mask_hi) << 32) | (uint64_t)mask_addr_lo;
+                    } else if (mask_addr_lo != 0) {
+                        /* High word not responding; avoid overflow by treating as 32-bit mask */
+                        mask64 = 0xFFFFFFFF00000000ULL | (uint64_t)mask_addr_lo;
+                    } else {
+                        mask64 = 0;
+                    }
+
+                    bars[i].size = (mask64 == 0) ? 0 : (~mask64 + 1);
                     i++; /* Skip upper 32-bit BAR register */
                 } else {
-                    bars[i].phys_addr = bar_val & ~0xFULL;
+                    /* Malformed 64-bit BAR at last slot index 5: treat as 32-bit */
+                    bars[i].phys_addr = orig_lo & ~0xFULL;
+                    uint32_t mask_addr_lo = mask_lo & ~0xFu;
+                    bars[i].size = (mask_addr_lo == 0) ? 0 : ((uint64_t)(~mask_addr_lo) + 1);
                 }
             } else {
                 /* 32-bit Memory Space BAR */
-                bars[i].phys_addr = bar_val & ~0xFULL;
+                bars[i].phys_addr = orig_lo & ~0xFULL;
+                uint32_t mask_addr_lo = mask_lo & ~0xFu;
+                bars[i].size = (mask_addr_lo == 0) ? 0 : ((uint64_t)(~mask_addr_lo) + 1);
             }
         }
+    }
+
+    if (disabled_decoding) {
+        pci_write16(ecam, bus, dev, func, PCI_CFG_COMMAND, orig_cmd);
     }
 }
 

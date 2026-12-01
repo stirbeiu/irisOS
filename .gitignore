@@ -23,6 +23,8 @@ vendor/pixman/*
 !vendor/pixman/.gitkeep
 vendor/freetype/*
 !vendor/freetype/.gitkeep
+vendor/lwip/*
+!vendor/lwip/.gitkeep
 
 # macOS system files
 .DS_Store

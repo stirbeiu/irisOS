@@ -81,6 +81,7 @@
 #include <zircon/syscalls/iommu.h>
 
 #include <iris/ipc.h>
+#include <iris/gpu_abi.h>
 #include <iris/init.h>
 #include <iris/pci.h>
 #include <iris/log.h>
@@ -90,9 +91,51 @@
 #define PAGE_SIZE 4096ULL
 #define PAGE_MASK (~(PAGE_SIZE - 1ULL))
 
+#ifndef ZX_USEC
+#define ZX_USEC(n) ((zx_duration_t)(n) * 1000ULL)
+#endif
 #ifndef ZX_SEC
 #define ZX_SEC(n) ((zx_duration_t)(n) * 1000000000ULL)
 #endif
+
+static inline void cpu_relax_pause(void) {
+#if defined(__x86_64__)
+    __asm__ volatile("pause" ::: "memory");
+#elif defined(__aarch64__)
+    __asm__ volatile("yield" ::: "memory");
+#endif
+}
+
+/**
+ * @brief Wait for a Virtqueue used-ring index to advance by `needed` entries
+ *        using a brief pause spin followed by adaptive CPU-yielding sleeps
+ *        (eliminates 100% CPU burn during QEMU/hardware completion waits).
+ */
+static zx_status_t virtio_wait_used(volatile vring_used_t* used, uint16_t last_used,
+                                    uint16_t needed, zx_duration_t timeout_ns) {
+    /* Fast path: sub-microsecond pause spin for immediate completions */
+    for (uint32_t spin = 0; spin < 64u; ++spin) {
+        __sync_synchronize();
+        if ((uint16_t)(used->idx - last_used) >= needed) {
+            return ZX_OK;
+        }
+        cpu_relax_pause();
+    }
+
+    zx_time_t deadline = zx_deadline_after(timeout_ns);
+    zx_duration_t backoff = ZX_USEC(50);
+    while ((uint16_t)(used->idx - last_used) < needed) {
+        __sync_synchronize();
+        if (zx_clock_get_monotonic() > deadline) {
+            return ZX_ERR_TIMED_OUT;
+        }
+        zx_nanosleep(zx_deadline_after(backoff));
+        if (backoff < ZX_USEC(250)) {
+            backoff += ZX_USEC(50);
+        }
+    }
+    return ZX_OK;
+}
 
 static inline uint64_t align_page(uint64_t val) {
     return (val + PAGE_SIZE - 1ULL) & PAGE_MASK;
@@ -123,6 +166,13 @@ static zx_handle_t g_vq_pmt        = ZX_HANDLE_INVALID;
 static zx_handle_t g_cursor_vq_pmt = ZX_HANDLE_INVALID;
 static zx_handle_t g_cmd_pmt       = ZX_HANDLE_INVALID;
 static zx_handle_t g_fb_pmt        = ZX_HANDLE_INVALID;
+static zx_handle_t g_cursor_pmt    = ZX_HANDLE_INVALID;
+
+/* Shared 64x64 Hardware Cursor VMO & DMA Mappings (Resource ID 2) */
+static zx_handle_t g_cursor_vmo    = ZX_HANDLE_INVALID;
+static zx_paddr_t  g_cursor_paddr  = 0;
+static zx_vaddr_t  g_cursor_vaddr  = 0;
+static bool        g_cursor_ready  = false;
 
 /* Virtqueue 0 (ctrlq) memory mappings */
 static zx_vaddr_t g_vq_desc_vaddr  = 0;
@@ -140,11 +190,12 @@ static zx_paddr_t  g_fb_paddr  = 0;
 static zx_vaddr_t  g_fb_vaddr  = 0;
 static uint64_t    g_fb_size   = 0;
 
-/* Active Scanout Geometry */
-static uint32_t g_display_width  = VIRTIO_GPU_DEFAULT_WIDTH;
-static uint32_t g_display_height = VIRTIO_GPU_DEFAULT_HEIGHT;
-static uint32_t g_display_pitch  = VIRTIO_GPU_DEFAULT_WIDTH * 4u;
-static uint32_t g_display_format = VIRTIO_GPU_FORMAT_B8G8R8X8_UNORM;
+/* Active Scanout Geometry & Probed Hardware Capabilities */
+static uint32_t g_display_width   = VIRTIO_GPU_DEFAULT_WIDTH;
+static uint32_t g_display_height  = VIRTIO_GPU_DEFAULT_HEIGHT;
+static uint32_t g_display_pitch   = VIRTIO_GPU_DEFAULT_WIDTH * 4u;
+static uint32_t g_display_format  = VIRTIO_GPU_FORMAT_B8G8R8X8_UNORM;
+static uint32_t g_gpu_dev_feat_0  = 0;
 
 /**
  * @brief Submit a synchronous command on Virtqueue 0 (`ctrlq`) and await response.
@@ -203,16 +254,12 @@ static zx_status_t virtio_gpu_exec_cmd(const void* req_ptr, size_t req_len,
     *(volatile uint16_t*)g_doorbell_vaddr = 0;
     __sync_synchronize();
 
-    /* Poll Used Ring for completion with 3-second timeout */
+    /* Wait for completion with adaptive backoff (avoids 100% CPU busy-spin) */
     uint16_t last_used = g_last_used_idx;
-    zx_time_t deadline = zx_deadline_after(ZX_SEC(3));
-    while (used->idx == last_used) {
-        __sync_synchronize();
-        if (zx_clock_get_monotonic() > deadline) {
-            log_status(STATUS_FAIL, "virtio_gpu", "Control queue command 0x%04x timed out.",
-                       ((const virtio_gpu_ctrl_hdr_t*)req_ptr)->type);
-            return ZX_ERR_TIMED_OUT;
-        }
+    if (virtio_wait_used(used, last_used, 1u, ZX_SEC(3)) != ZX_OK) {
+        log_status(STATUS_FAIL, "virtio_gpu", "Control queue command 0x%04x timed out.",
+                   ((const virtio_gpu_ctrl_hdr_t*)req_ptr)->type);
+        return ZX_ERR_TIMED_OUT;
     }
     g_last_used_idx = used->idx;
 
@@ -244,7 +291,7 @@ static zx_status_t virtio_gpu_flush_rect(uint32_t x, uint32_t y, uint32_t width,
         height = g_display_height;
     }
 
-    /* 1. VIRTIO_GPU_CMD_TRANSFER_TO_HOST_2D */
+    /* 1. Prepare VIRTIO_GPU_CMD_TRANSFER_TO_HOST_2D */
     virtio_gpu_transfer_to_host_2d_t xfer;
     memset(&xfer, 0, sizeof(xfer));
     xfer.hdr.type    = VIRTIO_GPU_CMD_TRANSFER_TO_HOST_2D;
@@ -255,14 +302,7 @@ static zx_status_t virtio_gpu_flush_rect(uint32_t x, uint32_t y, uint32_t width,
     xfer.offset      = ((uint64_t)y * g_display_pitch) + ((uint64_t)x * 4ULL);
     xfer.resource_id = VIRTIO_GPU_RESOURCE_ID_FB;
 
-    zx_status_t st = virtio_gpu_exec_cmd(&xfer, sizeof(xfer), NULL, 0, VIRTIO_GPU_RESP_OK_NODATA);
-    if (st != ZX_OK) {
-        return st;
-    }
-
-    /* 2. VIRTIO_GPU_CMD_RESOURCE_FLUSH: set flush rectangle to the full scanout
-     *    (0, 0, scanout_width, scanout_height) so QEMU's macOS Cocoa scaler
-     *    refreshes the host texture uniformly without fractional clip-rect rounding shear */
+    /* 2. Prepare VIRTIO_GPU_CMD_RESOURCE_FLUSH (full scanout for Cocoa scaler uniformity) */
     virtio_gpu_resource_flush_t flush;
     memset(&flush, 0, sizeof(flush));
     flush.hdr.type    = VIRTIO_GPU_CMD_RESOURCE_FLUSH;
@@ -272,24 +312,93 @@ static zx_status_t virtio_gpu_flush_rect(uint32_t x, uint32_t y, uint32_t width,
     flush.r.height    = g_display_height;
     flush.resource_id = VIRTIO_GPU_RESOURCE_ID_FB;
 
+    /* Fast path: batch both commands into ctrlq under a single doorbell ring */
+    if (g_queue_size >= 4u && g_cmd_vaddr && g_vq_desc_vaddr && g_doorbell_vaddr) {
+        uint8_t* dma_req0  = (uint8_t*)(g_cmd_vaddr + 0u);
+        uint8_t* dma_req1  = (uint8_t*)(g_cmd_vaddr + 256u);
+        uint8_t* dma_resp0 = (uint8_t*)(g_cmd_vaddr + 4096u);
+        uint8_t* dma_resp1 = (uint8_t*)(g_cmd_vaddr + 4352u);
+
+        memcpy(dma_req0, &xfer, sizeof(xfer));
+        memcpy(dma_req1, &flush, sizeof(flush));
+        memset(dma_resp0, 0, sizeof(virtio_gpu_ctrl_hdr_t));
+        memset(dma_resp1, 0, sizeof(virtio_gpu_ctrl_hdr_t));
+
+        volatile vring_desc_t*  desc  = (volatile vring_desc_t*)g_vq_desc_vaddr;
+        volatile vring_avail_t* avail = (volatile vring_avail_t*)g_vq_avail_vaddr;
+        volatile vring_used_t*  used  = (volatile vring_used_t*)g_vq_used_vaddr;
+
+        /* Chain 0 (desc 0 -> 1): TRANSFER_TO_HOST_2D */
+        desc[0].addr  = g_cmd_paddr + 0u;
+        desc[0].len   = (uint32_t)sizeof(xfer);
+        desc[0].flags = VRING_DESC_F_NEXT;
+        desc[0].next  = 1;
+
+        desc[1].addr  = g_cmd_paddr + 4096u;
+        desc[1].len   = (uint32_t)sizeof(virtio_gpu_ctrl_hdr_t);
+        desc[1].flags = VRING_DESC_F_WRITE;
+        desc[1].next  = 0;
+
+        /* Chain 1 (desc 2 -> 3): RESOURCE_FLUSH */
+        desc[2].addr  = g_cmd_paddr + 256u;
+        desc[2].len   = (uint32_t)sizeof(flush);
+        desc[2].flags = VRING_DESC_F_NEXT;
+        desc[2].next  = 3;
+
+        desc[3].addr  = g_cmd_paddr + 4352u;
+        desc[3].len   = (uint32_t)sizeof(virtio_gpu_ctrl_hdr_t);
+        desc[3].flags = VRING_DESC_F_WRITE;
+        desc[3].next  = 0;
+
+        uint16_t avail_idx = avail->idx;
+        avail->ring[avail_idx % g_queue_size]           = 0;
+        avail->ring[(avail_idx + 1u) % g_queue_size]    = 2;
+        __sync_synchronize();
+        avail->idx = (uint16_t)(avail_idx + 2u);
+        __sync_synchronize();
+
+        /* Single doorbell ring for both commands */
+        *(volatile uint16_t*)g_doorbell_vaddr = 0;
+        __sync_synchronize();
+
+        uint16_t last_used = g_last_used_idx;
+        if (virtio_wait_used(used, last_used, 2u, ZX_SEC(3)) != ZX_OK) {
+            log_status(STATUS_FAIL, "virtio_gpu", "Batched flush timed out.");
+            return ZX_ERR_TIMED_OUT;
+        }
+        g_last_used_idx = used->idx;
+
+        const virtio_gpu_ctrl_hdr_t* r0 = (const virtio_gpu_ctrl_hdr_t*)dma_resp0;
+        const virtio_gpu_ctrl_hdr_t* r1 = (const virtio_gpu_ctrl_hdr_t*)dma_resp1;
+        if (r0->type != VIRTIO_GPU_RESP_OK_NODATA || r1->type != VIRTIO_GPU_RESP_OK_NODATA) {
+            return ZX_ERR_IO;
+        }
+        return ZX_OK;
+    }
+
+    zx_status_t st = virtio_gpu_exec_cmd(&xfer, sizeof(xfer), NULL, 0, VIRTIO_GPU_RESP_OK_NODATA);
+    if (st != ZX_OK) {
+        return st;
+    }
     return virtio_gpu_exec_cmd(&flush, sizeof(flush), NULL, 0, VIRTIO_GPU_RESP_OK_NODATA);
 }
 
 /**
- * @brief Submit a hardware cursor movement command on Virtqueue 1 (`cursorq`).
+ * @brief Submit a cursor queue command (`UPDATE_CURSOR` or `MOVE_CURSOR`) on Virtqueue 1.
  */
-static zx_status_t virtio_gpu_move_cursor(uint32_t x, uint32_t y, uint32_t hot_x, uint32_t hot_y) {
+static zx_status_t virtio_gpu_submit_cursor_cmd(uint32_t cmd_type, uint32_t resource_id,
+                                                uint32_t x, uint32_t y, uint32_t hot_x, uint32_t hot_y) {
     if (!g_cmd_vaddr || !g_cursor_vq_desc_vaddr || !g_cursor_doorbell_vaddr || g_cursor_queue_size == 0) {
         return ZX_ERR_NOT_SUPPORTED;
     }
 
     virtio_gpu_update_cursor_t* cur = (virtio_gpu_update_cursor_t*)(g_cmd_vaddr + 7936u);
     memset(cur, 0, sizeof(*cur));
-    cur->hdr.type       = VIRTIO_GPU_CMD_MOVE_CURSOR;
+    cur->hdr.type       = cmd_type;
     cur->pos.scanout_id = 0;
     cur->pos.x          = x;
     cur->pos.y          = y;
-    cur->resource_id    = 0;
+    cur->resource_id    = resource_id;
     cur->hot_x          = hot_x;
     cur->hot_y          = hot_y;
 
@@ -312,15 +421,64 @@ static zx_status_t virtio_gpu_move_cursor(uint32_t x, uint32_t y, uint32_t hot_x
     __sync_synchronize();
 
     uint16_t last_used = g_cursor_last_used_idx;
-    zx_time_t deadline = zx_deadline_after(ZX_SEC(1));
-    while (used->idx == last_used) {
-        __sync_synchronize();
-        if (zx_clock_get_monotonic() > deadline) {
-            return ZX_ERR_TIMED_OUT;
-        }
+    if (virtio_wait_used(used, last_used, 1u, ZX_SEC(1)) != ZX_OK) {
+        return ZX_ERR_TIMED_OUT;
     }
     g_cursor_last_used_idx = used->idx;
     return ZX_OK;
+}
+
+/**
+ * @brief Upload an ARGB8888 cursor sprite into the 64x64 hardware cursor resource and activate it.
+ */
+static zx_status_t virtio_gpu_set_cursor(uint32_t width, uint32_t height,
+                                         uint32_t hot_x, uint32_t hot_y,
+                                         uint32_t x, uint32_t y,
+                                         const uint32_t* pixels) {
+    if (!g_cursor_ready || !g_cursor_vaddr || !pixels ||
+        width == 0 || height == 0 || width > VIRTIO_GPU_CURSOR_W || height > VIRTIO_GPU_CURSOR_H) {
+        return ZX_ERR_NOT_SUPPORTED;
+    }
+
+    uint32_t* dst = (uint32_t*)g_cursor_vaddr;
+    memset(dst, 0, VIRTIO_GPU_CURSOR_W * VIRTIO_GPU_CURSOR_H * sizeof(uint32_t));
+    for (uint32_t row = 0; row < height; ++row) {
+        memcpy(dst + ((size_t)row * VIRTIO_GPU_CURSOR_W),
+               pixels + ((size_t)row * width),
+               (size_t)width * sizeof(uint32_t));
+    }
+    __sync_synchronize();
+
+    virtio_gpu_transfer_to_host_2d_t xfer;
+    memset(&xfer, 0, sizeof(xfer));
+    xfer.hdr.type    = VIRTIO_GPU_CMD_TRANSFER_TO_HOST_2D;
+    xfer.r.x         = 0;
+    xfer.r.y         = 0;
+    xfer.r.width     = VIRTIO_GPU_CURSOR_W;
+    xfer.r.height    = VIRTIO_GPU_CURSOR_H;
+    xfer.offset      = 0;
+    xfer.resource_id = VIRTIO_GPU_RESOURCE_ID_CURSOR;
+
+    zx_status_t st = virtio_gpu_exec_cmd(&xfer, sizeof(xfer), NULL, 0, VIRTIO_GPU_RESP_OK_NODATA);
+    if (st != ZX_OK) {
+        return st;
+    }
+
+    return virtio_gpu_submit_cursor_cmd(VIRTIO_GPU_CMD_UPDATE_CURSOR,
+                                        VIRTIO_GPU_RESOURCE_ID_CURSOR,
+                                        x, y, hot_x, hot_y);
+}
+
+/**
+ * @brief Submit a hardware cursor movement command on Virtqueue 1 (`cursorq`).
+ */
+static zx_status_t virtio_gpu_move_cursor(uint32_t x, uint32_t y, uint32_t hot_x, uint32_t hot_y) {
+    if (!g_cursor_ready) {
+        return ZX_ERR_NOT_SUPPORTED;
+    }
+    return virtio_gpu_submit_cursor_cmd(VIRTIO_GPU_CMD_MOVE_CURSOR,
+                                        VIRTIO_GPU_RESOURCE_ID_CURSOR,
+                                        x, y, hot_x, hot_y);
 }
 
 /**
@@ -374,7 +532,11 @@ static zx_status_t init_virtio_gpu_device(void) {
         uint64_t bar_phys = g_pci_dev.bars[b].phys_addr;
         if (bar_phys == 0) continue;
 
-        uint64_t map_size = 65536u;
+        uint64_t bar_size = g_pci_dev.bars[b].size;
+        if (bar_size == 0) {
+            bar_size = 65536u; /* Sensible fallback if size probe returned 0 */
+        }
+        uint64_t map_size = align_page(bar_size);
         zx_handle_t bar_vmo = ZX_HANDLE_INVALID;
         status = zx_vmo_create_physical(g_root_resource, bar_phys, map_size, &bar_vmo);
         if (status != ZX_OK) {
@@ -393,6 +555,8 @@ static zx_status_t init_virtio_gpu_device(void) {
         }
 
         g_pci_dev.bars[b].vaddr = bar_vaddr;
+        log_status(STATUS_OKAY, "virtio_gpu", "Mapped BAR %u (phys 0x%llx, size 0x%llx -> vaddr 0x%llx).",
+                   b, (unsigned long long)bar_phys, (unsigned long long)map_size, (unsigned long long)bar_vaddr);
     }
 
     g_common_cfg = (volatile virtio_pci_common_cfg_t*)(
@@ -405,7 +569,13 @@ static zx_status_t init_virtio_gpu_device(void) {
     g_common_cfg->device_status = VIRTIO_STATUS_ACKNOWLEDGE | VIRTIO_STATUS_DRIVER;
     __sync_synchronize();
 
-    /* 2. Feature negotiation (require VIRTIO_F_VERSION_1) */
+    /* 2. Feature negotiation (probe 3D/VirGL/Blob/Context capabilities & require VIRTIO_F_VERSION_1) */
+    g_common_cfg->device_feature_select = 0;
+    __sync_synchronize();
+    g_gpu_dev_feat_0 = g_common_cfg->device_feature;
+    g_common_cfg->driver_feature_select = 0;
+    g_common_cfg->driver_feature = 0;
+
     g_common_cfg->device_feature_select = 1;
     uint32_t dev_feat_1 = g_common_cfg->device_feature;
     g_common_cfg->driver_feature_select = 1;
@@ -665,6 +835,41 @@ static zx_status_t init_virtio_gpu_device(void) {
         return status;
     }
 
+    /* 11. Initialize 64x64 Hardware Cursor Resource (ID 2) if cursorq is available */
+    if (g_cursor_queue_size > 0 && g_cursor_doorbell_vaddr != 0) {
+        const size_t cur_bytes = VIRTIO_GPU_CURSOR_W * VIRTIO_GPU_CURSOR_H * 4u;
+        if (zx_vmo_create_contiguous(g_bti, cur_bytes, 0, &g_cursor_vmo) == ZX_OK) {
+            if (zx_bti_pin(g_bti, ZX_BTI_PERM_READ | ZX_BTI_PERM_WRITE | ZX_BTI_CONTIGUOUS,
+                           g_cursor_vmo, 0, cur_bytes, &g_cursor_paddr, 1, &g_cursor_pmt) == ZX_OK &&
+                zx_vmar_map(zx_vmar_root_self(), ZX_VM_PERM_READ | ZX_VM_PERM_WRITE,
+                            0, g_cursor_vmo, 0, cur_bytes, &g_cursor_vaddr) == ZX_OK) {
+                memset((void*)g_cursor_vaddr, 0, cur_bytes);
+
+                virtio_gpu_resource_create_2d_t cur_create;
+                memset(&cur_create, 0, sizeof(cur_create));
+                cur_create.hdr.type    = VIRTIO_GPU_CMD_RESOURCE_CREATE_2D;
+                cur_create.resource_id = VIRTIO_GPU_RESOURCE_ID_CURSOR;
+                cur_create.format      = VIRTIO_GPU_FORMAT_B8G8R8A8_UNORM;
+                cur_create.width       = VIRTIO_GPU_CURSOR_W;
+                cur_create.height      = VIRTIO_GPU_CURSOR_H;
+
+                virtio_gpu_attach_backing_single_t cur_attach;
+                memset(&cur_attach, 0, sizeof(cur_attach));
+                cur_attach.req.hdr.type    = VIRTIO_GPU_CMD_RESOURCE_ATTACH_BACKING;
+                cur_attach.req.resource_id = VIRTIO_GPU_RESOURCE_ID_CURSOR;
+                cur_attach.req.nr_entries  = 1;
+                cur_attach.entry.addr      = g_cursor_paddr;
+                cur_attach.entry.length    = (uint32_t)cur_bytes;
+
+                if (virtio_gpu_exec_cmd(&cur_create, sizeof(cur_create), NULL, 0, VIRTIO_GPU_RESP_OK_NODATA) == ZX_OK &&
+                    virtio_gpu_exec_cmd(&cur_attach, sizeof(cur_attach), NULL, 0, VIRTIO_GPU_RESP_OK_NODATA) == ZX_OK) {
+                    g_cursor_ready = true;
+                    log_status(STATUS_OKAY, "virtio_gpu", "Hardware cursor plane (64x64 resource 2) ready on cursorq.");
+                }
+            }
+        }
+    }
+
     log_status(STATUS_OKAY, "virtio_gpu", "Initialized 2D scanout resource 1, rendered visual test card, and flushed display.");
     return ZX_OK;
 }
@@ -676,6 +881,11 @@ static void cleanup_virtio_gpu_device(void) {
     if (g_common_cfg != NULL) {
         g_common_cfg->device_status = VIRTIO_STATUS_DEVICE_RESET;
         __sync_synchronize();
+    }
+
+    if (g_cursor_pmt != ZX_HANDLE_INVALID) {
+        zx_pmt_unpin(g_cursor_pmt);
+        g_cursor_pmt = ZX_HANDLE_INVALID;
     }
 
     if (g_fb_pmt != ZX_HANDLE_INVALID) {
@@ -696,6 +906,11 @@ static void cleanup_virtio_gpu_device(void) {
     if (g_cursor_vq_pmt != ZX_HANDLE_INVALID) {
         zx_pmt_unpin(g_cursor_vq_pmt);
         g_cursor_vq_pmt = ZX_HANDLE_INVALID;
+    }
+
+    if (g_cursor_vmo != ZX_HANDLE_INVALID) {
+        zx_handle_close(g_cursor_vmo);
+        g_cursor_vmo = ZX_HANDLE_INVALID;
     }
 
     if (g_fb_vmo != ZX_HANDLE_INVALID) {
@@ -731,7 +946,7 @@ static void run_ipc_server(void) {
     g_server_channel = ZX_HANDLE_INVALID;
     int active_clients = 1;
 
-    uint8_t req_buf[512] __attribute__((aligned(8)));
+    static uint8_t req_buf[20480] __attribute__((aligned(8)));
     uint8_t rep_buf[512] __attribute__((aligned(8)));
     zx_handle_t handles[IRIS_IPC_MAX_HANDLES];
     uint32_t act_bytes = 0;
@@ -848,6 +1063,61 @@ static void run_ipc_server(void) {
                         (const iris_gpu_move_cursor_req_t*)(req_buf + sizeof(iris_msg_hdr_t));
                     zx_status_t mv_st = virtio_gpu_move_cursor(creq->x, creq->y, creq->hot_x, creq->hot_y);
                     iris_msg_hdr_init_reply(rep_hdr, req_hdr, mv_st, 0);
+                    break;
+                }
+
+                case IRIS_GPU_OP_SET_CURSOR: {
+                    if (req_hdr->payload_len < sizeof(iris_gpu_set_cursor_req_t)) {
+                        iris_msg_hdr_init_reply(rep_hdr, req_hdr, ZX_ERR_INVALID_ARGS, 0);
+                        break;
+                    }
+                    const iris_gpu_set_cursor_req_t* sreq =
+                        (const iris_gpu_set_cursor_req_t*)(req_buf + sizeof(iris_msg_hdr_t));
+                    uint32_t pixel_bytes = sreq->width * sreq->height * 4u;
+                    if (sreq->width == 0 || sreq->height == 0 ||
+                        sreq->width > VIRTIO_GPU_CURSOR_W || sreq->height > VIRTIO_GPU_CURSOR_H ||
+                        req_hdr->payload_len < sizeof(iris_gpu_set_cursor_req_t) + pixel_bytes) {
+                        iris_msg_hdr_init_reply(rep_hdr, req_hdr, ZX_ERR_INVALID_ARGS, 0);
+                        break;
+                    }
+                    const uint32_t* pixels =
+                        (const uint32_t*)(req_buf + sizeof(iris_msg_hdr_t) + sizeof(iris_gpu_set_cursor_req_t));
+                    zx_status_t set_st = virtio_gpu_set_cursor(sreq->width, sreq->height,
+                                                               sreq->hot_x, sreq->hot_y,
+                                                               sreq->x, sreq->y, pixels);
+                    iris_msg_hdr_init_reply(rep_hdr, req_hdr, set_st, 0);
+                    break;
+                }
+
+                case IRIS_GPU_OP_GET_CAPS: {
+                    iris_gpu_caps_t* caps = (iris_gpu_caps_t*)(rep_buf + sizeof(iris_msg_hdr_t));
+                    memset(caps, 0, sizeof(*caps));
+                    caps->abi_version  = 1u;
+                    caps->max_scanouts = 1u;
+                    caps->caps         = IRIS_GPU_CAP_2D_SCANOUT;
+                    if (g_cursor_ready) {
+                        caps->caps         |= IRIS_GPU_CAP_HW_CURSOR;
+                        caps->cursor_width  = VIRTIO_GPU_CURSOR_W;
+                        caps->cursor_height = VIRTIO_GPU_CURSOR_H;
+                    }
+                    if (g_gpu_dev_feat_0 & (1u << 0)) { /* VIRTIO_GPU_F_VIRGL */
+                        caps->caps |= IRIS_GPU_CAP_VIRGL_3D;
+                    }
+                    if (g_gpu_dev_feat_0 & (1u << 3)) { /* VIRTIO_GPU_F_RESOURCE_BLOB */
+                        caps->caps |= IRIS_GPU_CAP_BLOB_RESOURCES;
+                    }
+                    if (g_gpu_dev_feat_0 & (1u << 4)) { /* VIRTIO_GPU_F_CONTEXT_INIT */
+                        caps->caps |= IRIS_GPU_CAP_VULKAN_VENUS;
+                    }
+                    if (caps->caps & (IRIS_GPU_CAP_VIRGL_3D | IRIS_GPU_CAP_VULKAN_VENUS)) {
+                        caps->backend_type = IRIS_GPU_BACKEND_VIRTIO_3D;
+                        memcpy(caps->driver_name, "virtio-gpu-3d", 14);
+                    } else {
+                        caps->backend_type = IRIS_GPU_BACKEND_VIRTIO_2D;
+                        memcpy(caps->driver_name, "virtio-gpu-2d", 14);
+                    }
+                    iris_msg_hdr_init_reply(rep_hdr, req_hdr, ZX_OK, sizeof(*caps));
+                    rep_total_len = sizeof(iris_msg_hdr_t) + sizeof(*caps);
                     break;
                 }
 

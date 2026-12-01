@@ -174,7 +174,11 @@ zx_status_t virtio_input_init_nth(uintptr_t ecam_vaddr, zx_handle_t root_resourc
         uint64_t bar_phys = out_dev->pci_dev.bars[b].phys_addr;
         if (bar_phys == 0) continue;
 
-        uint64_t map_size = 65536u;
+        uint64_t bar_size = out_dev->pci_dev.bars[b].size;
+        if (bar_size == 0) {
+            bar_size = 65536u;
+        }
+        uint64_t map_size = align_page(bar_size);
         zx_handle_t bar_vmo = ZX_HANDLE_INVALID;
         zx_status_t st = zx_vmo_create_physical(root_resource, bar_phys, map_size, &bar_vmo);
         if (st != ZX_OK) return st;

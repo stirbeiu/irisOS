@@ -5,7 +5,8 @@
 # Generates a ZBI containing board metadata for QEMU 'virt' machine:
 #  - PLATFORM_ID (QEMU)
 #  - CPU_CONFIG (2 CPUs)
-#  - MEM_CONFIG (512MB RAM @ 0x40000000, 1GB Peripherals @ 0x00000000)
+#  - MEM_CONFIG (512MB RAM @ 0x40000000, 1GB Peripherals @ 0x00000000,
+#                256MB PCIe ECAM @ 0x4010000000, 512GB PCIe MMIO @ 0x8000000000)
 #  - KERNEL_DRIVER: PL011 UART (MMIO 0x09000000, IRQ 33)
 #  - KERNEL_DRIVER: GICv2 (MMIO 0x08000000, MSI 0x08020000, IPI 12)
 #  - KERNEL_DRIVER: PSCI (HVC enabled)
@@ -31,16 +32,20 @@ def generate_qemu_arm64_zbi(output_path):
     platform_id = struct.pack('<II32s', 0, 0, b'qemu')
     item_plat = make_item(0x44494C50, 0, platform_id)
 
-    # 2. CPU_CONFIG (0x43555043)
-    cpu_config = struct.pack('<IIIII', 1, 2, 0, 0, 0)
+    # 2. CPU_CONFIG (0x43555043) - 4 CPUs matching QEMU -smp 4
+    cpu_config = struct.pack('<IIIII', 1, 4, 0, 0, 0)
     item_cpu = make_item(0x43555043, 0, cpu_config)
 
     # 3. MEM_CONFIG (0x434D454D)
-    # RAM: paddr=0x40000000, len=0x20000000 (512MB), type=1 (RAM)
-    # PERIPHERAL: paddr=0x00000000, len=0x40000000 (1GB), type=2 (PERIPH)
-    mem_config = struct.pack('<QQIIQQII',
+    # 1) RAM: paddr=0x40000000, len=0x20000000 (512MB), type=1 (RAM)
+    # 2) PERIPHERAL low: paddr=0x00000000, len=0x40000000 (1GB), type=2 (PERIPH)
+    # 3) PCIe ECAM: paddr=0x4010000000, len=0x10000000 (256MB), type=2 (PERIPH)
+    # 4) PCIe MMIO: paddr=0x8000000000, len=0x8000000000 (512GB), type=2 (PERIPH)
+    mem_config = struct.pack('<QQIIQQIIQQIIQQII',
         0x40000000, 0x20000000, 1, 0,
-        0x00000000, 0x40000000, 2, 0
+        0x00000000, 0x40000000, 2, 0,
+        0x4010000000, 0x10000000, 2, 0,
+        0x8000000000, 0x8000000000, 2, 0,
     )
     item_mem = make_item(0x434D454D, 0, mem_config)
 

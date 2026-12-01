@@ -13,10 +13,16 @@
 /* System & Platform support */
 #define MBEDTLS_PLATFORM_C
 #define MBEDTLS_ERROR_C
+#define MBEDTLS_HAVE_ASM
 
 /* Symmetric Ciphers & Block Modes (AES-256-XTS for iris_crypt) */
 #define MBEDTLS_AES_C
 #define MBEDTLS_AES_ROM_TABLES
+#if defined(__x86_64__)
+#define MBEDTLS_AESNI_C
+#elif defined(__aarch64__)
+#define MBEDTLS_AESCE_C
+#endif
 #define MBEDTLS_CIPHER_C
 #define MBEDTLS_CIPHER_MODE_XTS
 #define MBEDTLS_CIPHER_MODE_CBC

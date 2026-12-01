@@ -117,6 +117,9 @@ extern "C" {
 #define VIRTIO_GPU_DEFAULT_WIDTH                1024u
 #define VIRTIO_GPU_DEFAULT_HEIGHT               768u
 #define VIRTIO_GPU_RESOURCE_ID_FB               1u
+#define VIRTIO_GPU_RESOURCE_ID_CURSOR           2u
+#define VIRTIO_GPU_CURSOR_W                     64u
+#define VIRTIO_GPU_CURSOR_H                     64u
 #define IRIS_DESKTOP_BG_COLOR                   0xFF1E1E2Eu /* Dark Slate / Iris Blue */
 
 /* ==============================================================================
