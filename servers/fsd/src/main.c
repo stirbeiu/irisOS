@@ -2193,6 +2193,8 @@ static void handle_fs_mkdir(const iris_msg_hdr_t* req_hdr, const uint8_t* payloa
     iris_msg_hdr_init_reply(rep_hdr, req_hdr, st, 0);
 }
 
+static zx_status_t handle_fs_unix_unlink(const iris_fs_unix_req_t* req);
+
 static void handle_fs_unlink(const iris_msg_hdr_t* req_hdr, const uint8_t* payload,
                              iris_msg_hdr_t* rep_hdr) {
     if (req_hdr->payload_len < sizeof(iris_fs_unlink_req_t)) {
@@ -2203,6 +2205,14 @@ static void handle_fs_unlink(const iris_msg_hdr_t* req_hdr, const uint8_t* paylo
     char safe_path[256];
     memcpy(safe_path, req->path, sizeof(safe_path) - 1);
     safe_path[sizeof(safe_path) - 1] = '\0';
+
+    iris_fs_unix_req_t ureq;
+    memset(&ureq, 0, sizeof(ureq));
+    strncpy(ureq.path, safe_path, sizeof(ureq.path) - 1);
+    if (handle_fs_unix_unlink(&ureq) == ZX_OK) {
+        iris_msg_hdr_init_reply(rep_hdr, req_hdr, ZX_OK, 0);
+        return;
+    }
 
     bool ram_is_tmp = false;
     const char* ram_rel = NULL;
@@ -2737,15 +2747,124 @@ static void arm_client_port(uint32_t slot) {
     }
 }
 
-static void dispatch_fs_message(zx_handle_t ch, const uint8_t* req_buf, uint32_t act_bytes) {
+/* ==============================================================================
+ * Dynamic AF_UNIX Socket Registry (Zero-Copy Channel Rendezvous for Wayland/IPC)
+ * ============================================================================== */
+
+typedef struct unix_sock_entry {
+    char        path[108];
+    zx_handle_t listen_srv; /* Channel endpoint: fsd writes incoming peer channel handles here */
+} unix_sock_entry_t;
+
+static unix_sock_entry_t* g_unix_socks     = NULL;
+static size_t             g_unix_socks_cap = 0;
+
+static void unix_sock_prune_dead(void) {
+    for (size_t i = 0; i < g_unix_socks_cap; ++i) {
+        if (g_unix_socks[i].listen_srv != ZX_HANDLE_INVALID) {
+            zx_signals_t obs = 0;
+            if (zx_object_wait_one(g_unix_socks[i].listen_srv, ZX_CHANNEL_PEER_CLOSED, 0, &obs) == ZX_OK &&
+                (obs & ZX_CHANNEL_PEER_CLOSED)) {
+                zx_handle_close(g_unix_socks[i].listen_srv);
+                g_unix_socks[i].listen_srv = ZX_HANDLE_INVALID;
+                g_unix_socks[i].path[0] = '\0';
+            }
+        }
+    }
+}
+
+static zx_status_t handle_fs_unix_bind(const iris_fs_unix_req_t* req, zx_handle_t* in_h0) {
+    if (!req || req->path[0] == '\0' || !in_h0 || *in_h0 == ZX_HANDLE_INVALID) {
+        return ZX_ERR_INVALID_ARGS;
+    }
+    unix_sock_prune_dead();
+
+    /* Reject if an active listener already owns this path */
+    size_t free_slot = g_unix_socks_cap;
+    for (size_t i = 0; i < g_unix_socks_cap; ++i) {
+        if (g_unix_socks[i].listen_srv != ZX_HANDLE_INVALID) {
+            if (strncmp(g_unix_socks[i].path, req->path, sizeof(g_unix_socks[i].path)) == 0) {
+                return ZX_ERR_ALREADY_EXISTS;
+            }
+        } else if (free_slot == g_unix_socks_cap) {
+            free_slot = i;
+        }
+    }
+    if (free_slot == g_unix_socks_cap) {
+        size_t new_cap = (g_unix_socks_cap == 0) ? 16u : g_unix_socks_cap * 2u;
+        unix_sock_entry_t* grown = (unix_sock_entry_t*)realloc(g_unix_socks, new_cap * sizeof(unix_sock_entry_t));
+        if (!grown) return ZX_ERR_NO_MEMORY;
+        for (size_t i = g_unix_socks_cap; i < new_cap; ++i) {
+            grown[i].path[0] = '\0';
+            grown[i].listen_srv = ZX_HANDLE_INVALID;
+        }
+        g_unix_socks = grown;
+        g_unix_socks_cap = new_cap;
+    }
+    memset(g_unix_socks[free_slot].path, 0, sizeof(g_unix_socks[free_slot].path));
+    strncpy(g_unix_socks[free_slot].path, req->path, sizeof(g_unix_socks[free_slot].path) - 1);
+    g_unix_socks[free_slot].listen_srv = *in_h0;
+    *in_h0 = ZX_HANDLE_INVALID;
+    return ZX_OK;
+}
+
+static zx_status_t handle_fs_unix_connect(const iris_fs_unix_req_t* req, zx_handle_t* in_h0) {
+    if (!req || req->path[0] == '\0' || !in_h0 || *in_h0 == ZX_HANDLE_INVALID) {
+        return ZX_ERR_INVALID_ARGS;
+    }
+    unix_sock_prune_dead();
+    for (size_t i = 0; i < g_unix_socks_cap; ++i) {
+        if (g_unix_socks[i].listen_srv != ZX_HANDLE_INVALID &&
+            strncmp(g_unix_socks[i].path, req->path, sizeof(g_unix_socks[i].path)) == 0) {
+            uint32_t tag = 0x554E4958u; /* 'UNIX' */
+            zx_handle_t peer = *in_h0;
+            zx_status_t wst = zx_channel_write(g_unix_socks[i].listen_srv, 0, &tag, sizeof(tag), &peer, 1);
+            if (wst == ZX_OK) {
+                *in_h0 = ZX_HANDLE_INVALID; /* Ownership transferred to listener */
+                return ZX_OK;
+            }
+            if (wst == ZX_ERR_PEER_CLOSED) {
+                zx_handle_close(g_unix_socks[i].listen_srv);
+                g_unix_socks[i].listen_srv = ZX_HANDLE_INVALID;
+                g_unix_socks[i].path[0] = '\0';
+                return ZX_ERR_NOT_FOUND;
+            }
+            return wst;
+        }
+    }
+    return ZX_ERR_NOT_FOUND;
+}
+
+static zx_status_t handle_fs_unix_unlink(const iris_fs_unix_req_t* req) {
+    if (!req || req->path[0] == '\0') return ZX_ERR_INVALID_ARGS;
+    for (size_t i = 0; i < g_unix_socks_cap; ++i) {
+        if (g_unix_socks[i].listen_srv != ZX_HANDLE_INVALID &&
+            strncmp(g_unix_socks[i].path, req->path, sizeof(g_unix_socks[i].path)) == 0) {
+            zx_handle_close(g_unix_socks[i].listen_srv);
+            g_unix_socks[i].listen_srv = ZX_HANDLE_INVALID;
+            g_unix_socks[i].path[0] = '\0';
+            return ZX_OK;
+        }
+    }
+    return ZX_ERR_NOT_FOUND;
+}
+
+static void dispatch_fs_message(zx_handle_t ch, const uint8_t* req_buf, uint32_t act_bytes,
+                                zx_handle_t* in_handles, uint32_t act_handles) {
     static uint8_t rep_buf[IRIS_IPC_MAX_MSG_BYTES] __attribute__((aligned(8)));
 
     if (act_bytes < sizeof(iris_msg_hdr_t)) {
+        for (uint32_t h = 0; h < act_handles; ++h) {
+            if (in_handles[h] != ZX_HANDLE_INVALID) zx_handle_close(in_handles[h]);
+        }
         return;
     }
 
     const iris_msg_hdr_t* req_hdr = (const iris_msg_hdr_t*)req_buf;
     if (!iris_msg_hdr_is_valid(req_hdr, IRIS_PROTO_FS)) {
+        for (uint32_t h = 0; h < act_handles; ++h) {
+            if (in_handles[h] != ZX_HANDLE_INVALID) zx_handle_close(in_handles[h]);
+        }
         return;
     }
 
@@ -2883,9 +3002,40 @@ static void dispatch_fs_message(zx_handle_t ch, const uint8_t* req_buf, uint32_t
             }
             return;
         }
+        case IRIS_FS_OP_UNIX_BIND: {
+            zx_status_t st = ZX_ERR_INVALID_ARGS;
+            if (req_hdr->payload_len >= sizeof(iris_fs_unix_req_t) && act_handles >= 1u) {
+                st = handle_fs_unix_bind((const iris_fs_unix_req_t*)req_payload, &in_handles[0]);
+            }
+            iris_msg_hdr_init_reply(rep_hdr, req_hdr, st, 0);
+            break;
+        }
+        case IRIS_FS_OP_UNIX_CONNECT: {
+            zx_status_t st = ZX_ERR_INVALID_ARGS;
+            if (req_hdr->payload_len >= sizeof(iris_fs_unix_req_t) && act_handles >= 1u) {
+                st = handle_fs_unix_connect((const iris_fs_unix_req_t*)req_payload, &in_handles[0]);
+            }
+            iris_msg_hdr_init_reply(rep_hdr, req_hdr, st, 0);
+            break;
+        }
+        case IRIS_FS_OP_UNIX_UNLINK: {
+            zx_status_t st = ZX_ERR_INVALID_ARGS;
+            if (req_hdr->payload_len >= sizeof(iris_fs_unix_req_t)) {
+                st = handle_fs_unix_unlink((const iris_fs_unix_req_t*)req_payload);
+            }
+            iris_msg_hdr_init_reply(rep_hdr, req_hdr, st, 0);
+            break;
+        }
         default:
             iris_msg_hdr_init_reply(rep_hdr, req_hdr, ZX_ERR_NOT_SUPPORTED, 0);
             break;
+    }
+
+    for (uint32_t h = 0; h < act_handles; ++h) {
+        if (in_handles[h] != ZX_HANDLE_INVALID) {
+            zx_handle_close(in_handles[h]);
+            in_handles[h] = ZX_HANDLE_INVALID;
+        }
     }
 
     zx_channel_write(ch, 0, rep_buf, rep_total_len, NULL, 0);
@@ -2941,12 +3091,7 @@ static void run_vfs_server(void) {
                     if (rd_st != ZX_OK) {
                         break;
                     }
-                    for (uint32_t h = 0; h < act_handles; ++h) {
-                        if (handles[h] != ZX_HANDLE_INVALID) {
-                            zx_handle_close(handles[h]);
-                        }
-                    }
-                    dispatch_fs_message(ch, req_buf, act_bytes);
+                    dispatch_fs_message(ch, req_buf, act_bytes, handles, act_handles);
                 }
             }
 
@@ -2999,12 +3144,7 @@ static void run_vfs_server(void) {
                     if (rd_st != ZX_OK) {
                         break;
                     }
-                    for (uint32_t h = 0; h < act_handles; ++h) {
-                        if (handles[h] != ZX_HANDLE_INVALID) {
-                            zx_handle_close(handles[h]);
-                        }
-                    }
-                    dispatch_fs_message(ch, req_buf, act_bytes);
+                    dispatch_fs_message(ch, req_buf, act_bytes, handles, act_handles);
                 }
             }
             if (items[i].pending & ZX_CHANNEL_PEER_CLOSED) {

@@ -254,6 +254,18 @@ static inline const char* os_status_message(zx_status_t st) {
 #define IRIS_FS_OP_LIST_USERS    0x0060u /**< List registered user profiles from /Users/.accounts */
 #define IRIS_FS_OP_USER_LOGIN    0x0061u /**< Authenticate user & mount encrypted vault or Guest RAM fs */
 #define IRIS_FS_OP_USER_LOGOUT   0x0062u /**< Sync & unmount active user space and zeroize key slot */
+#define IRIS_FS_OP_UNIX_BIND     0x0063u /**< Register AF_UNIX listening socket path (transfers listen_srv handle[0]) */
+#define IRIS_FS_OP_UNIX_CONNECT  0x0064u /**< Connect to bound AF_UNIX socket path (transfers peer channel handle[0]) */
+#define IRIS_FS_OP_UNIX_UNLINK   0x0065u /**< Unregister bound AF_UNIX socket path */
+
+#pragma pack(push, 4)
+/**
+ * @brief Payload for IRIS_FS_OP_UNIX_BIND / UNIX_CONNECT / UNIX_UNLINK.
+ */
+typedef struct iris_fs_unix_req {
+    char path[108]; /**< Bound socket filesystem path (e.g. "/tmp/wayland-0") */
+} iris_fs_unix_req_t;
+#pragma pack(pop)
 
 #define IRIS_MAX_USER_PROFILES   8u
 

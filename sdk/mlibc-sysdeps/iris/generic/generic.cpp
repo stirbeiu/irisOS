@@ -18,6 +18,8 @@
 #include <sys/mman.h>
 #include <sys/stat.h>
 #include <sys/socket.h>
+#include <sys/un.h>
+#include <poll.h>
 #include <netinet/in.h>
 #include <sys/utsname.h>
 #include <sys/wait.h>
@@ -1080,14 +1082,28 @@ int sys_anon_free(void *pointer, size_t size) {
 
 int sys_vm_map(void *hint, size_t size, int prot, int flags,
                int fd, off_t offset, void **window) {
-    (void)fd;
-    (void)offset;
+    if (size == 0 || !window) return EINVAL;
 
     zx_vm_option_t zx_options = 0;
-    if (prot & PROT_READ) zx_options |= ZX_VM_PERM_READ;
+    if (prot & PROT_READ)  zx_options |= ZX_VM_PERM_READ;
     if (prot & PROT_WRITE) zx_options |= ZX_VM_PERM_WRITE;
-    if (prot & PROT_EXEC) zx_options |= ZX_VM_PERM_EXECUTE;
+    if (prot & PROT_EXEC)  zx_options |= ZX_VM_PERM_EXECUTE;
     if (flags & MAP_FIXED) zx_options |= ZX_VM_SPECIFIC;
+
+    if (fd >= 0 && !(flags & MAP_ANONYMOUS)) {
+        iris_fd_entry_t* fe = iris_fd_get(fd);
+        if (!fe || fe->type == IRIS_FD_CLOSED) return EBADF;
+        if (fe->type == IRIS_FD_SHM && fe->handle != ZX_HANDLE_INVALID) {
+            zx_vaddr_t vaddr = reinterpret_cast<zx_vaddr_t>(hint);
+            zx_status_t st = zx_vmar_map(zx_vmar_root_self(), zx_options,
+                                         (flags & MAP_FIXED) ? vaddr : 0,
+                                         fe->handle, static_cast<uint64_t>(offset),
+                                         static_cast<uint64_t>(size), &vaddr);
+            if (st != ZX_OK) return ENOMEM;
+            *window = reinterpret_cast<void*>(vaddr);
+            return 0;
+        }
+    }
 
     zx_handle_t vmo = ZX_HANDLE_INVALID;
     zx_status_t status = zx_vmo_create((uint64_t)size, 0, &vmo);
@@ -1541,6 +1557,33 @@ int sys_write(int fd, const void *buf, size_t count, ssize_t *bytes_written) {
         return 0;
     }
 
+    if (entry->type == IRIS_FD_UNIX_SOCK) {
+        if (entry->handle == ZX_HANDLE_INVALID || entry->vfs_handle != 2u) return ENOTCONN;
+        if (count == 0) { *bytes_written = 0; return 0; }
+        uint32_t chunk = (count > 65536u) ? 65536u : static_cast<uint32_t>(count);
+        zx_status_t st = zx_channel_write(entry->handle, 0, buf, chunk, nullptr, 0);
+        if (st == ZX_ERR_PEER_CLOSED) return EPIPE;
+        if (st != ZX_OK) return EIO;
+        *bytes_written = static_cast<ssize_t>(chunk);
+        return 0;
+    }
+
+    if (entry->type == IRIS_FD_SHM) {
+        if (entry->handle == ZX_HANDLE_INVALID) return EBADF;
+        if (count == 0) { *bytes_written = 0; return 0; }
+        uint64_t end_off = static_cast<uint64_t>(entry->offset) + count;
+        if (end_off > entry->shm_size) {
+            if (zx_vmo_set_size(entry->handle, end_off) != ZX_OK) return ENOMEM;
+            entry->shm_size = end_off;
+        }
+        if (zx_vmo_write(entry->handle, buf, static_cast<uint64_t>(entry->offset), count) != ZX_OK) {
+            return EIO;
+        }
+        entry->offset += static_cast<off_t>(count);
+        *bytes_written = static_cast<ssize_t>(count);
+        return 0;
+    }
+
     if (entry->type == IRIS_FD_VFS) {
         if (count == 0) {
             *bytes_written = 0;
@@ -1635,6 +1678,48 @@ int sys_read(int fd, void *buf, size_t count, ssize_t *bytes_read) {
     }
     if (entry->type == IRIS_FD_DEBUGLOG) {
         *bytes_read = 0;
+        return 0;
+    }
+    if (entry->type == IRIS_FD_UNIX_SOCK) {
+        if (entry->handle == ZX_HANDLE_INVALID || entry->vfs_handle != 2u) return ENOTCONN;
+        if (count == 0) { *bytes_read = 0; return 0; }
+        if (!(entry->flags & O_NONBLOCK)) {
+            zx_signals_t obs = 0;
+            zx_status_t wst = zx_object_wait_one(entry->handle,
+                                                 ZX_CHANNEL_READABLE | ZX_CHANNEL_PEER_CLOSED,
+                                                 ZX_TIME_INFINITE, &obs);
+            if (wst != ZX_OK) return EIO;
+            if ((obs & ZX_CHANNEL_PEER_CLOSED) && !(obs & ZX_CHANNEL_READABLE)) {
+                *bytes_read = 0;
+                return 0;
+            }
+        }
+        uint32_t ab = 0, ah = 0;
+        zx_handle_t drop_h[8];
+        uint32_t req_len = (count > 65536u) ? 65536u : static_cast<uint32_t>(count);
+        zx_status_t st = zx_channel_read(entry->handle, 0, buf, drop_h, req_len, 8, &ab, &ah);
+        for (uint32_t i = 0; i < ah && i < 8u; ++i) {
+            if (drop_h[i] != ZX_HANDLE_INVALID) zx_handle_close(drop_h[i]);
+        }
+        if (st == ZX_ERR_SHOULD_WAIT) return EAGAIN;
+        if (st == ZX_ERR_PEER_CLOSED) { *bytes_read = 0; return 0; }
+        if (st != ZX_OK) return EIO;
+        *bytes_read = static_cast<ssize_t>(ab);
+        return 0;
+    }
+    if (entry->type == IRIS_FD_SHM) {
+        if (entry->handle == ZX_HANDLE_INVALID) return EBADF;
+        if (static_cast<uint64_t>(entry->offset) >= entry->shm_size || count == 0) {
+            *bytes_read = 0;
+            return 0;
+        }
+        uint64_t avail = entry->shm_size - static_cast<uint64_t>(entry->offset);
+        size_t to_read = (count > avail) ? static_cast<size_t>(avail) : count;
+        if (zx_vmo_read(entry->handle, buf, static_cast<uint64_t>(entry->offset), to_read) != ZX_OK) {
+            return EIO;
+        }
+        entry->offset += static_cast<off_t>(to_read);
+        *bytes_read = static_cast<ssize_t>(to_read);
         return 0;
     }
     if (entry->type == IRIS_FD_PTY) {
@@ -1939,6 +2024,24 @@ extern "C" void iris_set_cwd(const char* path) {
 int sys_open(const char *path, int flags, mode_t mode, int *fd) {
     if (!path || !fd) return EINVAL;
 
+    // POSIX shared memory (/dev/shm/*) backed by resizable Zircon VMO
+    if (iris_strncmp(path, "/dev/shm/", 9) == 0) {
+        zx_handle_t vmo = ZX_HANDLE_INVALID;
+        if (zx_vmo_create(0, 0, &vmo) != ZX_OK) return ENOMEM;
+        int new_fd = iris_fd_alloc(vmo, IRIS_FD_SHM, flags);
+        if (new_fd < 0) {
+            zx_handle_close(vmo);
+            return EMFILE;
+        }
+        iris_fd_entry_t* se = iris_fd_get(new_fd);
+        if (se) {
+            se->shm_size = 0;
+            se->fd_flags = (flags & O_CLOEXEC) ? FD_CLOEXEC : 0;
+        }
+        *fd = new_fd;
+        return 0;
+    }
+
     // Standard character devices
     if (iris_strcmp(path, "/dev/null") == 0 || iris_strcmp(path, "/dev/zero") == 0) {
         int new_fd = iris_fd_alloc(g_debuglog_handle, IRIS_FD_DEBUGLOG, flags);
@@ -2035,6 +2138,19 @@ int sys_close(int fd) {
             iris_fs_close_req_t req = { vfs_h, 0 };
             vfs_ipc_call(ch, IRIS_FS_OP_CLOSE, &req, sizeof(req), nullptr, 0, nullptr);
         }
+        return 0;
+    }
+    if (entry->type == IRIS_FD_UNIX_SOCK || entry->type == IRIS_FD_SHM) {
+        if (entry->handle != ZX_HANDLE_INVALID) {
+            zx_handle_close(entry->handle);
+        }
+        entry->handle     = ZX_HANDLE_INVALID;
+        entry->vfs_handle = 0;
+        entry->flags      = 0;
+        entry->fd_flags   = 0;
+        entry->offset     = 0;
+        entry->shm_size   = 0;
+        entry->type       = IRIS_FD_CLOSED;
         return 0;
     }
     if (entry->type == IRIS_FD_NET_SOCKET) {
@@ -2165,6 +2281,14 @@ int sys_ftruncate(int fd, size_t size) {
     if (!entry || entry->type == IRIS_FD_CLOSED) {
         return EBADF;
     }
+    if (entry->type == IRIS_FD_SHM) {
+        if (entry->handle == ZX_HANDLE_INVALID) return EBADF;
+        if (zx_vmo_set_size(entry->handle, static_cast<uint64_t>(size)) != ZX_OK) {
+            return ENOMEM;
+        }
+        entry->shm_size = static_cast<uint64_t>(size);
+        return 0;
+    }
     if (entry->type != IRIS_FD_VFS) {
         return EINVAL;
     }
@@ -2172,6 +2296,26 @@ int sys_ftruncate(int fd, size_t size) {
     req.vfs_handle = entry->vfs_handle;
     req.size       = static_cast<uint64_t>(size);
     return vfs_ipc_call(entry->handle, IRIS_FS_OP_TRUNCATE, &req, sizeof(req), nullptr, 0, nullptr);
+}
+
+int sys_memfd_create(const char *name, int flags, int *fd) {
+    (void)name;
+    if (!fd) return EINVAL;
+    zx_handle_t vmo = ZX_HANDLE_INVALID;
+    if (zx_vmo_create(0, 0, &vmo) != ZX_OK) return ENOMEM;
+    int open_flags = O_RDWR | ((flags & 1 /* MFD_CLOEXEC */) ? O_CLOEXEC : 0);
+    int new_fd = iris_fd_alloc(vmo, IRIS_FD_SHM, open_flags);
+    if (new_fd < 0) {
+        zx_handle_close(vmo);
+        return EMFILE;
+    }
+    iris_fd_entry_t* e = iris_fd_get(new_fd);
+    if (e) {
+        e->shm_size = 0;
+        e->fd_flags = (flags & 1 /* MFD_CLOEXEC */) ? FD_CLOEXEC : 0;
+    }
+    *fd = new_fd;
+    return 0;
 }
 
 int sys_faccessat(int dirfd, const char *pathname, int mode, int flags) {
@@ -2253,6 +2397,27 @@ int sys_fstat(int fd, struct stat *statbuf) {
     iris_fd_entry_t* entry = iris_fd_get(fd);
     if (!entry || entry->type == IRIS_FD_CLOSED) {
         return EBADF;
+    }
+    if (entry->type == IRIS_FD_SHM) {
+        if (statbuf) {
+            memset(statbuf, 0, sizeof(*statbuf));
+            uint64_t sz = entry->shm_size;
+            if (sz == 0 && entry->handle != ZX_HANDLE_INVALID) {
+                zx_vmo_get_size(entry->handle, &sz);
+            }
+            statbuf->st_mode = S_IFREG | 0600;
+            statbuf->st_size = static_cast<off_t>(sz);
+            statbuf->st_nlink = 1;
+        }
+        return 0;
+    }
+    if (entry->type == IRIS_FD_UNIX_SOCK || entry->type == IRIS_FD_NET_SOCKET) {
+        if (statbuf) {
+            memset(statbuf, 0, sizeof(*statbuf));
+            statbuf->st_mode = S_IFSOCK | 0666;
+            statbuf->st_nlink = 1;
+        }
+        return 0;
     }
     if (entry->type == IRIS_FD_VFS) {
         iris_fs_stat_req_t req = {};
@@ -2457,24 +2622,31 @@ int sys_waitpid(pid_t pid, int *status, int flags, struct rusage *ru, pid_t *ret
 
 int sys_pipe(int *fds, int flags) {
     if (!fds) return EFAULT;
-    (void)flags;
     zx_handle_t s0 = ZX_HANDLE_INVALID;
     zx_handle_t s1 = ZX_HANDLE_INVALID;
     zx_status_t status = zx_socket_create(0, &s0, &s1);
     if (status != ZX_OK) {
         return ENOMEM;
     }
-    int fd0 = iris_fd_alloc(s0, IRIS_FD_SOCKET, O_RDONLY);
+    int f0 = O_RDONLY | (flags & (O_NONBLOCK | O_CLOEXEC));
+    int f1 = O_WRONLY | (flags & (O_NONBLOCK | O_CLOEXEC));
+    int fd0 = iris_fd_alloc(s0, IRIS_FD_SOCKET, f0);
     if (fd0 < 0) {
         zx_handle_close(s0);
         zx_handle_close(s1);
         return EMFILE;
     }
-    int fd1 = iris_fd_alloc(s1, IRIS_FD_SOCKET, O_WRONLY);
+    int fd1 = iris_fd_alloc(s1, IRIS_FD_SOCKET, f1);
     if (fd1 < 0) {
         iris_fd_close(fd0);
         zx_handle_close(s1);
         return EMFILE;
+    }
+    if (flags & O_CLOEXEC) {
+        iris_fd_entry_t* e0 = iris_fd_get(fd0);
+        iris_fd_entry_t* e1 = iris_fd_get(fd1);
+        if (e0) e0->fd_flags = FD_CLOEXEC;
+        if (e1) e1->fd_flags = FD_CLOEXEC;
     }
     fds[0] = fd0;
     fds[1] = fd1;
@@ -3186,10 +3358,12 @@ int sys_fcntl(int fd, int request, va_list args, int *result) {
         return EBADF;
     }
     if (request == F_GETFD) {
-        if (result) *result = 0;
+        if (result) *result = src->fd_flags;
         return 0;
     }
     if (request == F_SETFD) {
+        int fl = va_arg(args, int);
+        src->fd_flags = fl & FD_CLOEXEC;
         return 0;
     }
     if (request == F_GETFL) {
@@ -3208,7 +3382,13 @@ int sys_fcntl(int fd, int request, va_list args, int *result) {
             iris_fd_entry_t *e = iris_fd_get(i);
             if (!e || e->type == IRIS_FD_CLOSED) {
                 int err = sys_dup2(fd, 0, i);
-                if (err == 0 && result) *result = i;
+                if (err == 0) {
+                    if (request == F_DUPFD_CLOEXEC) {
+                        iris_fd_entry_t *ne = iris_fd_get(i);
+                        if (ne) ne->fd_flags = FD_CLOEXEC;
+                    }
+                    if (result) *result = i;
+                }
                 return err;
             }
         }
@@ -3564,10 +3744,62 @@ static inline void net_ctrl_unlock(void) {
     __sync_lock_release(&g_net_ctrl_lock);
 }
 
+static int vfs_ipc_call_with_handle(zx_handle_t ch, uint32_t opcode,
+                                    const void* req_payload, uint32_t req_len,
+                                    zx_handle_t send_handle) {
+    if (ch == ZX_HANDLE_INVALID) {
+        if (send_handle != ZX_HANDLE_INVALID) zx_handle_close(send_handle);
+        return ENOENT;
+    }
+    static uint32_t s_unix_txid = 80000;
+    uint8_t msg[sizeof(iris_msg_hdr_t) + 256] __attribute__((aligned(8)));
+    if (req_len > 256) {
+        if (send_handle != ZX_HANDLE_INVALID) zx_handle_close(send_handle);
+        return EINVAL;
+    }
+    iris_msg_hdr_t* hdr = reinterpret_cast<iris_msg_hdr_t*>(msg);
+    iris_msg_hdr_init(hdr, IRIS_PROTO_FS, opcode, __sync_add_and_fetch(&s_unix_txid, 1u), req_len);
+    if (req_len > 0 && req_payload) memcpy(msg + sizeof(iris_msg_hdr_t), req_payload, req_len);
+    uint32_t nh = (send_handle != ZX_HANDLE_INVALID) ? 1u : 0u;
+    zx_status_t st = zx_channel_write(ch, 0, msg, static_cast<uint32_t>(sizeof(iris_msg_hdr_t) + req_len),
+                                      nh ? &send_handle : nullptr, nh);
+    if (st != ZX_OK) return EIO;
+    zx_signals_t obs = 0;
+    st = zx_object_wait_one(ch, ZX_CHANNEL_READABLE | ZX_CHANNEL_PEER_CLOSED,
+                            zx_deadline_after(ZX_SEC(5)), &obs);
+    if (st != ZX_OK || !(obs & ZX_CHANNEL_READABLE)) return EIO;
+    iris_msg_hdr_t rep = {};
+    uint32_t ab = 0, ah = 0;
+    st = zx_channel_read(ch, 0, &rep, nullptr, sizeof(rep), 0, &ab, &ah);
+    if (st != ZX_OK) return EIO;
+    if (rep.status == ZX_OK) return 0;
+    if (rep.status == ZX_ERR_ALREADY_EXISTS) return EADDRINUSE;
+    if (rep.status == ZX_ERR_NOT_FOUND) return ECONNREFUSED;
+    if (rep.status == ZX_ERR_NO_MEMORY) return ENOMEM;
+    return EINVAL;
+}
+
 int sys_socket(int family, int type, int protocol, int *fd) {
     if (!fd) return EINVAL;
-    if (family != AF_INET) return EAFNOSUPPORT;
     int base_type = type & 0xFF;
+
+    if (family == AF_UNIX) {
+        if (base_type != SOCK_STREAM && base_type != SOCK_SEQPACKET) return ESOCKTNOSUPPORT;
+        int flags = O_RDWR;
+        if (type & SOCK_NONBLOCK) flags |= O_NONBLOCK;
+        if (type & SOCK_CLOEXEC)  flags |= O_CLOEXEC;
+        int new_fd = iris_fd_alloc(ZX_HANDLE_INVALID, IRIS_FD_UNIX_SOCK, flags);
+        if (new_fd < 0) return EMFILE;
+        iris_fd_entry_t* e = iris_fd_get(new_fd);
+        if (e) {
+            e->vfs_handle = 0; /* unbound */
+            e->fd_flags   = (type & SOCK_CLOEXEC) ? FD_CLOEXEC : 0;
+        }
+        *fd = new_fd;
+        return 0;
+    }
+
+    if (family != AF_INET) return EAFNOSUPPORT;
     if (base_type != SOCK_STREAM && base_type != SOCK_DGRAM) return ESOCKTNOSUPPORT;
 
     zx_handle_t net_ctrl = iris_get_net_channel();
@@ -3606,14 +3838,75 @@ int sys_socket(int family, int type, int protocol, int *fd) {
         return EMFILE;
     }
     iris_fd_entry_t* e = iris_fd_get(new_fd);
-    if (e) e->vfs_handle = resp.sock_id;
+    if (e) {
+        e->vfs_handle = resp.sock_id;
+        e->fd_flags   = (type & SOCK_CLOEXEC) ? FD_CLOEXEC : 0;
+    }
     *fd = new_fd;
+    return 0;
+}
+
+int sys_socketpair(int domain, int type_and_flags, int proto, int *fds) {
+    (void)proto;
+    if (!fds) return EFAULT;
+    if (domain != AF_UNIX) return EAFNOSUPPORT;
+    int base_type = type_and_flags & 0xFF;
+    if (base_type != SOCK_STREAM && base_type != SOCK_SEQPACKET) return ESOCKTNOSUPPORT;
+
+    zx_handle_t ep0 = ZX_HANDLE_INVALID, ep1 = ZX_HANDLE_INVALID;
+    if (zx_channel_create(0, &ep0, &ep1) != ZX_OK) return ENOMEM;
+
+    int flags = O_RDWR;
+    if (type_and_flags & SOCK_NONBLOCK) flags |= O_NONBLOCK;
+    if (type_and_flags & SOCK_CLOEXEC)  flags |= O_CLOEXEC;
+
+    int fd0 = iris_fd_alloc(ep0, IRIS_FD_UNIX_SOCK, flags);
+    if (fd0 < 0) {
+        zx_handle_close(ep0);
+        zx_handle_close(ep1);
+        return EMFILE;
+    }
+    int fd1 = iris_fd_alloc(ep1, IRIS_FD_UNIX_SOCK, flags);
+    if (fd1 < 0) {
+        iris_fd_close(fd0);
+        zx_handle_close(ep1);
+        return EMFILE;
+    }
+    iris_fd_entry_t* e0 = iris_fd_get(fd0);
+    iris_fd_entry_t* e1 = iris_fd_get(fd1);
+    if (e0) { e0->vfs_handle = 2u; e0->fd_flags = (type_and_flags & SOCK_CLOEXEC) ? FD_CLOEXEC : 0; }
+    if (e1) { e1->vfs_handle = 2u; e1->fd_flags = (type_and_flags & SOCK_CLOEXEC) ? FD_CLOEXEC : 0; }
+    fds[0] = fd0;
+    fds[1] = fd1;
     return 0;
 }
 
 int sys_bind(int fd, const struct sockaddr *addr_ptr, socklen_t addr_length) {
     iris_fd_entry_t* e = iris_fd_get(fd);
-    if (!e || e->type != IRIS_FD_NET_SOCKET) return ENOTSOCK;
+    if (!e || (e->type != IRIS_FD_NET_SOCKET && e->type != IRIS_FD_UNIX_SOCK)) return ENOTSOCK;
+
+    if (e->type == IRIS_FD_UNIX_SOCK) {
+        if (!addr_ptr || addr_length < sizeof(sa_family_t) + 2) return EINVAL;
+        const struct sockaddr_un* sun = reinterpret_cast<const struct sockaddr_un*>(addr_ptr);
+        if (sun->sun_family != AF_UNIX || sun->sun_path[0] == '\0') return EINVAL;
+        zx_handle_t fs_ch = iris_get_fshost_channel();
+        if (fs_ch == ZX_HANDLE_INVALID) return ENOENT;
+        zx_handle_t listen_cli = ZX_HANDLE_INVALID, listen_srv = ZX_HANDLE_INVALID;
+        if (zx_channel_create(0, &listen_cli, &listen_srv) != ZX_OK) return ENOMEM;
+
+        iris_fs_unix_req_t req = {};
+        iris_strncpy(req.path, sun->sun_path, sizeof(req.path) - 1);
+        int err = vfs_ipc_call_with_handle(fs_ch, IRIS_FS_OP_UNIX_BIND, &req, sizeof(req), listen_srv);
+        if (err != 0) {
+            zx_handle_close(listen_cli);
+            return err;
+        }
+        if (e->handle != ZX_HANDLE_INVALID) zx_handle_close(e->handle);
+        e->handle     = listen_cli;
+        e->vfs_handle = 1u; /* listening */
+        return 0;
+    }
+
     if (!addr_ptr || addr_length < sizeof(struct sockaddr_in)) return EINVAL;
     const struct sockaddr_in* sin = reinterpret_cast<const struct sockaddr_in*>(addr_ptr);
     if (sin->sin_family != AF_INET) return EAFNOSUPPORT;
@@ -3626,7 +3919,10 @@ int sys_bind(int fd, const struct sockaddr *addr_ptr, socklen_t addr_length) {
 
 int sys_listen(int fd, int backlog) {
     iris_fd_entry_t* e = iris_fd_get(fd);
-    if (!e || e->type != IRIS_FD_NET_SOCKET) return ENOTSOCK;
+    if (!e || (e->type != IRIS_FD_NET_SOCKET && e->type != IRIS_FD_UNIX_SOCK)) return ENOTSOCK;
+    if (e->type == IRIS_FD_UNIX_SOCK) {
+        return (e->handle != ZX_HANDLE_INVALID && e->vfs_handle == 1u) ? 0 : EINVAL;
+    }
     iris_net_sock_ctl_req_t req = { e->vfs_handle, (backlog > 0) ? static_cast<uint32_t>(backlog) : 8u };
     return iris_sysdep_ipc_call(e->handle, IRIS_PROTO_NET, IRIS_NET_OP_LISTEN,
                                 &req, sizeof(req), nullptr, 0,
@@ -3636,7 +3932,47 @@ int sys_listen(int fd, int backlog) {
 int sys_accept(int fd, int *newfd, struct sockaddr *addr_ptr, socklen_t *addr_length, int flags) {
     if (!newfd) return EINVAL;
     iris_fd_entry_t* e = iris_fd_get(fd);
-    if (!e || e->type != IRIS_FD_NET_SOCKET) return ENOTSOCK;
+    if (!e || (e->type != IRIS_FD_NET_SOCKET && e->type != IRIS_FD_UNIX_SOCK)) return ENOTSOCK;
+
+    if (e->type == IRIS_FD_UNIX_SOCK) {
+        if (e->handle == ZX_HANDLE_INVALID || e->vfs_handle != 1u) return EINVAL;
+        bool nonblock = ((e->flags & O_NONBLOCK) != 0) || ((flags & SOCK_NONBLOCK) != 0);
+        if (!nonblock) {
+            zx_signals_t obs = 0;
+            zx_status_t wst = zx_object_wait_one(e->handle,
+                                                 ZX_CHANNEL_READABLE | ZX_CHANNEL_PEER_CLOSED,
+                                                 ZX_TIME_INFINITE, &obs);
+            if (wst != ZX_OK || !(obs & ZX_CHANNEL_READABLE)) return ECONNABORTED;
+        }
+        uint32_t tag = 0, ab = 0, ah = 0;
+        zx_handle_t peer_ep = ZX_HANDLE_INVALID;
+        zx_status_t st = zx_channel_read(e->handle, 0, &tag, &peer_ep, sizeof(tag), 1, &ab, &ah);
+        if (st == ZX_ERR_SHOULD_WAIT) return EAGAIN;
+        if (st != ZX_OK || ah < 1u || peer_ep == ZX_HANDLE_INVALID) {
+            if (peer_ep != ZX_HANDLE_INVALID) zx_handle_close(peer_ep);
+            return ECONNABORTED;
+        }
+        int cflags = O_RDWR;
+        if (flags & SOCK_NONBLOCK) cflags |= O_NONBLOCK;
+        if (flags & SOCK_CLOEXEC)  cflags |= O_CLOEXEC;
+        int cfd = iris_fd_alloc(peer_ep, IRIS_FD_UNIX_SOCK, cflags);
+        if (cfd < 0) {
+            zx_handle_close(peer_ep);
+            return EMFILE;
+        }
+        iris_fd_entry_t* ce = iris_fd_get(cfd);
+        if (ce) {
+            ce->vfs_handle = 2u; /* connected */
+            ce->fd_flags   = (flags & SOCK_CLOEXEC) ? FD_CLOEXEC : 0;
+        }
+        if (addr_ptr && addr_length && *addr_length >= sizeof(sa_family_t)) {
+            memset(addr_ptr, 0, *addr_length);
+            addr_ptr->sa_family = AF_UNIX;
+            *addr_length = sizeof(sa_family_t);
+        }
+        *newfd = cfd;
+        return 0;
+    }
 
     iris_net_accept_req_t req = { e->vfs_handle, static_cast<uint32_t>(flags) };
     iris_net_addr_resp_t resp = {};
@@ -3663,7 +3999,10 @@ int sys_accept(int fd, int *newfd, struct sockaddr *addr_ptr, socklen_t *addr_le
         return EMFILE;
     }
     iris_fd_entry_t* ce = iris_fd_get(child_fd);
-    if (ce) ce->vfs_handle = resp.sock_id;
+    if (ce) {
+        ce->vfs_handle = resp.sock_id;
+        ce->fd_flags   = (flags & SOCK_CLOEXEC) ? FD_CLOEXEC : 0;
+    }
 
     if (addr_ptr && addr_length && *addr_length >= sizeof(struct sockaddr_in)) {
         struct sockaddr_in* sin = reinterpret_cast<struct sockaddr_in*>(addr_ptr);
@@ -3679,7 +4018,30 @@ int sys_accept(int fd, int *newfd, struct sockaddr *addr_ptr, socklen_t *addr_le
 
 int sys_connect(int fd, const struct sockaddr *addr_ptr, socklen_t addr_length) {
     iris_fd_entry_t* e = iris_fd_get(fd);
-    if (!e || e->type != IRIS_FD_NET_SOCKET) return ENOTSOCK;
+    if (!e || (e->type != IRIS_FD_NET_SOCKET && e->type != IRIS_FD_UNIX_SOCK)) return ENOTSOCK;
+
+    if (e->type == IRIS_FD_UNIX_SOCK) {
+        if (!addr_ptr || addr_length < sizeof(sa_family_t) + 2) return EINVAL;
+        const struct sockaddr_un* sun = reinterpret_cast<const struct sockaddr_un*>(addr_ptr);
+        if (sun->sun_family != AF_UNIX || sun->sun_path[0] == '\0') return EINVAL;
+        zx_handle_t fs_ch = iris_get_fshost_channel();
+        if (fs_ch == ZX_HANDLE_INVALID) return ENOENT;
+        zx_handle_t cli_ep = ZX_HANDLE_INVALID, peer_ep = ZX_HANDLE_INVALID;
+        if (zx_channel_create(0, &cli_ep, &peer_ep) != ZX_OK) return ENOMEM;
+
+        iris_fs_unix_req_t req = {};
+        iris_strncpy(req.path, sun->sun_path, sizeof(req.path) - 1);
+        int err = vfs_ipc_call_with_handle(fs_ch, IRIS_FS_OP_UNIX_CONNECT, &req, sizeof(req), peer_ep);
+        if (err != 0) {
+            zx_handle_close(cli_ep);
+            return err;
+        }
+        if (e->handle != ZX_HANDLE_INVALID) zx_handle_close(e->handle);
+        e->handle     = cli_ep;
+        e->vfs_handle = 2u; /* connected */
+        return 0;
+    }
+
     if (!addr_ptr || addr_length < sizeof(struct sockaddr_in)) return EINVAL;
     const struct sockaddr_in* sin = reinterpret_cast<const struct sockaddr_in*>(addr_ptr);
     if (sin->sin_family != AF_INET) return EAFNOSUPPORT;
@@ -3693,7 +4055,73 @@ int sys_connect(int fd, const struct sockaddr *addr_ptr, socklen_t addr_length) 
 int sys_msg_send(int fd, const struct msghdr *hdr, int flags, ssize_t *length) {
     if (!hdr || !length) return EINVAL;
     iris_fd_entry_t* e = iris_fd_get(fd);
-    if (!e || e->type != IRIS_FD_NET_SOCKET) return ENOTSOCK;
+    if (!e || (e->type != IRIS_FD_NET_SOCKET && e->type != IRIS_FD_UNIX_SOCK)) return ENOTSOCK;
+
+    if (e->type == IRIS_FD_UNIX_SOCK) {
+        if (e->handle == ZX_HANDLE_INVALID || e->vfs_handle != 2u) return ENOTCONN;
+        size_t total = 0;
+        for (int i = 0; i < static_cast<int>(hdr->msg_iovlen); ++i) {
+            total += hdr->msg_iov[i].iov_len;
+        }
+        uint32_t chunk = (total > 65536u) ? 65536u : static_cast<uint32_t>(total);
+        uint8_t stack_buf[4096];
+        zx_handle_t tmp_vmo = ZX_HANDLE_INVALID;
+        zx_vaddr_t tmp_va = 0;
+        uint8_t* flat = stack_buf;
+        if (chunk > sizeof(stack_buf)) {
+            if (sysdep_temp_vmo_map(chunk, &tmp_vmo, &tmp_va) != ZX_OK) return ENOMEM;
+            flat = reinterpret_cast<uint8_t*>(tmp_va);
+        }
+        uint32_t off = 0;
+        for (int i = 0; i < static_cast<int>(hdr->msg_iovlen) && off < chunk; ++i) {
+            size_t take = hdr->msg_iov[i].iov_len;
+            if (take > chunk - off) take = chunk - off;
+            if (take > 0) {
+                memcpy(flat + off, hdr->msg_iov[i].iov_base, take);
+                off += static_cast<uint32_t>(take);
+            }
+        }
+
+        /* Extract SCM_RIGHTS file descriptors and duplicate their underlying Zircon handles */
+        zx_handle_t send_hnds[16];
+        uint32_t num_hnds = 0;
+        if (hdr->msg_control && hdr->msg_controllen >= sizeof(struct cmsghdr)) {
+            for (struct cmsghdr* cmsg = CMSG_FIRSTHDR(const_cast<struct msghdr*>(hdr));
+                 cmsg != nullptr;
+                 cmsg = CMSG_NXTHDR(const_cast<struct msghdr*>(hdr), cmsg)) {
+                if (cmsg->cmsg_level == SOL_SOCKET && cmsg->cmsg_type == SCM_RIGHTS) {
+                    size_t data_len = (cmsg->cmsg_len > CMSG_LEN(0)) ? (cmsg->cmsg_len - CMSG_LEN(0)) : 0;
+                    size_t n_fds = data_len / sizeof(int);
+                    const int* fdp = reinterpret_cast<const int*>(CMSG_DATA(cmsg));
+                    for (size_t k = 0; k < n_fds && num_hnds < 16u; ++k) {
+                        iris_fd_entry_t* fe = iris_fd_get(fdp[k]);
+                        if (!fe || fe->type == IRIS_FD_CLOSED || fe->handle == ZX_HANDLE_INVALID) {
+                            for (uint32_t j = 0; j < num_hnds; ++j) zx_handle_close(send_hnds[j]);
+                            if (tmp_vmo != ZX_HANDLE_INVALID) sysdep_temp_vmo_unmap(tmp_vmo, tmp_va, chunk);
+                            return EBADF;
+                        }
+                        zx_handle_t dup = ZX_HANDLE_INVALID;
+                        if (zx_handle_duplicate(fe->handle, ZX_RIGHT_SAME_RIGHTS, &dup) != ZX_OK) {
+                            for (uint32_t j = 0; j < num_hnds; ++j) zx_handle_close(send_hnds[j]);
+                            if (tmp_vmo != ZX_HANDLE_INVALID) sysdep_temp_vmo_unmap(tmp_vmo, tmp_va, chunk);
+                            return EINVAL;
+                        }
+                        send_hnds[num_hnds++] = dup;
+                    }
+                }
+            }
+        }
+
+        zx_status_t st = zx_channel_write(e->handle, 0, flat, off,
+                                          num_hnds ? send_hnds : nullptr, num_hnds);
+        if (tmp_vmo != ZX_HANDLE_INVALID) sysdep_temp_vmo_unmap(tmp_vmo, tmp_va, chunk);
+        if (st != ZX_OK) {
+            for (uint32_t j = 0; j < num_hnds; ++j) zx_handle_close(send_hnds[j]);
+            return (st == ZX_ERR_PEER_CLOSED) ? EPIPE : EIO;
+        }
+        *length = static_cast<ssize_t>(off);
+        return 0;
+    }
 
     size_t total = 0;
     for (int i = 0; i < static_cast<int>(hdr->msg_iovlen); ++i) {
@@ -3748,7 +4176,118 @@ int sys_msg_send(int fd, const struct msghdr *hdr, int flags, ssize_t *length) {
 int sys_msg_recv(int fd, struct msghdr *hdr, int flags, ssize_t *length) {
     if (!hdr || !length) return EINVAL;
     iris_fd_entry_t* e = iris_fd_get(fd);
-    if (!e || e->type != IRIS_FD_NET_SOCKET) return ENOTSOCK;
+    if (!e || (e->type != IRIS_FD_NET_SOCKET && e->type != IRIS_FD_UNIX_SOCK)) return ENOTSOCK;
+
+    if (e->type == IRIS_FD_UNIX_SOCK) {
+        if (e->handle == ZX_HANDLE_INVALID || e->vfs_handle != 2u) return ENOTCONN;
+        bool nonblock = ((e->flags & O_NONBLOCK) != 0) || ((flags & MSG_DONTWAIT) != 0);
+        if (!nonblock) {
+            zx_signals_t obs = 0;
+            zx_status_t wst = zx_object_wait_one(e->handle,
+                                                 ZX_CHANNEL_READABLE | ZX_CHANNEL_PEER_CLOSED,
+                                                 ZX_TIME_INFINITE, &obs);
+            if (wst != ZX_OK) return EIO;
+            if ((obs & ZX_CHANNEL_PEER_CLOSED) && !(obs & ZX_CHANNEL_READABLE)) {
+                hdr->msg_controllen = 0;
+                *length = 0;
+                return 0;
+            }
+        }
+        size_t total = 0;
+        for (int i = 0; i < static_cast<int>(hdr->msg_iovlen); ++i) {
+            total += hdr->msg_iov[i].iov_len;
+        }
+        uint32_t max_bytes = (total > 65536u) ? 65536u : static_cast<uint32_t>(total);
+        uint8_t stack_buf[4096];
+        zx_handle_t tmp_vmo = ZX_HANDLE_INVALID;
+        zx_vaddr_t tmp_va = 0;
+        uint8_t* flat = stack_buf;
+        if (max_bytes > sizeof(stack_buf)) {
+            if (sysdep_temp_vmo_map(max_bytes, &tmp_vmo, &tmp_va) != ZX_OK) return ENOMEM;
+            flat = reinterpret_cast<uint8_t*>(tmp_va);
+        }
+        zx_handle_t rec_hnds[16];
+        uint32_t ab = 0, ah = 0;
+        zx_status_t st = zx_channel_read(e->handle, 0, flat, rec_hnds, max_bytes, 16, &ab, &ah);
+        if (st == ZX_ERR_SHOULD_WAIT) {
+            if (tmp_vmo != ZX_HANDLE_INVALID) sysdep_temp_vmo_unmap(tmp_vmo, tmp_va, max_bytes);
+            return EAGAIN;
+        }
+        if (st == ZX_ERR_PEER_CLOSED) {
+            if (tmp_vmo != ZX_HANDLE_INVALID) sysdep_temp_vmo_unmap(tmp_vmo, tmp_va, max_bytes);
+            hdr->msg_controllen = 0;
+            *length = 0;
+            return 0;
+        }
+        if (st != ZX_OK) {
+            if (tmp_vmo != ZX_HANDLE_INVALID) sysdep_temp_vmo_unmap(tmp_vmo, tmp_va, max_bytes);
+            return EIO;
+        }
+
+        uint32_t off = 0;
+        for (int i = 0; i < static_cast<int>(hdr->msg_iovlen) && off < ab; ++i) {
+            size_t take = hdr->msg_iov[i].iov_len;
+            if (take > ab - off) take = ab - off;
+            if (take > 0) {
+                memcpy(hdr->msg_iov[i].iov_base, flat + off, take);
+                off += static_cast<uint32_t>(take);
+            }
+        }
+        if (tmp_vmo != ZX_HANDLE_INVALID) sysdep_temp_vmo_unmap(tmp_vmo, tmp_va, max_bytes);
+
+        /* Convert received Zircon handles into SCM_RIGHTS FDs */
+        if (ah > 0 && hdr->msg_control && hdr->msg_controllen >= CMSG_SPACE(sizeof(int))) {
+            int rec_fds[16];
+            uint32_t n_fds = 0;
+            for (uint32_t k = 0; k < ah && k < 16u; ++k) {
+                zx_info_handle_basic_t bi = {};
+                zx_object_get_info(rec_hnds[k], ZX_INFO_HANDLE_BASIC, &bi, sizeof(bi), nullptr, nullptr);
+                iris_fd_type_t ftype = (bi.type == ZX_OBJ_TYPE_VMO) ? IRIS_FD_SHM : IRIS_FD_UNIX_SOCK;
+                int cflags = O_RDWR | ((flags & MSG_CMSG_CLOEXEC) ? O_CLOEXEC : 0);
+                int nfd = iris_fd_alloc(rec_hnds[k], ftype, cflags);
+                if (nfd >= 0) {
+                    iris_fd_entry_t* ne = iris_fd_get(nfd);
+                    if (ne) {
+                        ne->fd_flags = (flags & MSG_CMSG_CLOEXEC) ? FD_CLOEXEC : 0;
+                        if (ftype == IRIS_FD_SHM) {
+                            uint64_t vsz = 0;
+                            zx_vmo_get_size(rec_hnds[k], &vsz);
+                            ne->shm_size = vsz;
+                        } else {
+                            ne->vfs_handle = 2u; /* connected */
+                        }
+                    }
+                    rec_fds[n_fds++] = nfd;
+                } else {
+                    zx_handle_close(rec_hnds[k]);
+                }
+            }
+            if (n_fds > 0) {
+                size_t space_needed = CMSG_SPACE(n_fds * sizeof(int));
+                if (space_needed <= hdr->msg_controllen) {
+                    struct cmsghdr* cmsg = CMSG_FIRSTHDR(hdr);
+                    cmsg->cmsg_level = SOL_SOCKET;
+                    cmsg->cmsg_type  = SCM_RIGHTS;
+                    cmsg->cmsg_len   = CMSG_LEN(n_fds * sizeof(int));
+                    memcpy(CMSG_DATA(cmsg), rec_fds, n_fds * sizeof(int));
+                    hdr->msg_controllen = static_cast<socklen_t>(space_needed);
+                } else {
+                    for (uint32_t k = 0; k < n_fds; ++k) iris_fd_close(rec_fds[k]);
+                    hdr->msg_controllen = 0;
+                    hdr->msg_flags |= MSG_CTRUNC;
+                }
+            } else {
+                hdr->msg_controllen = 0;
+            }
+        } else {
+            for (uint32_t k = 0; k < ah && k < 16u; ++k) {
+                if (rec_hnds[k] != ZX_HANDLE_INVALID) zx_handle_close(rec_hnds[k]);
+            }
+            if (hdr->msg_control) hdr->msg_controllen = 0;
+        }
+        *length = static_cast<ssize_t>(off);
+        return 0;
+    }
 
     size_t total = 0;
     for (int i = 0; i < static_cast<int>(hdr->msg_iovlen); ++i) {
@@ -3866,13 +4405,130 @@ int sys_setsockopt(int fd, int layer, int number, const void *buffer, socklen_t 
 
 int sys_getsockopt(int fd, int layer, int number, void *__restrict buffer, socklen_t *__restrict size) {
     iris_fd_entry_t* e = iris_fd_get(fd);
-    if (!e || e->type != IRIS_FD_NET_SOCKET) return ENOTSOCK;
+    if (!e || (e->type != IRIS_FD_NET_SOCKET && e->type != IRIS_FD_UNIX_SOCK)) return ENOTSOCK;
     if (layer == SOL_SOCKET && number == SO_ERROR && buffer && size && *size >= sizeof(int)) {
         *reinterpret_cast<int*>(buffer) = 0;
         *size = sizeof(int);
         return 0;
     }
     return ENOPROTOOPT;
+}
+
+int sys_poll(struct pollfd *fds, nfds_t count, int timeout, int *num_events) {
+    if (!num_events) return EINVAL;
+    *num_events = 0;
+    if (count == 0) {
+        if (timeout > 0) {
+            zx_nanosleep(zx_deadline_after(static_cast<zx_duration_t>(timeout) * 1000000ULL));
+        }
+        return 0;
+    }
+    if (!fds) return EFAULT;
+
+    zx_wait_item_t items[64];
+    nfds_t         item_idx[64];
+    uint32_t       n_wait = 0;
+    int            ready = 0;
+
+    for (nfds_t i = 0; i < count; ++i) {
+        fds[i].revents = 0;
+        if (fds[i].fd < 0) continue;
+        iris_fd_entry_t* e = iris_fd_get(fds[i].fd);
+        if (!e || e->type == IRIS_FD_CLOSED) {
+            fds[i].revents = POLLNVAL;
+            ready++;
+            continue;
+        }
+        if (e->type == IRIS_FD_VFS || e->type == IRIS_FD_SHM || e->type == IRIS_FD_DEBUGLOG) {
+            short rev = 0;
+            if (fds[i].events & POLLIN)  rev |= POLLIN;
+            if (fds[i].events & POLLOUT) rev |= POLLOUT;
+            if (rev) {
+                fds[i].revents = rev;
+                ready++;
+            }
+            continue;
+        }
+        if ((e->type == IRIS_FD_UNIX_SOCK || e->type == IRIS_FD_SOCKET) && e->handle != ZX_HANDLE_INVALID) {
+            zx_signals_t sigs = 0;
+            if (e->type == IRIS_FD_UNIX_SOCK) {
+                if (fds[i].events & POLLIN) sigs |= ZX_CHANNEL_READABLE;
+                sigs |= ZX_CHANNEL_PEER_CLOSED;
+                /* Channels are always writable unless peer closed */
+                if ((fds[i].events & POLLOUT) && e->vfs_handle == 2u) {
+                    zx_signals_t obs = 0;
+                    zx_object_wait_one(e->handle, ZX_CHANNEL_PEER_CLOSED, 0, &obs);
+                    if (obs & ZX_CHANNEL_PEER_CLOSED) {
+                        fds[i].revents |= POLLHUP;
+                    } else {
+                        fds[i].revents |= POLLOUT;
+                    }
+                }
+            } else {
+                if (fds[i].events & POLLIN)  sigs |= ZX_SOCKET_READABLE;
+                if (fds[i].events & POLLOUT) sigs |= ZX_SOCKET_WRITABLE;
+                sigs |= ZX_SOCKET_PEER_CLOSED;
+            }
+            if (fds[i].revents != 0) {
+                ready++;
+            } else if (n_wait < 64u) {
+                items[n_wait].handle  = e->handle;
+                items[n_wait].waitfor = sigs;
+                items[n_wait].pending = 0;
+                item_idx[n_wait]      = i;
+                n_wait++;
+            }
+            continue;
+        }
+        if (e->type == IRIS_FD_PTY || e->type == IRIS_FD_NET_SOCKET) {
+            if (fds[i].events & POLLOUT) {
+                fds[i].revents |= POLLOUT;
+                ready++;
+            }
+        }
+    }
+
+    if (n_wait > 0) {
+        zx_time_t deadline = (ready > 0 || timeout == 0)
+                                 ? 0
+                                 : ((timeout < 0)
+                                        ? ZX_TIME_INFINITE
+                                        : zx_deadline_after(static_cast<zx_duration_t>(timeout) * 1000000ULL));
+        zx_status_t wst = zx_object_wait_many(items, n_wait, deadline);
+        if (wst == ZX_OK) {
+            for (uint32_t w = 0; w < n_wait; ++w) {
+                nfds_t fi = item_idx[w];
+                iris_fd_entry_t* e = iris_fd_get(fds[fi].fd);
+                if (!e) continue;
+                short rev = 0;
+                if (e->type == IRIS_FD_UNIX_SOCK) {
+                    if (items[w].pending & ZX_CHANNEL_READABLE)    rev |= POLLIN;
+                    if (items[w].pending & ZX_CHANNEL_PEER_CLOSED) rev |= POLLHUP;
+                } else if (e->type == IRIS_FD_SOCKET) {
+                    if (items[w].pending & ZX_SOCKET_READABLE)     rev |= POLLIN;
+                    if (items[w].pending & ZX_SOCKET_WRITABLE)     rev |= POLLOUT;
+                    if (items[w].pending & ZX_SOCKET_PEER_CLOSED)  rev |= POLLHUP;
+                }
+                if (rev) {
+                    fds[fi].revents |= rev;
+                    ready++;
+                }
+            }
+        }
+    }
+
+    *num_events = ready;
+    return 0;
+}
+
+int sys_ppoll(struct pollfd *fds, int nfds, const struct timespec *timeout,
+              const sigset_t *sigmask, int *num_events) {
+    (void)sigmask;
+    int timeout_ms = -1;
+    if (timeout) {
+        timeout_ms = static_cast<int>(timeout->tv_sec * 1000 + timeout->tv_nsec / 1000000);
+    }
+    return sys_poll(fds, static_cast<nfds_t>(nfds), timeout_ms, num_events);
 }
 
 } // namespace mlibc

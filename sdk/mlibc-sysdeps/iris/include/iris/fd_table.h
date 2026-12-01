@@ -34,17 +34,21 @@ typedef enum iris_fd_type {
     IRIS_FD_VFS      = 3, /**< VFS file handle routed via iris_fshost (IRIS_PROTO_FS) */
     IRIS_FD_PTY        = 4, /**< Pseudo-terminal channel routed via iris_pty (IRIS_PROTO_PTY) */
     IRIS_FD_SOCKET     = 5, /**< Zircon stream socket (pipe) */
-    IRIS_FD_NET_SOCKET = 6, /**< BSD TCP/UDP network socket routed via iris_netstack (IRIS_PROTO_NET) */
+    IRIS_FD_NET_SOCKET = 6, /**< BSD TCP/UDP network socket routed via netd (IRIS_PROTO_NET) */
+    IRIS_FD_UNIX_SOCK  = 7, /**< AF_UNIX stream socket backed by Zircon channel (vfs_handle: 0=unbound, 1=listen, 2=connected) */
+    IRIS_FD_SHM        = 8, /**< POSIX shared memory / memfd backed by resizable Zircon VMO */
 } iris_fd_type_t;
 
 /**
  * @brief Representation of an entry in the client-side file descriptor table.
  */
 typedef struct iris_fd_entry {
-    zx_handle_t    handle;     /**< Zircon capability handle (channel or debuglog) */
-    uint32_t       vfs_handle; /**< Server-side VFS open file handle on iris_fshost */
-    int            flags;      /**< POSIX file status flags (O_RDONLY, O_WRONLY, O_RDWR, etc.) */
+    zx_handle_t    handle;     /**< Zircon capability handle (channel, VMO, socket, or debuglog) */
+    uint32_t       vfs_handle; /**< Server-side VFS handle, net sock_id, or AF_UNIX state */
+    int            flags;      /**< POSIX file status flags (O_RDONLY, O_WRONLY, O_RDWR, O_NONBLOCK, etc.) */
+    int            fd_flags;   /**< POSIX per-FD flags (FD_CLOEXEC) */
     off_t          offset;     /**< Current file seek position */
+    uint64_t       shm_size;   /**< Logical byte size for IRIS_FD_SHM VMO descriptors */
     iris_fd_type_t type;       /**< Descriptor category */
 } iris_fd_entry_t;
 
