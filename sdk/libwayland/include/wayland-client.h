@@ -55,11 +55,14 @@ void          wl_buffer_destroy(wl_display_t* dpy, uint32_t buffer_id);
 void          wl_surface_attach(wl_display_t* dpy, uint32_t surface_id, uint32_t buffer_id, int32_t x, int32_t y);
 void          wl_surface_damage(wl_display_t* dpy, uint32_t surface_id, int32_t x, int32_t y, int32_t w, int32_t h);
 void          wl_surface_commit(wl_display_t* dpy, uint32_t surface_id);
+void          wl_surface_set_cursor(wl_display_t* dpy, uint32_t surface_id, uint32_t cursor_shape);
 void          wl_surface_destroy(wl_display_t* dpy, uint32_t surface_id);
 
 /* xdg_shell toplevel windows */
 uint32_t      xdg_wm_base_create_toplevel(wl_display_t* dpy, uint32_t xdg_base_id,
                                           uint32_t surface_id, const char* title);
+void          xdg_toplevel_set_caps(wl_display_t* dpy, uint32_t xdg_base_id,
+                                    uint32_t surface_id, uint32_t caps);
 
 /* zwlr_layer_shell_v1 panels & overlays (used by standalone shell/taskbar) */
 uint32_t      zwlr_layer_shell_create_surface(wl_display_t* dpy, uint32_t layer_shell_id,

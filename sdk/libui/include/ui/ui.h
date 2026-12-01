@@ -30,10 +30,37 @@ typedef struct ui_callbacks {
     void (*on_tick)(ui_window_t* win, void* user);
 } ui_callbacks_t;
 
+/* Window capability flags (matches WL_WIN_CAP_*) */
+#define UI_WIN_RESIZABLE         (1u << 0)
+#define UI_WIN_MINIMIZABLE       (1u << 1)
+#define UI_WIN_MAXIMIZABLE       (1u << 2)
+#define UI_WIN_CLOSABLE          (1u << 3)
+#define UI_WIN_ALL               (UI_WIN_RESIZABLE | UI_WIN_MINIMIZABLE | UI_WIN_MAXIMIZABLE | UI_WIN_CLOSABLE)
+
+/* Cursor shapes (matches WL_CURSOR_*) */
+#define UI_CURSOR_ARROW          0u
+#define UI_CURSOR_HAND           1u
+#define UI_CURSOR_RESIZE_EW      2u
+#define UI_CURSOR_RESIZE_NS      3u
+#define UI_CURSOR_RESIZE_NWSE    4u
+#define UI_CURSOR_RESIZE_NESW    5u
+#define UI_CURSOR_IBEAM          6u
+#define UI_CURSOR_WAIT           7u
+
 /**
  * @brief Connect to Wayland display and create a double-buffered xdg_toplevel window.
  */
 ui_window_t* ui_window_create(const char* title, uint32_t width, uint32_t height);
+
+/**
+ * @brief Declare window capabilities (resizable, minimizable, maximizable, closable).
+ */
+void ui_window_set_caps(ui_window_t* win, uint32_t caps);
+
+/**
+ * @brief Set the cursor shape displayed when hovering over this window.
+ */
+void ui_window_set_cursor(ui_window_t* win, uint32_t cursor_shape);
 
 /**
  * @brief Destroy window, unmap SHM buffer, and disconnect Wayland display.

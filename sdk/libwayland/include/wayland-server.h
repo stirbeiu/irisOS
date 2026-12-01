@@ -33,6 +33,7 @@ typedef struct wl_srv_surface_info {
     uint32_t layer;
     uint32_t anchor;
     int32_t  exclusive_zone;
+    uint32_t win_caps;
     char     title[64];
 } wl_srv_surface_info_t;
 
@@ -41,6 +42,7 @@ typedef struct wl_server_callbacks {
                               int32_t dmg_x, int32_t dmg_y, int32_t dmg_w, int32_t dmg_h);
     void (*on_surface_destroy)(void* user, int client_fd, uint32_t surface_id);
     void (*on_client_disconnect)(void* user, int client_fd);
+    void (*on_cursor_change)(void* user, int client_fd, uint32_t surface_id, uint32_t cursor_shape);
 } wl_server_callbacks_t;
 
 wl_server_t* wl_server_create(uint32_t output_w, uint32_t output_h,
@@ -58,6 +60,8 @@ void         wl_server_send_pointer_button(wl_server_t* srv, int client_fd, uint
 void         wl_server_send_keyboard_key(wl_server_t* srv, int client_fd, uint32_t surface_id,
                                          uint32_t key, uint32_t state);
 void         wl_server_send_toplevel_close(wl_server_t* srv, int client_fd, uint32_t surface_id);
+void         wl_server_send_surface_configure(wl_server_t* srv, int client_fd, uint32_t surface_id,
+                                              uint32_t width, uint32_t height);
 void         wl_server_close_client(wl_server_t* srv, int client_fd);
 
 #ifdef __cplusplus

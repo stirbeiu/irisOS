@@ -145,6 +145,62 @@ static void on_wl_pointer_button(void* user, uint32_t sid, uint32_t button, uint
     }
 }
 
+static bool ui_window_realloc_shm(ui_window_t* win, uint32_t width, uint32_t height) {
+    if (!win || width < 64u || height < 64u) return false;
+    uint32_t new_stride = width * 4u;
+    uint32_t new_size   = new_stride * height;
+
+    static uint32_t s_resize_seq = 100u;
+    char shm_name[64];
+    snprintf(shm_name, sizeof(shm_name), "/ui-rsz-%u", ++s_resize_seq);
+    int nfd = shm_open(shm_name, O_RDWR | O_CREAT, 0600);
+    if (nfd < 0 || ftruncate(nfd, (off_t)new_size) != 0) {
+        if (nfd >= 0) close(nfd);
+        return false;
+    }
+    void* nmem = mmap(NULL, new_size, PROT_READ | PROT_WRITE, MAP_SHARED, nfd, 0);
+    if (nmem == MAP_FAILED) { close(nfd); return false; }
+    uint32_t* nback = (uint32_t*)calloc(1, new_size);
+    if (!nback) { munmap(nmem, new_size); close(nfd); return false; }
+
+    if (win->buf_id)  wl_buffer_destroy(win->dpy, win->buf_id);
+    if (win->pool_id) wl_shm_pool_destroy(win->dpy, win->pool_id);
+    if (win->backbuf) free(win->backbuf);
+    if (win->pixels && win->size > 0) munmap(win->pixels, win->size);
+    if (win->shm_fd >= 0) close(win->shm_fd);
+
+    win->shm_fd  = nfd;
+    win->w       = width;
+    win->h       = height;
+    win->stride  = new_stride;
+    win->size    = new_size;
+    win->pixels  = (uint32_t*)nmem;
+    win->backbuf = nback;
+    win->pool_id = wl_shm_create_pool(win->dpy, win->shm_id, win->shm_fd, win->size);
+    win->buf_id  = wl_shm_pool_create_buffer(win->dpy, win->pool_id, 0, width, height, new_stride, WL_SHM_FORMAT_ARGB8888);
+    win->dirty   = true;
+    return true;
+}
+
+static void on_wl_configure(void* user, uint32_t sid, uint32_t serial, uint32_t width, uint32_t height) {
+    (void)serial;
+    ui_window_t* win = (ui_window_t*)user;
+    if (!win || sid != win->surface_id) return;
+    if (width >= 64u && height >= 64u && (width != win->w || height != win->h)) {
+        ui_window_realloc_shm(win, width, height);
+    }
+}
+
+void ui_window_set_caps(ui_window_t* win, uint32_t caps) {
+    if (!win || !win->dpy || win->xdg_id == 0 || win->surface_id == 0) return;
+    xdg_toplevel_set_caps(win->dpy, win->xdg_id, win->surface_id, caps);
+}
+
+void ui_window_set_cursor(ui_window_t* win, uint32_t cursor_shape) {
+    if (!win || !win->dpy || win->surface_id == 0) return;
+    wl_surface_set_cursor(win->dpy, win->surface_id, cursor_shape);
+}
+
 static void on_wl_key(void* user, uint32_t sid, uint32_t key, uint32_t state) {
     ui_window_t* win = (ui_window_t*)user;
     if (!win || sid != win->surface_id) return;
@@ -169,9 +225,10 @@ ui_window_t* ui_window_create(const char* title, uint32_t width, uint32_t height
 
     wl_client_callbacks_t wcb;
     memset(&wcb, 0, sizeof(wcb));
-    wcb.on_pointer_motion = on_wl_pointer_motion;
-    wcb.on_pointer_button = on_wl_pointer_button;
-    wcb.on_keyboard_key   = on_wl_key;
+    wcb.on_surface_configure = on_wl_configure;
+    wcb.on_pointer_motion    = on_wl_pointer_motion;
+    wcb.on_pointer_button    = on_wl_pointer_button;
+    wcb.on_keyboard_key      = on_wl_key;
     wl_display_set_callbacks(win->dpy, &wcb, win);
 
     win->comp_id = wl_display_bind_global(win->dpy, WL_GLOBAL_COMPOSITOR);

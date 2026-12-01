@@ -229,6 +229,10 @@ void wl_surface_commit(wl_display_t* dpy, uint32_t surface_id) {
     wl_wire_send(dpy->fd, surface_id, WL_SURFACE_COMMIT, NULL, 0, -1);
 }
 
+void wl_surface_set_cursor(wl_display_t* dpy, uint32_t surface_id, uint32_t cursor_shape) {
+    wl_wire_send(dpy->fd, surface_id, WL_SURFACE_SET_CURSOR, &cursor_shape, sizeof(cursor_shape), -1);
+}
+
 void wl_surface_destroy(wl_display_t* dpy, uint32_t surface_id) {
     wl_wire_send(dpy->fd, surface_id, WL_SURFACE_DESTROY, NULL, 0, -1);
 }
@@ -242,6 +246,12 @@ uint32_t xdg_wm_base_create_toplevel(wl_display_t* dpy, uint32_t xdg_base_id,
     size_t slen = wl_wire_pack_str(buf + 8, sizeof(buf) - 8, title ? title : "");
     wl_wire_send(dpy->fd, xdg_base_id, XDG_WM_BASE_GET_XDG_SURFACE, buf, (uint16_t)(8u + slen), -1);
     return xdg_surf_id;
+}
+
+void xdg_toplevel_set_caps(wl_display_t* dpy, uint32_t xdg_base_id,
+                           uint32_t surface_id, uint32_t caps) {
+    uint32_t args[2] = { surface_id, caps };
+    wl_wire_send(dpy->fd, xdg_base_id, XDG_TOPLEVEL_SET_CAPS, args, sizeof(args), -1);
 }
 
 uint32_t zwlr_layer_shell_create_surface(wl_display_t* dpy, uint32_t layer_shell_id,

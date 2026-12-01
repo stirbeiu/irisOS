@@ -736,6 +736,16 @@ void login_render(uint32_t* dst_pixels, pixman_image_t* dst_surface,
 void login_handle_hover(int32_t mx, int32_t my, uint32_t fb_w, uint32_t fb_h) {
     if (!g_login_active) return;
     int h = login_hit_test(mx, my, fb_w, fb_h);
+    uint32_t desired = (h != 0) ? WL_CURSOR_HAND : WL_CURSOR_ARROW;
+    if (h == 0 && g_selected_idx >= 0 && (uint32_t)g_selected_idx < g_user_list.count &&
+        !g_user_list.users[g_selected_idx].is_guest && g_confirm_power_op == 0) {
+        int32_t box_x = (int32_t)fb_w / 2 - 210 + 120 + 24;
+        int32_t box_y = (int32_t)fb_h / 2 - 72 + 48;
+        if (mx >= box_x && mx < box_x + 240 && my >= box_y && my < box_y + 34) {
+            desired = WL_CURSOR_IBEAM;
+        }
+    }
+    compositor_set_cursor_shape(desired);
     if (h != g_hover_btn) {
         g_hover_btn = h;
         dirty_rect_union(0, 0, fb_w, fb_h);

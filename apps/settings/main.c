@@ -224,6 +224,7 @@ static void on_pointer(ui_window_t* win, int32_t x, int32_t y, bool pressed, boo
     int hit = hit_test(app, x, y);
     if (hit != app->hover_id) {
         app->hover_id = hit;
+        ui_window_set_cursor(win, (hit != 0) ? UI_CURSOR_HAND : UI_CURSOR_ARROW);
         ui_window_invalidate(win);
     }
     if (pressed) {

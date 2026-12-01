@@ -68,10 +68,19 @@ All fonts are bundled in `/System/Resources/Fonts/` (SIL OFL 1.1 / Apache 2.0):
 
 | Do | Don't |
 | :--- | :--- |
-| Use **Instrument Serif** (`≥24px`) for page, launcher, and dialog titles. | Don't use Instrument Serif for small body copy, buttons, or dense lists (`<20px`). |
-| Use **Fira Sans** for UI copy, **Fira Sans Condensed** for tight chrome/tray labels, and **Fira Mono** for terminal/paths. | Don't mix arbitrary third-party fonts or fall back to raw 8×8 bitmap text in polished UI. |
-| Separate content with **8px/16px/24px whitespace** and crisp **1px flat borders**. | Don't add drop shadows, blur effects, glass gradients, or `12px` rounded pills. |
+| Use **Open Sans Variable** (`UI_FONT_WEIGHT_LIGHT` / `300` primary) for headings, UI copy, menus, and dialogs. | Don't mix arbitrary third-party fonts or fall back to raw 8×8 bitmap text in polished UI. |
+| Use **Source Code Pro Variable** for terminal output, file paths, and monospace data. | Don't use proportional sans fonts for terminal grids or tabular numeric counters. |
+| Separate content with **8px/16px/24px whitespace** and crisp **1px flat borders** (`0px` radius). | Don't add drop shadows, blur effects, glass gradients, or `12px` rounded pills. |
 | Use **Material Icons** at crisp `16px`, `18px`, or `24px` grid sizes. | Don't draw ad-hoc pixel-art icons or mix different icon packs. |
+| Pull the active user's **unified Cosmo accent color** via `ui_theme_get_accent()` (`<home>/.theme.conf`). | Don't hardcode a rainbow of per-app accent colors on the taskbar or Start tiles. |
 | Show **only real, live indicators** backed by actual services (`netd`, RTC, `init`). | Don't add fake Bluetooth, Battery, Volume, or placeholder app entries. |
 | Write **plain-English messages** in every error, OOM, and system dialog. | Don't expose raw `-24`, `ZX_ERR_*`, or cryptic hex codes to the user. |
 | Keep chrome minimal so **user content fills ≥90%** of every window. | Don't waste vertical space on nested toolbars, banners, or decorative headers. |
+
+---
+
+## 5. Acknowledgements & Licensing
+
+- **Bootswatch Cosmo** by Thomas Park ([bootswatch.com/cosmo](https://bootswatch.com/cosmo/), [github.com/thomaspark/bootswatch](https://github.com/thomaspark/bootswatch/tree/v5/dist/cosmo)) — **MIT License**. irisOS's `libui` Metro color palette (`UI_COSMO_*` accent swatches, `#FFFFFF` / `#F8F9FA` / `#222222` / `#DEE2E6` surfaces), `0px` sharp geometry, and flat button/badge/progress bar styling are adapted from Bootswatch Cosmo.
+- **Open Sans** & **Source Code Pro** — **SIL Open Font License 1.1 (OFL-1.1)**.
+- **Material Icons** — **Apache License 2.0**.

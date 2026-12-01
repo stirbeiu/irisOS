@@ -83,6 +83,18 @@ static inline uint32_t wl_wire_pack(uint16_t size, uint16_t opcode) {
 #define WL_SURFACE_ATTACH             1u
 #define WL_SURFACE_DAMAGE             2u
 #define WL_SURFACE_COMMIT             6u
+#define WL_SURFACE_SET_CURSOR         7u
+
+/* Standard cursor shapes */
+#define WL_CURSOR_ARROW               0u
+#define WL_CURSOR_HAND                1u
+#define WL_CURSOR_RESIZE_EW           2u
+#define WL_CURSOR_RESIZE_NS           3u
+#define WL_CURSOR_RESIZE_NWSE         4u
+#define WL_CURSOR_RESIZE_NESW         5u
+#define WL_CURSOR_IBEAM               6u
+#define WL_CURSOR_WAIT                7u
+#define WL_CURSOR_COUNT               8u
 
 /* wl_seat requests & events */
 #define WL_SEAT_GET_POINTER           0u
@@ -108,8 +120,17 @@ static inline uint32_t wl_wire_pack(uint16_t size, uint16_t opcode) {
 #define XDG_SURFACE_EVT_CONFIGURE     0u
 #define XDG_TOPLEVEL_DESTROY          0u
 #define XDG_TOPLEVEL_SET_TITLE        2u
+#define XDG_TOPLEVEL_SET_CAPS         3u
 #define XDG_TOPLEVEL_EVT_CONFIGURE    0u
 #define XDG_TOPLEVEL_EVT_CLOSE        1u
+
+/* Window capability bitmask (declared via XDG_TOPLEVEL_SET_CAPS) */
+#define WL_WIN_CAP_RESIZABLE          (1u << 0)
+#define WL_WIN_CAP_MINIMIZABLE        (1u << 1)
+#define WL_WIN_CAP_MAXIMIZABLE        (1u << 2)
+#define WL_WIN_CAP_CLOSABLE           (1u << 3)
+#define WL_WIN_CAP_ALL                (WL_WIN_CAP_RESIZABLE | WL_WIN_CAP_MINIMIZABLE | \
+                                       WL_WIN_CAP_MAXIMIZABLE | WL_WIN_CAP_CLOSABLE)
 
 /* zwlr_layer_shell_v1 / zwlr_layer_surface_v1 */
 #define ZWLR_LAYER_SHELL_GET_SURFACE          0u

@@ -42,6 +42,7 @@ typedef struct wl_srv_surface {
     uint32_t layer;
     uint32_t anchor;
     int32_t  exclusive_zone;
+    uint32_t win_caps;
     char     title[64];
 } wl_srv_surface_t;
 
@@ -249,14 +250,24 @@ static void handle_client_msg(wl_server_t* srv, wl_srv_client_t* c,
         return;
     }
 
-    /* xdg_wm_base toplevel creation */
+    /* xdg_wm_base toplevel creation & capability declaration */
     if (oid == c->xdg_id && op == XDG_WM_BASE_GET_XDG_SURFACE && plen >= 8u) {
         uint32_t args[2];
         memcpy(args, payload, 8);
         wl_srv_surface_t* s = find_surface(c, args[1]);
         if (s) {
             s->is_layer = false;
+            if (s->win_caps == 0u) s->win_caps = WL_WIN_CAP_ALL;
             wl_wire_unpack_str(payload + 8, plen - 8u, s->title, sizeof(s->title));
+        }
+        return;
+    }
+    if (oid == c->xdg_id && op == XDG_TOPLEVEL_SET_CAPS && plen >= 8u) {
+        uint32_t args[2];
+        memcpy(args, payload, 8);
+        wl_srv_surface_t* s = find_surface(c, args[0]);
+        if (s) {
+            s->win_caps = args[1];
         }
         return;
     }
@@ -308,6 +319,7 @@ static void handle_client_msg(wl_server_t* srv, wl_srv_client_t* c,
                 info.layer            = surf->layer;
                 info.anchor           = surf->anchor;
                 info.exclusive_zone   = surf->exclusive_zone;
+                info.win_caps         = (surf->win_caps != 0u) ? surf->win_caps : WL_WIN_CAP_ALL;
                 snprintf(info.title, sizeof(info.title), "%s", surf->title);
                 int32_t dx = surf->has_damage ? surf->dmg_x : 0;
                 int32_t dy = surf->has_damage ? surf->dmg_y : 0;
@@ -315,6 +327,12 @@ static void handle_client_msg(wl_server_t* srv, wl_srv_client_t* c,
                 int32_t dh = surf->has_damage ? surf->dmg_h : (int32_t)b->height;
                 surf->has_damage = false;
                 srv->cb.on_surface_commit(srv->user, &info, dx, dy, dw, dh);
+            }
+        } else if (op == WL_SURFACE_SET_CURSOR && plen >= 4u) {
+            uint32_t shape = 0;
+            memcpy(&shape, payload, 4);
+            if (srv->cb.on_cursor_change) {
+                srv->cb.on_cursor_change(srv->user, c->fd, surf->id, shape);
             }
         } else if (op == WL_SURFACE_DESTROY) {
             if (srv->cb.on_surface_destroy) {
@@ -409,6 +427,14 @@ void wl_server_send_keyboard_key(wl_server_t* srv, int client_fd, uint32_t surfa
 void wl_server_send_toplevel_close(wl_server_t* srv, int client_fd, uint32_t surface_id) {
     (void)srv;
     wl_wire_send(client_fd, WL_GLOBAL_XDG_WM_BASE, XDG_TOPLEVEL_EVT_CLOSE, &surface_id, sizeof(surface_id), -1);
+}
+
+void wl_server_send_surface_configure(wl_server_t* srv, int client_fd, uint32_t surface_id,
+                                      uint32_t width, uint32_t height) {
+    (void)srv;
+    static uint32_t s_serial = 10u;
+    uint32_t args[4] = { surface_id, ++s_serial, width, height };
+    wl_wire_send(client_fd, WL_GLOBAL_XDG_WM_BASE, XDG_SURFACE_EVT_CONFIGURE, args, sizeof(args), -1);
 }
 
 void wl_server_close_client(wl_server_t* srv, int client_fd) {

@@ -137,6 +137,24 @@ bool              g_drag_crash        = false;
 int32_t           g_drag_off_x        = 0;
 int32_t           g_drag_off_y        = 0;
 
+uint32_t          g_resize_window_id  = 0;
+uint32_t          g_resize_edges      = 0;
+int32_t           g_resize_start_mx   = 0;
+int32_t           g_resize_start_my   = 0;
+int32_t           g_resize_orig_x     = 0;
+int32_t           g_resize_orig_y     = 0;
+uint32_t          g_resize_orig_w     = 0;
+uint32_t          g_resize_orig_h     = 0;
+int32_t           g_resize_preview_x  = 0;
+int32_t           g_resize_preview_y  = 0;
+uint32_t          g_resize_preview_w  = 0;
+uint32_t          g_resize_preview_h  = 0;
+uint64_t          g_resize_last_cfg_ns = 0;
+
+uint32_t          g_cursor_shape      = WL_CURSOR_ARROW;
+int32_t           g_cursor_hx         = CURSOR_HOTSPOT_X;
+int32_t           g_cursor_hy         = CURSOR_HOTSPOT_Y;
+
 /* Modal Crash / Error / Out-of-Memory Dialog */
 bool              g_crash_dialog_active = false;
 bool              g_oom_dialog_active   = false;
@@ -262,8 +280,16 @@ static void on_wl_surface_commit(void* user, const wl_srv_surface_info_t* surf,
         win->wl_client_fd  = surf->client_fd;
         win->wl_surface_id = surf->surface_id;
         win->session_id    = g_active_session_id;
+        win->win_caps      = (surf->win_caps != 0u) ? surf->win_caps : WL_WIN_CAP_ALL;
         win->x             = 80 + (int32_t)((g_num_windows % 6u) * 28u);
         win->y             = 64 + (int32_t)((g_num_windows % 6u) * 24u);
+        win->anim_kind     = 1u; /* Metro open slide-in animation */
+        win->anim_start_ns = zx_clock_get_monotonic();
+        win->anim_from_x   = win->x;
+        win->anim_from_y   = win->y + 18;
+    }
+    if (surf->win_caps != 0u) {
+        win->win_caps = surf->win_caps;
     }
     if (win->client_surface) {
         pixman_image_unref(win->client_surface);
@@ -330,6 +356,13 @@ static void on_wl_client_disconnect(void* user, int client_fd) {
     if (changed) dirty_rect_union(0, 0, g_fb_width, g_fb_height);
 }
 
+static void on_wl_cursor_change(void* user, int client_fd, uint32_t surface_id, uint32_t cursor_shape) {
+    (void)user; (void)client_fd; (void)surface_id;
+    if (g_resize_window_id == 0) {
+        compositor_set_cursor_shape(cursor_shape);
+    }
+}
+
 void wl_compositor_try_init(void) {
     if (g_wl_server != NULL) return;
     wl_server_callbacks_t cb;
@@ -337,6 +370,7 @@ void wl_compositor_try_init(void) {
     cb.on_surface_commit    = on_wl_surface_commit;
     cb.on_surface_destroy   = on_wl_surface_destroy;
     cb.on_client_disconnect = on_wl_client_disconnect;
+    cb.on_cursor_change     = on_wl_cursor_change;
     g_wl_server = wl_server_create(g_fb_width, g_fb_height, &cb, NULL);
     if (g_wl_server && wl_server_add_socket(g_wl_server, "wayland-0") == 0) {
         log_status(STATUS_OKAY, "displayd", "Wayland server listening on /tmp/wayland-0 (xdg_shell + wlr_layer_shell).");
@@ -1149,6 +1183,7 @@ static void run_compositor_loop(void) {
         if (now >= next_frame_deadline) {
             if (login_is_active()) {
                 login_tick_caret();
+                compositor_tick_window_animations();
             }
             if (g_dirty_active) {
                 composite_and_flush(g_dirty_rect.x, g_dirty_rect.y, g_dirty_rect.w, g_dirty_rect.h);

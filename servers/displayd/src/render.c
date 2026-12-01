@@ -151,7 +151,155 @@ zx_status_t init_cursor_sprite(void) {
     g_last_cursor_y  = g_cursor_y;
     g_cursor_visible = false;
     g_cursor_dirty   = false;
+    g_cursor_shape   = WL_CURSOR_ARROW;
+    g_cursor_hx      = CURSOR_HOTSPOT_X;
+    g_cursor_hy      = CURSOR_HOTSPOT_Y;
+    extern void build_extra_cursors(void);
+    build_extra_cursors();
     return ZX_OK;
+}
+
+static uint32_t*       g_cursor_bank_px[WL_CURSOR_COUNT];
+static pixman_image_t* g_cursor_bank[WL_CURSOR_COUNT];
+static const int32_t   g_cursor_hot_x[WL_CURSOR_COUNT] = { 2,  8, 12, 12, 12, 12, 12, 12 };
+static const int32_t   g_cursor_hot_y[WL_CURSOR_COUNT] = { 2,  2, 12, 12, 12, 12, 12, 12 };
+
+static void cursor_put_px(uint32_t* buf, int x, int y, uint32_t col) {
+    if (x >= 0 && x < CURSOR_SPRITE_W && y >= 0 && y < CURSOR_SPRITE_H) {
+        buf[y * CURSOR_SPRITE_W + x] = col;
+    }
+}
+
+static void cursor_outline_and_fill(uint32_t* buf, const uint8_t mask[CURSOR_SPRITE_H][CURSOR_SPRITE_W]) {
+    const uint32_t k_fg = 0xFF101016u;
+    const uint32_t k_bg = 0xFFFFFFFFu;
+    for (int y = 0; y < CURSOR_SPRITE_H; ++y) {
+        for (int x = 0; x < CURSOR_SPRITE_W; ++x) {
+            if (mask[y][x]) {
+                cursor_put_px(buf, x, y, k_fg);
+            } else {
+                bool adj = false;
+                for (int dy = -1; dy <= 1 && !adj; ++dy) {
+                    for (int dx = -1; dx <= 1 && !adj; ++dx) {
+                        int nx = x + dx, ny = y + dy;
+                        if (nx >= 0 && nx < CURSOR_SPRITE_W && ny >= 0 && ny < CURSOR_SPRITE_H && mask[ny][nx]) {
+                            adj = true;
+                        }
+                    }
+                }
+                if (adj) cursor_put_px(buf, x, y, k_bg);
+            }
+        }
+    }
+}
+
+void build_extra_cursors(void) {
+    g_cursor_bank_px[WL_CURSOR_ARROW] = g_cursor_pixels;
+    g_cursor_bank[WL_CURSOR_ARROW]    = g_cursor_surface;
+
+    for (uint32_t s = 1u; s < WL_CURSOR_COUNT; ++s) {
+        uint32_t* px = (uint32_t*)calloc(CURSOR_SPRITE_W * CURSOR_SPRITE_H, sizeof(uint32_t));
+        if (!px) continue;
+        uint8_t m[CURSOR_SPRITE_H][CURSOR_SPRITE_W];
+        memset(m, 0, sizeof(m));
+
+        if (s == WL_CURSOR_HAND) {
+            /* Pointing hand (index finger at x=8, y=2..12; palm x=6..15, y=10..19) */
+            for (int y = 2; y <= 13; ++y) { m[y][7] = m[y][8] = m[y][9] = 1; }
+            for (int y = 8; y <= 14; ++y) { m[y][10] = m[y][11] = 1; }
+            for (int y = 9; y <= 14; ++y) { m[y][12] = m[y][13] = 1; }
+            for (int y = 10; y <= 15; ++y) { m[y][14] = m[y][15] = 1; }
+            for (int y = 11; y <= 18; ++y) {
+                for (int x = 6; x <= 15; ++x) m[y][x] = 1;
+            }
+            for (int y = 12; y <= 16; ++y) { m[y][4] = m[y][5] = 1; }
+            for (int x = 7; x <= 14; ++x) m[19][x] = 1;
+        } else if (s == WL_CURSOR_RESIZE_EW) {
+            for (int x = 4; x <= 19; ++x) m[11][x] = m[12][x] = 1;
+            for (int i = 0; i <= 4; ++i) {
+                for (int dy = -i; dy <= i; ++dy) {
+                    m[12 + dy][3 + i]  = 1;
+                    m[12 + dy][20 - i] = 1;
+                }
+            }
+        } else if (s == WL_CURSOR_RESIZE_NS) {
+            for (int y = 4; y <= 19; ++y) m[y][11] = m[y][12] = 1;
+            for (int i = 0; i <= 4; ++i) {
+                for (int dx = -i; dx <= i; ++dx) {
+                    m[3 + i][12 + dx]  = 1;
+                    m[20 - i][12 + dx] = 1;
+                }
+            }
+        } else if (s == WL_CURSOR_RESIZE_NWSE) {
+            for (int i = 5; i <= 18; ++i) { m[i][i] = 1; if (i + 1 < 23) m[i][i + 1] = 1; }
+            for (int k = 0; k < 5; ++k) {
+                m[4][4 + k] = m[4 + k][4] = m[5][4 + k] = m[4 + k][5] = 1;
+                m[19][19 - k] = m[19 - k][19] = m[18][19 - k] = m[19 - k][18] = 1;
+            }
+        } else if (s == WL_CURSOR_RESIZE_NESW) {
+            for (int i = 5; i <= 18; ++i) { m[i][23 - i] = 1; if (22 - i >= 0) m[i][22 - i] = 1; }
+            for (int k = 0; k < 5; ++k) {
+                m[4][19 - k] = m[4 + k][19] = m[5][19 - k] = m[4 + k][18] = 1;
+                m[19][4 + k] = m[19 - k][4] = m[18][4 + k] = m[19 - k][5] = 1;
+            }
+        } else if (s == WL_CURSOR_IBEAM) {
+            for (int y = 4; y <= 19; ++y) m[y][11] = m[y][12] = 1;
+            for (int x = 8; x <= 15; ++x) { m[4][x] = m[5][x] = m[18][x] = m[19][x] = 1; }
+        } else if (s == WL_CURSOR_WAIT) {
+            /* Crisp ring cursor (radius 7, thickness 2) */
+            for (int y = 4; y <= 20; ++y) {
+                for (int x = 4; x <= 20; ++x) {
+                    int dx = x - 12, dy = y - 12;
+                    int d2 = dx * dx + dy * dy;
+                    if (d2 >= 25 && d2 <= 64) m[y][x] = 1;
+                }
+            }
+        }
+
+        cursor_outline_and_fill(px, m);
+        g_cursor_bank_px[s] = px;
+        g_cursor_bank[s]    = pixman_image_create_bits(PIXMAN_a8r8g8b8, CURSOR_SPRITE_W, CURSOR_SPRITE_H,
+                                                       px, CURSOR_SPRITE_W * 4);
+    }
+}
+
+void compositor_set_cursor_shape(uint32_t shape) {
+    if (shape >= WL_CURSOR_COUNT) shape = WL_CURSOR_ARROW;
+    if (shape == g_cursor_shape && g_cursor_surface == g_cursor_bank[shape]) return;
+    if (!g_cursor_bank[shape]) return;
+    g_cursor_shape   = shape;
+    g_cursor_surface = g_cursor_bank[shape];
+    g_cursor_hx      = g_cursor_hot_x[shape];
+    g_cursor_hy      = g_cursor_hot_y[shape];
+    g_cursor_dirty   = true;
+}
+
+bool compositor_tick_window_animations(void) {
+    bool any = false;
+    uint64_t now = zx_clock_get_monotonic();
+    for (size_t i = 0; i < g_num_windows; ++i) {
+        comp_window_t* w = &g_windows[i];
+        if (w->anim_kind == 0u) continue;
+        uint64_t dur = (w->anim_kind == 2u) ? 110000000ULL : 140000000ULL;
+        if (now - w->anim_start_ns >= dur) {
+            uint32_t finished_kind = w->anim_kind;
+            w->anim_kind = 0u;
+            if (finished_kind == 4u) {
+                w->is_minimized = true;
+            } else if (finished_kind == 2u && w->pending_close) {
+                w->pending_close = false;
+                if (g_wl_server != NULL && w->wl_client_fd >= 0) {
+                    wl_server_close_client(g_wl_server, w->wl_client_fd);
+                }
+            }
+            dirty_rect_union(0, 0, g_fb_width, g_fb_height);
+            any = true;
+        } else {
+            dirty_rect_union(0, 0, g_fb_width, g_fb_height);
+            any = true;
+        }
+    }
+    return any;
 }
 
 /* ==============================================================================
@@ -1820,7 +1968,8 @@ void composite_window(const comp_window_t* win, bool is_focused) {
                             is_focused ? FONT_WEIGHT_MEDIUM : FONT_WEIGHT_REGULAR,
                             false, win->title, title_fg_color);
 
-            /* Right-aligned sharp Modern UI caption buttons (30x29 flat rectangles, 0px radius) */
+            /* Right-aligned sharp Modern UI caption buttons respecting win->win_caps */
+            uint32_t caps = (win->win_caps != 0u) ? win->win_caps : WL_WIN_CAP_ALL;
             if (win->client_w >= 110u) {
                 int32_t btn_min_x = tb_x + (int32_t)win->client_w - 90;
                 int32_t btn_max_x = tb_x + (int32_t)win->client_w - 60;
@@ -1829,45 +1978,51 @@ void composite_window(const comp_window_t* win, bool is_focused) {
 
                 bool can_hover = is_focused &&
                                  (g_cursor_y >= tb_y && g_cursor_y < tb_y + IRIS_WIN_TITLEBAR_H);
-                bool hover_min = can_hover && (g_cursor_x >= btn_min_x && g_cursor_x < btn_max_x);
-                bool hover_max = can_hover && (g_cursor_x >= btn_max_x && g_cursor_x < btn_cls_x);
-                bool hover_cls = can_hover && (g_cursor_x >= btn_cls_x && g_cursor_x < tb_x + (int32_t)win->client_w);
+                bool hover_min = (caps & WL_WIN_CAP_MINIMIZABLE) && can_hover && (g_cursor_x >= btn_min_x && g_cursor_x < btn_max_x);
+                bool hover_max = (caps & WL_WIN_CAP_MAXIMIZABLE) && can_hover && (g_cursor_x >= btn_max_x && g_cursor_x < btn_cls_x);
+                bool hover_cls = (caps & WL_WIN_CAP_CLOSABLE)    && can_hover && (g_cursor_x >= btn_cls_x && g_cursor_x < tb_x + (int32_t)win->client_w);
 
                 uint32_t glyph_fg = is_focused ? UI_COLOR_TEXT_PRIMARY : UI_COLOR_TEXT_SECONDARY;
 
                 /* Minimize */
-                if (hover_min) {
-                    fill_rect_pixman(g_backbuf_surface, btn_min_x, tb_y, 30, btn_h, UI_COLOR_BG_HOVER);
-                }
-                if (!draw_material_icon(g_backbuf_pixels, g_fb_width, g_fb_height,
-                                        btn_min_x + 7, tb_y + 7, 15, MAT_ICON_REMOVE, glyph_fg)) {
-                    fill_rect_pixman(g_backbuf_surface, btn_min_x + 9, tb_y + 16, 12, 2, glyph_fg);
+                if (caps & WL_WIN_CAP_MINIMIZABLE) {
+                    if (hover_min) {
+                        fill_rect_pixman(g_backbuf_surface, btn_min_x, tb_y, 30, btn_h, UI_COLOR_BG_HOVER);
+                    }
+                    if (!draw_material_icon(g_backbuf_pixels, g_fb_width, g_fb_height,
+                                            btn_min_x + 7, tb_y + 7, 15, MAT_ICON_REMOVE, glyph_fg)) {
+                        fill_rect_pixman(g_backbuf_surface, btn_min_x + 9, tb_y + 16, 12, 2, glyph_fg);
+                    }
                 }
 
                 /* Maximize / Restore */
-                if (hover_max) {
-                    fill_rect_pixman(g_backbuf_surface, btn_max_x, tb_y, 30, btn_h, UI_COLOR_BG_HOVER);
-                }
-                uint32_t max_icon = win->is_maximized ? MAT_ICON_FILTER_NONE : MAT_ICON_CROP_SQUARE;
-                if (!draw_material_icon(g_backbuf_pixels, g_fb_width, g_fb_height,
-                                        btn_max_x + 8, tb_y + 8, 14, max_icon, glyph_fg)) {
-                    fill_rect_pixman(g_backbuf_surface, btn_max_x + 10, tb_y + 9, 10, 2, glyph_fg);
-                    fill_rect_pixman(g_backbuf_surface, btn_max_x + 10, tb_y + 19, 10, 2, glyph_fg);
-                    fill_rect_pixman(g_backbuf_surface, btn_max_x + 10, tb_y + 9, 2, 12, glyph_fg);
-                    fill_rect_pixman(g_backbuf_surface, btn_max_x + 18, tb_y + 9, 2, 12, glyph_fg);
+                if (caps & WL_WIN_CAP_MAXIMIZABLE) {
+                    if (hover_max) {
+                        fill_rect_pixman(g_backbuf_surface, btn_max_x, tb_y, 30, btn_h, UI_COLOR_BG_HOVER);
+                    }
+                    uint32_t max_icon = win->is_maximized ? MAT_ICON_FILTER_NONE : MAT_ICON_CROP_SQUARE;
+                    if (!draw_material_icon(g_backbuf_pixels, g_fb_width, g_fb_height,
+                                            btn_max_x + 8, tb_y + 8, 14, max_icon, glyph_fg)) {
+                        fill_rect_pixman(g_backbuf_surface, btn_max_x + 10, tb_y + 9, 10, 2, glyph_fg);
+                        fill_rect_pixman(g_backbuf_surface, btn_max_x + 10, tb_y + 19, 10, 2, glyph_fg);
+                        fill_rect_pixman(g_backbuf_surface, btn_max_x + 10, tb_y + 9, 2, 12, glyph_fg);
+                        fill_rect_pixman(g_backbuf_surface, btn_max_x + 18, tb_y + 9, 2, 12, glyph_fg);
+                    }
                 }
 
-                /* Close (solid Metro Danger red on hover) */
-                if (hover_cls) {
-                    fill_rect_pixman(g_backbuf_surface, btn_cls_x, tb_y, 30, btn_h, UI_COLOR_DANGER);
-                }
-                uint32_t cls_fg = hover_cls ? 0xFFFFFFFFu : glyph_fg;
-                if (!draw_material_icon(g_backbuf_pixels, g_fb_width, g_fb_height,
-                                        btn_cls_x + 7, tb_y + 7, 15, MAT_ICON_CLOSE, cls_fg)) {
-                    draw_line_thick(g_backbuf_surface, btn_cls_x + 10, tb_y + 10,
-                                    btn_cls_x + 19, tb_y + 19, cls_fg);
-                    draw_line_thick(g_backbuf_surface, btn_cls_x + 19, tb_y + 10,
-                                    btn_cls_x + 10, tb_y + 19, cls_fg);
+                /* Close (solid Cosmo Danger red on hover) */
+                if (caps & WL_WIN_CAP_CLOSABLE) {
+                    if (hover_cls) {
+                        fill_rect_pixman(g_backbuf_surface, btn_cls_x, tb_y, 30, btn_h, UI_COLOR_DANGER);
+                    }
+                    uint32_t cls_fg = hover_cls ? 0xFFFFFFFFu : glyph_fg;
+                    if (!draw_material_icon(g_backbuf_pixels, g_fb_width, g_fb_height,
+                                            btn_cls_x + 7, tb_y + 7, 15, MAT_ICON_CLOSE, cls_fg)) {
+                        draw_line_thick(g_backbuf_surface, btn_cls_x + 10, tb_y + 10,
+                                        btn_cls_x + 19, tb_y + 19, cls_fg);
+                        draw_line_thick(g_backbuf_surface, btn_cls_x + 19, tb_y + 10,
+                                        btn_cls_x + 10, tb_y + 19, cls_fg);
+                    }
                 }
             }
         }
@@ -1963,8 +2118,8 @@ void update_screen(int32_t dmg_x, int32_t dmg_y, uint32_t dmg_w, uint32_t dmg_h)
     int32_t sw = (int32_t)g_fb_width;
     int32_t sh = (int32_t)g_fb_height;
 
-    int32_t ox = g_last_cursor_x - CURSOR_HOTSPOT_X;
-    int32_t oy = g_last_cursor_y - CURSOR_HOTSPOT_Y;
+    int32_t ox = g_last_cursor_x - g_cursor_hx;
+    int32_t oy = g_last_cursor_y - g_cursor_hy;
     int32_t ow = CURSOR_SPRITE_W;
     int32_t oh = CURSOR_SPRITE_H;
     bool has_old_cursor = false;
@@ -2008,8 +2163,8 @@ void update_screen(int32_t dmg_x, int32_t dmg_y, uint32_t dmg_w, uint32_t dmg_h)
 
     /* 3. Copy new_cursor_rect from g_backbuf_surface to g_scanout_surface (PIXMAN_OP_SRC),
      *    and then composite g_cursor_surface onto g_scanout_surface using PIXMAN_OP_OVER */
-    int32_t nx = g_cursor_x - CURSOR_HOTSPOT_X;
-    int32_t ny = g_cursor_y - CURSOR_HOTSPOT_Y;
+    int32_t nx = g_cursor_x - g_cursor_hx;
+    int32_t ny = g_cursor_y - g_cursor_hy;
     int32_t nw = CURSOR_SPRITE_W;
     int32_t nh = CURSOR_SPRITE_H;
     bool has_new_cursor = false;
@@ -2032,8 +2187,8 @@ void update_screen(int32_t dmg_x, int32_t dmg_y, uint32_t dmg_w, uint32_t dmg_h)
 
         blit_surface_clamped(g_cursor_surface, CURSOR_SPRITE_W, CURSOR_SPRITE_H,
                              g_scanout_surface, sw, sh,
-                             g_cursor_x - CURSOR_HOTSPOT_X,
-                             g_cursor_y - CURSOR_HOTSPOT_Y,
+                             g_cursor_x - g_cursor_hx,
+                             g_cursor_y - g_cursor_hy,
                              PIXMAN_OP_OVER);
 
         g_cursor_visible = true;
@@ -2213,7 +2368,46 @@ void composite_and_flush(int32_t dmg_x, int32_t dmg_y, uint32_t dmg_w, uint32_t 
         for (size_t i = start_win_idx; i < g_num_windows; ++i) {
             if (g_active_session_id != 0u && g_windows[i].session_id != g_active_session_id) continue;
             bool is_top = (i == top_active_idx) && !g_crash_dialog_active;
-            composite_window(&g_windows[i], is_top);
+            comp_window_t* w = &g_windows[i];
+            if (w->anim_kind != 0u) {
+                uint64_t now = zx_clock_get_monotonic();
+                uint64_t dur = (w->anim_kind == 2u) ? 110000000ULL : 140000000ULL;
+                float t = (float)(now - w->anim_start_ns) / (float)dur;
+                if (t > 1.0f) t = 1.0f;
+                float inv = 1.0f - t;
+                float ease = 1.0f - (inv * inv * inv);
+                comp_window_t anim_w = *w;
+                if (w->anim_kind == 1u) {
+                    /* Open: crisp Metro slide-up ease-out */
+                    anim_w.y = w->anim_from_y + (int32_t)((float)(w->y - w->anim_from_y) * ease);
+                } else if (w->anim_kind == 2u) {
+                    /* Close: quick Metro slide-down */
+                    anim_w.y = w->y + (int32_t)(16.0f * ease);
+                } else if (w->anim_kind == 3u) {
+                    /* Maximize / Restore: smooth Metro glide */
+                    anim_w.x = w->anim_from_x + (int32_t)((float)(w->x - w->anim_from_x) * ease);
+                    anim_w.y = w->anim_from_y + (int32_t)((float)(w->y - w->anim_from_y) * ease);
+                } else if (w->anim_kind == 4u) {
+                    /* Minimize: glide down toward taskbar */
+                    int32_t target_y = (int32_t)g_fb_height - (int32_t)UI_TASKBAR_H;
+                    anim_w.y = w->y + (int32_t)((float)(target_y - w->y) * ease);
+                }
+                composite_window(&anim_w, is_top);
+            } else {
+                composite_window(w, is_top);
+            }
+        }
+
+        /* 2a. Draw crisp 2px Cosmo accent resize preview border while dragging an edge/corner */
+        if (g_resize_window_id != 0u && g_resize_preview_w > 0u && g_resize_preview_h > 0u) {
+            int32_t px = g_resize_preview_x;
+            int32_t py = g_resize_preview_y;
+            uint32_t pw = g_resize_preview_w;
+            uint32_t ph = g_resize_preview_h;
+            fill_rect_pixman(g_backbuf_surface, px, py, pw, 2u, UI_COLOR_ACCENT);
+            fill_rect_pixman(g_backbuf_surface, px, py + (int32_t)ph - 2, pw, 2u, UI_COLOR_ACCENT);
+            fill_rect_pixman(g_backbuf_surface, px, py, 2u, ph, UI_COLOR_ACCENT);
+            fill_rect_pixman(g_backbuf_surface, px + (int32_t)pw - 2, py, 2u, ph, UI_COLOR_ACCENT);
         }
 
         /* 2b. Render standalone Wayland shell layers belonging to the active user session */

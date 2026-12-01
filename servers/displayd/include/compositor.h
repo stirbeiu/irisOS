@@ -146,6 +146,16 @@ typedef struct comp_window {
     bool            is_maximized;   /**< True when maximized to work area */
     int32_t         saved_x;        /**< Pre-maximize X coordinate */
     int32_t         saved_y;        /**< Pre-maximize Y coordinate */
+    uint32_t        saved_w;        /**< Pre-maximize client width */
+    uint32_t        saved_h;        /**< Pre-maximize client height */
+    uint32_t        win_caps;       /**< WL_WIN_CAP_* (resizable, minimizable, maximizable, closable) */
+    uint32_t        anim_kind;      /**< 0=none, 1=open, 2=close, 3=geom, 4=minimize */
+    uint64_t        anim_start_ns;  /**< Monotonic start time of active Metro window animation */
+    int32_t         anim_from_x;    /**< Animation start X */
+    int32_t         anim_from_y;    /**< Animation start Y */
+    uint32_t        anim_from_w;    /**< Animation start width */
+    uint32_t        anim_from_h;    /**< Animation start height */
+    bool            pending_close;  /**< Disconnect client once close animation completes */
     zx_handle_t     vmo;               /**< Mapped shared client VMO handle */
     zx_vaddr_t      vaddr;             /**< Mapped virtual address of client pixels */
     uint64_t        vmo_size;          /**< Mapped VMO byte size */
@@ -211,6 +221,28 @@ extern uint32_t          g_drag_window_id;
 extern bool              g_drag_crash;
 extern int32_t           g_drag_off_x;
 extern int32_t           g_drag_off_y;
+
+/* Window Edge/Corner Resize Drag State */
+extern uint32_t          g_resize_window_id;
+extern uint32_t          g_resize_edges;      /* bitmask: 1=L, 2=R, 4=T, 8=B */
+extern int32_t           g_resize_start_mx;
+extern int32_t           g_resize_start_my;
+extern int32_t           g_resize_orig_x;
+extern int32_t           g_resize_orig_y;
+extern uint32_t          g_resize_orig_w;
+extern uint32_t          g_resize_orig_h;
+extern int32_t           g_resize_preview_x;
+extern int32_t           g_resize_preview_y;
+extern uint32_t          g_resize_preview_w;
+extern uint32_t          g_resize_preview_h;
+extern uint64_t          g_resize_last_cfg_ns;
+
+/* Active Cursor Shape & Hotspot */
+extern uint32_t          g_cursor_shape;
+extern int32_t           g_cursor_hx;
+extern int32_t           g_cursor_hy;
+void compositor_set_cursor_shape(uint32_t shape);
+bool compositor_tick_window_animations(void);
 
 /* Live network stack channel (received from init after netd starts) */
 extern zx_handle_t       g_net_channel;
