@@ -82,4 +82,4 @@
 * **`crashme` (`apps/sysutils/crashme`):** `null|trap|div0|stack|abort` crash the process; `kernel` sends `IRIS_SYS_OP_KERNEL_PANIC` so `iris_init` runs the kernel `crash` command (gated by `iris.kpanic=1`, set via `IRIS_KPANIC=1` at image build).
 * **Fix:** channel handles are not duplicable, so `posix_spawn` silently failed to pass the `IRIS_PROTO_SYSTEM` channel to grandchildren. Added `IRIS_SYS_OP_OPEN_CLIENT`; `sys_spawn` now requests a fresh client channel from `iris_init`.
 * **Verification:** manual — `IRIS_KPANIC=1 ./iris build x86_64 && ./iris run x86_64`, then `crashme kernel` in the terminal (kernel panic on serial). Automated `./iris test` was removed earlier.
-* **Next:** verify `reboot`/`poweroff` from the shell now take the graceful `iris_init` path.
+* **Verified (manual):** `reboot` and `poweroff` from the shell work after the fix.
