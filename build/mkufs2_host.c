@@ -23,6 +23,7 @@
 #include <ufs/ufs/dir.h>
 #include <ufs/ffs/fs.h>
 
+#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <stdio.h>
@@ -257,8 +258,68 @@ enum {
     UFS_FMT_VAULT  = 2,
 };
 
+typedef struct inc_dir_node {
+    uint32_t    ino;
+    uint32_t    parent_ino;
+    uint32_t    blk;
+    char        name[64];
+    dir_item_t  items[96];
+    size_t      num_items;
+    uint16_t    sub_dirs;
+} inc_dir_node_t;
+
+typedef struct inc_file_node {
+    host_file_alloc_t alloc;
+    char              name_buf[64];
+} inc_file_node_t;
+
+static void scan_include_tree(const char* host_dir, uint32_t parent_dir_idx,
+                              inc_dir_node_t* dirs, size_t* num_dirs, size_t max_dirs,
+                              inc_file_node_t* files, size_t* num_files, size_t max_files,
+                              uint32_t* io_max_ino) {
+    DIR* d = opendir(host_dir);
+    if (!d) return;
+    struct dirent* de;
+    while ((de = readdir(d)) != NULL) {
+        if (de->d_name[0] == '.') continue;
+        char full[512];
+        snprintf(full, sizeof(full), "%s/%s", host_dir, de->d_name);
+        struct stat st;
+        if (stat(full, &st) != 0) continue;
+        if (S_ISDIR(st.st_mode)) {
+            if (*num_dirs >= max_dirs || dirs[parent_dir_idx].num_items >= 96) continue;
+            size_t child_idx = (*num_dirs)++;
+            memset(&dirs[child_idx], 0, sizeof(dirs[child_idx]));
+            dirs[child_idx].ino        = ++(*io_max_ino);
+            dirs[child_idx].parent_ino = dirs[parent_dir_idx].ino;
+            snprintf(dirs[child_idx].name, sizeof(dirs[child_idx].name), "%s", de->d_name);
+            dirs[parent_dir_idx].items[dirs[parent_dir_idx].num_items++] =
+                (dir_item_t){ dirs[child_idx].ino, DT_DIR, dirs[child_idx].name };
+            dirs[parent_dir_idx].sub_dirs++;
+            scan_include_tree(full, (uint32_t)child_idx, dirs, num_dirs, max_dirs,
+                              files, num_files, max_files, io_max_ino);
+        } else if (S_ISREG(st.st_mode)) {
+            if (*num_files >= max_files || dirs[parent_dir_idx].num_items >= 96) continue;
+            int ffd = open(full, O_RDONLY);
+            if (ffd < 0) continue;
+            size_t fidx = (*num_files)++;
+            memset(&files[fidx], 0, sizeof(files[fidx]));
+            snprintf(files[fidx].name_buf, sizeof(files[fidx].name_buf), "%s", de->d_name);
+            files[fidx].alloc.fd   = ffd;
+            files[fidx].alloc.name = files[fidx].name_buf;
+            files[fidx].alloc.size = (uint64_t)st.st_size;
+            files[fidx].alloc.mode = IFREG | 0644;
+            files[fidx].alloc.ino  = ++(*io_max_ino);
+            dirs[parent_dir_idx].items[dirs[parent_dir_idx].num_items++] =
+                (dir_item_t){ files[fidx].alloc.ino, DT_REG, files[fidx].name_buf };
+        }
+    }
+    closedir(d);
+}
+
 static int format_ufs2_file(int fd, uint64_t total_sectors, const char* volname, int fmt_kind,
-                            const char* toybox_path, const char* const* lib_paths, size_t num_libs) {
+                            const char* toybox_path, const char* const* lib_paths, size_t num_libs,
+                            const char* include_dir) {
     bool is_system = (fmt_kind == UFS_FMT_SYSTEM);
     const int32_t bsize = 4096;
     const int32_t fsize = 4096;
@@ -497,11 +558,29 @@ static int format_ufs2_file(int fd, uint64_t total_sectors, const char* volname,
             }
         }
 
+        /* Optional recursive /System/Include SDK header tree */
+        inc_dir_node_t*  inc_dirs  = NULL;
+        inc_file_node_t* inc_files = NULL;
+        size_t num_inc_dirs  = 0;
+        size_t num_inc_files = 0;
+        if (include_dir && include_dir[0] != '\0') {
+            inc_dirs  = (inc_dir_node_t*)calloc(24, sizeof(inc_dir_node_t));
+            inc_files = (inc_file_node_t*)calloc(160, sizeof(inc_file_node_t));
+            if (inc_dirs && inc_files) {
+                inc_dirs[0].ino        = ++max_ino;
+                inc_dirs[0].parent_ino = 2; /* root */
+                snprintf(inc_dirs[0].name, sizeof(inc_dirs[0].name), "Include");
+                num_inc_dirs = 1;
+                scan_include_tree(include_dir, 0, inc_dirs, &num_inc_dirs, 24,
+                                  inc_files, &num_inc_files, 160, &max_ino);
+            }
+        }
+
         for (uint32_t ino = 2; ino <= max_ino; ++ino) {
             setbit(inosused, ino);
             used_inodes++;
         }
-        used_dirs = 6; /* /, /Bin, /Libraries, /Servers, /Resources, /Resources/Fonts */
+        used_dirs = 6 + (uint32_t)num_inc_dirs; /* /, /Bin, /Libraries, /Servers, /Resources, /Resources/Fonts, /Include... */
 
         uint32_t blk_root    = next_blk++;
         uint32_t blk_bin     = next_blk++;
@@ -511,6 +590,9 @@ static int format_ufs2_file(int fd, uint64_t total_sectors, const char* volname,
         uint32_t blk_fonts   = next_blk++;
         uint32_t blk_hello   = next_blk++;
         uint32_t blk_release = next_blk++;
+        for (size_t i = 0; i < num_inc_dirs; ++i) {
+            inc_dirs[i].blk = next_blk++;
+        }
 
         if (tb_alloc.fd >= 0) {
             plan_file_blocks(&tb_alloc, &next_blk);
@@ -518,10 +600,14 @@ static int format_ufs2_file(int fd, uint64_t total_sectors, const char* volname,
         for (size_t i = 0; i < valid_libs; ++i) {
             plan_file_blocks(&lib_allocs[i], &next_blk);
         }
+        for (size_t i = 0; i < num_inc_files; ++i) {
+            plan_file_blocks(&inc_files[i].alloc, &next_blk);
+        }
 
         if ((int32_t)next_blk > total_blocks) {
             fprintf(stderr, "mkufs2: error: volume '%s' out of blocks (needed %u, total %d)\n",
                     volname, next_blk, total_blocks);
+            free(inc_dirs); free(inc_files);
             return -1;
         }
 
@@ -530,13 +616,19 @@ static int format_ufs2_file(int fd, uint64_t total_sectors, const char* volname,
         }
 
         uint8_t dir_blk[4096];
-        dir_item_t root_items[] = {
+        dir_item_t root_items[5] = {
             { 3, DT_DIR, "Bin" },
             { 4, DT_DIR, "Libraries" },
             { 5, DT_DIR, "Servers" },
             { 6, DT_DIR, "Resources" },
+            { 0, DT_DIR, "Include" },
         };
-        uint32_t sz_root = build_dir_block(dir_blk, 2, 2, root_items, 4);
+        size_t num_root_items = 4;
+        if (num_inc_dirs > 0) {
+            root_items[4].ino = inc_dirs[0].ino;
+            num_root_items = 5;
+        }
+        uint32_t sz_root = build_dir_block(dir_blk, 2, 2, root_items, num_root_items);
         pwrite(fd, dir_blk, 4096, (off_t)blk_root * 4096);
 
         dir_item_t bin_items[64];
@@ -623,7 +715,7 @@ static int format_ufs2_file(int fd, uint64_t total_sectors, const char* volname,
         struct ufs2_dinode di;
         uint32_t dir_blks[5] = { blk_root, blk_bin, blk_lib, blk_srv, blk_res };
         uint32_t dir_sizes[5] = { sz_root, sz_bin, sz_lib, sz_srv, sz_res };
-        uint16_t dir_nlinks[5] = { 6, 2, 2, 2, 3 };
+        uint16_t dir_nlinks[5] = { (uint16_t)(6 + (num_inc_dirs > 0 ? 1 : 0)), 2, 2, 2, 3 };
         for (int i = 0; i < 5; ++i) {
             memset(&di, 0, sizeof(di));
             di.di_mode    = IFDIR | 0755;
@@ -706,6 +798,31 @@ static int format_ufs2_file(int fd, uint64_t total_sectors, const char* volname,
             write_planned_file(fd, sblock, &lib_allocs[i]);
             close(lib_allocs[i].fd);
         }
+
+        /* Write /System/Include directories & headers */
+        for (size_t i = 0; i < num_inc_dirs; ++i) {
+            uint32_t dsz = build_dir_block(dir_blk, inc_dirs[i].ino, inc_dirs[i].parent_ino,
+                                           inc_dirs[i].items, inc_dirs[i].num_items);
+            pwrite(fd, dir_blk, 4096, (off_t)inc_dirs[i].blk * 4096);
+            memset(&di, 0, sizeof(di));
+            di.di_mode    = IFDIR | 0755;
+            di.di_nlink   = (uint16_t)(2 + inc_dirs[i].sub_dirs);
+            di.di_size    = dsz;
+            di.di_blocks  = 8;
+            di.di_blksize = 4096;
+            di.di_gen     = 1;
+            di.di_mtime   = sblock->fs_time;
+            di.di_atime   = sblock->fs_time;
+            di.di_ctime   = sblock->fs_time;
+            di.di_db[0]   = inc_dirs[i].blk;
+            write_inode_entry(fd, sblock, inc_dirs[i].ino, &di);
+        }
+        for (size_t i = 0; i < num_inc_files; ++i) {
+            write_planned_file(fd, sblock, &inc_files[i].alloc);
+            close(inc_files[i].alloc.fd);
+        }
+        free(inc_dirs);
+        free(inc_files);
 
         /* Write inline symlinks in /Resources/Fonts */
         for (size_t s = 0; s < num_font_symlinks; ++s) {
@@ -1072,9 +1189,17 @@ int main(int argc, char* argv[]) {
     uint64_t total_sectors = (uint64_t)strtoull(argv[2], NULL, 10);
     const char* mode = argv[3];
     const char* volname = (argc >= 5) ? argv[4] : "irisOS";
-    const char* toybox_bin = (argc >= 6) ? argv[5] : NULL;
-    const char* const* lib_paths = (argc >= 7) ? (const char* const*)&argv[6] : NULL;
-    size_t num_libs = (argc >= 7) ? (size_t)(argc - 6) : 0;
+    const char* toybox_bin  = (argc >= 6) ? argv[5] : NULL;
+    const char* include_dir = NULL;
+    const char* filtered_libs[128];
+    size_t num_libs = 0;
+    for (int i = 6; i < argc; ++i) {
+        if (strcmp(argv[i], "--include-dir") == 0 && i + 1 < argc) {
+            include_dir = argv[++i];
+        } else if (num_libs < 128) {
+            filtered_libs[num_libs++] = argv[i];
+        }
+    }
 
     if (strcmp(mode, "system") == 0) {
         int fd = open(out_path, O_CREAT | O_TRUNC | O_RDWR, 0644);
@@ -1082,7 +1207,8 @@ int main(int argc, char* argv[]) {
             perror("open");
             return 1;
         }
-        if (format_ufs2_file(fd, total_sectors, volname, UFS_FMT_SYSTEM, toybox_bin, lib_paths, num_libs) != 0) {
+        if (format_ufs2_file(fd, total_sectors, volname, UFS_FMT_SYSTEM, toybox_bin,
+                             filtered_libs, num_libs, include_dir) != 0) {
             close(fd);
             return 1;
         }
@@ -1101,7 +1227,7 @@ int main(int argc, char* argv[]) {
             perror("open vault tmp");
             return 1;
         }
-        if (format_ufs2_file(vfd, vault_logical_sectors, "admin_home", UFS_FMT_VAULT, NULL, NULL, 0) != 0 ||
+        if (format_ufs2_file(vfd, vault_logical_sectors, "admin_home", UFS_FMT_VAULT, NULL, NULL, 0, NULL) != 0 ||
             encrypt_data_partition(vfd, tmp_vault_crypt, vault_total_sectors, "irisos") != 0) {
             close(vfd);
             unlink(tmp_vault_plain);
@@ -1122,7 +1248,7 @@ int main(int argc, char* argv[]) {
         }
         uint64_t logical_sectors = total_sectors - IRIS_CRYPT_HEADER_SECTORS;
         const char* vault_libs[1] = { tmp_vault_crypt };
-        if (format_ufs2_file(fd, logical_sectors, volname, UFS_FMT_DATA, NULL, vault_libs, 1) != 0) {
+        if (format_ufs2_file(fd, logical_sectors, volname, UFS_FMT_DATA, NULL, vault_libs, 1, NULL) != 0) {
             close(fd);
             unlink(tmp_plain);
             unlink(tmp_vault_crypt);

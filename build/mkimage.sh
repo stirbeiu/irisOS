@@ -167,16 +167,14 @@ if [[ ! -f "${WALLPAPER_PNG}" ]]; then
     python3 "${ROOT_DIR}/scripts/gen_user_assets.py"
 fi
 SYS_LIBS=(
+    "${BUILD_DIR}/mlibc/ld-iris.so"
+    "${BUILD_DIR}/mlibc/libc.so"
     "${BUILD_DIR}/lib/libzircon.so"
     "${BUILD_DIR}/lib/libiris.so"
     "${BUILD_DIR}/lib/libui.so"
     "${BUILD_DIR}/lib/libwayland-client.so"
     "${BUILD_DIR}/lib/libpixman-1.so"
     "${BUILD_DIR}/lib/libfreetype.so"
-    "${BUILD_DIR}/lib/libui.a"
-    "${BUILD_DIR}/lib/libwayland-client.a"
-    "${BUILD_DIR}/lib/libpixman-1.a"
-    "${BUILD_DIR}/lib/libfreetype.a"
     "${BUILD_DIR}/bin/iris_compositor"
     "${BUILD_DIR}/bin/shell"
     "${BUILD_DIR}/bin/files"
@@ -190,9 +188,9 @@ SYS_LIBS=(
     "${MATERIAL_ICONS_TTF}"
     "${WALLPAPER_PNG}"
 )
-echo "==> Formatting Partition 2 (System_A) & Partition 3 (System_B): 32 MB UFS2 with Toybox, /System/Libraries, Variable Fonts & Material Icons..."
-"${HOST_TOOLS}/mkufs2" "${SYS_A_IMG}" 65536 system System_A "${BUILD_DIR}/bin/toybox" "${SYS_LIBS[@]}"
-"${HOST_TOOLS}/mkufs2" "${SYS_B_IMG}" 65536 system System_B "${BUILD_DIR}/bin/toybox" "${SYS_LIBS[@]}"
+echo "==> Formatting Partition 2 (System_A) & Partition 3 (System_B): 32 MB UFS2 with Toybox, /System/Include, /System/Libraries, Variable Fonts & Material Icons..."
+"${HOST_TOOLS}/mkufs2" "${SYS_A_IMG}" 65536 system System_A "${BUILD_DIR}/bin/toybox" --include-dir "${ROOT_DIR}/out/sysroot/usr/include" "${SYS_LIBS[@]}"
+"${HOST_TOOLS}/mkufs2" "${SYS_B_IMG}" 65536 system System_B "${BUILD_DIR}/bin/toybox" --include-dir "${ROOT_DIR}/out/sysroot/usr/include" "${SYS_LIBS[@]}"
 
 # 8. Construct Partition 4 (Data): 30 MB AES-256-XTS Encrypted UFS2 (61440 sectors)
 DISK_RAW="${IMAGES_DIR}/disk_${ARCH_NAME}.raw"

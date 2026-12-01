@@ -887,7 +887,7 @@ target_include_directories(ui_static PUBLIC
     "${IRIS_ROOT}/vendor/freetype/include"
     "${SYSROOT_INC_DIR}"
 )
-target_compile_options(ui_static PRIVATE -fPIC -O2 -Wall -Wextra -Wno-unused-parameter)
+target_compile_options(ui_static PRIVATE -fPIC -O2 -ffunction-sections -fdata-sections -Wall -Wextra -Wno-unused-parameter)
 set_target_properties(ui_static PROPERTIES
     OUTPUT_NAME "ui"
     ARCHIVE_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/lib"
@@ -939,7 +939,7 @@ target_include_directories(wayland_client_static PUBLIC
     "${IRIS_ROOT}/sdk/libwayland/include"
     "${SYSROOT_INC_DIR}"
 )
-target_compile_options(wayland_client_static PRIVATE -fPIC -O2 -Wall -Wextra -Wno-unused-parameter)
+target_compile_options(wayland_client_static PRIVATE -fPIC -O2 -ffunction-sections -fdata-sections -Wall -Wextra -Wno-unused-parameter)
 set_target_properties(wayland_client_static PROPERTIES
     OUTPUT_NAME "wayland-client"
     ARCHIVE_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/lib"
@@ -1003,6 +1003,8 @@ function(iris_add_userland_executable TARGET_NAME)
         -fuse-ld=${CMAKE_LINKER}
         -Wl,-pie
         -Wl,-z,text
+        -Wl,--gc-sections
+        -Wl,--strip-debug
         "${CRT1_OBJ}"
         "${CRTI_OBJ}"
     )
@@ -1024,6 +1026,8 @@ function(iris_add_userland_executable TARGET_NAME)
     endif()
 
     target_compile_options(${TARGET_NAME} PRIVATE
+        -ffunction-sections
+        -fdata-sections
         -Wall
         -Wextra
         -Werror
