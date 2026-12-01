@@ -20,6 +20,8 @@ All Ring 3 servers, drivers, and client libraries communicate over raw Zircon ch
 * `IRIS_SYS_OP_PING` (`0x0001`) / `IRIS_SYS_OP_PONG` (`0x0002`): Liveness echo and peer timestamp.
 * `IRIS_SYS_OP_SHUTDOWN` (`0x0003`) / `IRIS_SYS_OP_REBOOT` (`0x0004`): System power control.
 * `IRIS_SYS_OP_GET_VERSION` (`0x0005`) / `IRIS_SYS_OP_HEARTBEAT` (`0x0006`): Version query and watchdog heartbeat.
+* `IRIS_SYS_OP_OPEN_CLIENT` (`0x0012`): Returns a fresh system-control client channel as reply handle 0. Channel handles are not duplicable, so `posix_spawn` uses this to give each child its own `PA_HND(PA_USER2, 1)`.
+* `IRIS_SYS_OP_KERNEL_PANIC` (`0x0011`): Debug. `iris_init` runs the kernel `crash` command via `zx_debug_send_command`; replies `ZX_ERR_ACCESS_DENIED` unless booted with `iris.kpanic=1`.
 
 ### 2.2 `IRIS_PROTO_FS` (`0x0002` — `iris_fshost`)
 * `IRIS_FS_OP_OPEN` (`0x0010`), `CLOSE` (`0x0011`), `READ` (`0x0012`), `WRITE` (`0x0013`), `SEEK` (`0x0014`), `STAT` (`0x0015`), `READDIR` (`0x0016`), `MKDIR` (`0x0017`), `UNLINK` (`0x0018`), `RENAME` (`0x0019`), `TRUNCATE` (`0x001A`), `SYNC` (`0x001B`), `READLINK` (`0x001C`).

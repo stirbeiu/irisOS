@@ -53,6 +53,11 @@ case "${ARCH}" in
         ;;
 esac
 
+# Opt-in debug flags: IRIS_KPANIC=1 lets `crashme kernel` panic the kernel.
+if [[ "${IRIS_KPANIC:-0}" == "1" ]]; then
+    CMDLINE_ARGS="${CMDLINE_ARGS} iris.kpanic=1"
+fi
+
 echo "==> [mkimage] Packaging irisOS 4-partition GPT disk image for ${ARCH_NAME} (iris.mode=${IRIS_MODE})..."
 
 # 1. Ensure host tools (zbi, mkufs2) are up to date
@@ -182,6 +187,7 @@ SYS_LIBS=(
     "${BUILD_DIR}/bin/settings"
     "${BUILD_DIR}/bin/terminal"
     "${BUILD_DIR}/bin/iris_net"
+    "${BUILD_DIR}/bin/crashme"
     "${OPEN_SANS_VAR}"
     "${OPEN_SANS_IT_VAR}"
     "${SOURCE_CODE_VAR}"

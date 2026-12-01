@@ -89,6 +89,7 @@ static zx_handle_t g_job_apps        = ZX_HANDLE_INVALID;
 /* Boot configuration extracted from kernel command line */
 static char g_iris_mode[32] = "normal";
 static char g_iris_slot[16] = "a";
+static bool g_kpanic_enabled = false; /* kernel cmdline iris.kpanic=1 (debug opt-in) */
 
 /* ==============================================================================
  * Freestanding 64-bit ELF & vDSO Dynamic Resolver
@@ -160,6 +161,7 @@ static zx_status_t (*g_zx_object_wait_async)(zx_handle_t, zx_handle_t, uint64_t,
 static zx_status_t (*g_zx_task_kill)(zx_handle_t) = NULL;
 static zx_status_t (*g_zx_system_powerctl)(zx_handle_t, uint32_t, const zx_system_powerctl_arg_t*) = NULL;
 static zx_status_t (*g_zx_nanosleep)(zx_time_t) = NULL;
+static zx_status_t (*g_zx_debug_send_command)(zx_handle_t, const char*, size_t) = NULL;
 static zx_time_t   (*g_zx_deadline_after)(zx_duration_t) = NULL;
 static zx_status_t (*g_zx_vmo_create_physical)(zx_handle_t, uintptr_t, size_t, zx_handle_t*) = NULL;
 static zx_status_t (*g_zx_iommu_create)(zx_handle_t, uint32_t, const void*, size_t, zx_handle_t*) = NULL;
@@ -185,6 +187,7 @@ static void vdso_init(uintptr_t base) {
     RESOLVE(zx_object_wait_one); RESOLVE(zx_task_kill);
     RESOLVE(zx_port_create); RESOLVE(zx_port_wait); RESOLVE(zx_object_wait_async);
     RESOLVE(zx_system_powerctl); RESOLVE(zx_nanosleep); RESOLVE(zx_deadline_after);
+    RESOLVE(zx_debug_send_command);
     RESOLVE(zx_vmo_create_physical); RESOLVE(zx_iommu_create); RESOLVE(zx_bti_create);
     RESOLVE(zx_resource_create);
     RESOLVE(zx_object_get_info);
@@ -288,6 +291,10 @@ static bool cmdline_get_val(const char* env_buf, size_t env_len, uint32_t env_nu
 static void parse_kernel_cmdline(const char* env_buf, size_t env_len, uint32_t env_num) {
     cmdline_get_val(env_buf, env_len, env_num, "iris.mode", g_iris_mode, sizeof(g_iris_mode));
     cmdline_get_val(env_buf, env_len, env_num, "iris.slot", g_iris_slot, sizeof(g_iris_slot));
+    char kp[8] = "";
+    if (cmdline_get_val(env_buf, env_len, env_num, "iris.kpanic", kp, sizeof(kp))) {
+        g_kpanic_enabled = (kp[0] == '1');
+    }
 }
 
 static void buf_putc(char* buf, size_t size, size_t* idx, char c) {
@@ -2192,6 +2199,44 @@ __attribute__((noreturn)) void _start(void* start_arg, void* vdso_base) {
                             iris_msg_hdr_init_reply(&rep, req, ZX_OK, 0);
                             g_zx_channel_write(active_srv, 0, &rep, sizeof(rep), NULL, 0);
                             break;
+                        } else if (req->opcode == IRIS_SYS_OP_OPEN_CLIENT) {
+                            for (uint32_t hi = 0; hi < ah && hi < 4u; ++hi) {
+                                if (in_hnds[hi] != ZX_HANDLE_INVALID) g_zx_handle_close(in_hnds[hi]);
+                                in_hnds[hi] = ZX_HANDLE_INVALID;
+                            }
+                            ah = 0;
+                            /* Channel handles are not duplicable; hand out a new client end so
+                             * spawned children (shell -> crashme, ...) get their own sys channel. */
+                            zx_handle_t new_cli = create_sys_ctrl_client();
+                            iris_msg_hdr_t rep;
+                            iris_msg_hdr_init_reply(&rep, req,
+                                                    new_cli != ZX_HANDLE_INVALID ? ZX_OK : ZX_ERR_NO_RESOURCES, 0);
+                            zx_handle_t* rh = (new_cli != ZX_HANDLE_INVALID) ? &new_cli : NULL;
+                            if (g_zx_channel_write(active_srv, 0, &rep, sizeof(rep), rh, rh ? 1 : 0) != ZX_OK &&
+                                new_cli != ZX_HANDLE_INVALID) {
+                                g_zx_handle_close(new_cli);
+                            }
+                        } else if (req->opcode == IRIS_SYS_OP_KERNEL_PANIC) {
+                            for (uint32_t hi = 0; hi < ah && hi < 4u; ++hi) {
+                                if (in_hnds[hi] != ZX_HANDLE_INVALID) g_zx_handle_close(in_hnds[hi]);
+                                in_hnds[hi] = ZX_HANDLE_INVALID;
+                            }
+                            ah = 0;
+                            /* Debug-only: runs the kernel's "crash" console command via the root
+                             * resource. Refused unless booted with iris.kpanic=1. */
+                            zx_status_t kp_st = ZX_ERR_ACCESS_DENIED;
+                            if (g_kpanic_enabled) {
+                                kp_st = g_zx_debug_send_command ? ZX_OK : ZX_ERR_NOT_SUPPORTED;
+                            }
+                            if (kp_st != ZX_OK) {
+                                iris_msg_hdr_t rep;
+                                iris_msg_hdr_init_reply(&rep, req, kp_st, 0);
+                                g_zx_channel_write(active_srv, 0, &rep, sizeof(rep), NULL, 0);
+                            } else {
+                                log_status(STATUS_WARN, "init", "Deliberate kernel panic requested (iris.kpanic=1).");
+                                g_zx_debug_send_command(g_root_resource, "crash", 5);
+                                /* Not reached if the kernel panics. */
+                            }
                         } else if (req->opcode == IRIS_SYS_OP_SESSION_LOGIN) {
                             zx_handle_t opt_comp_cli = (ah >= 1u) ? in_hnds[0] : ZX_HANDLE_INVALID;
                             for (uint32_t hi = 1u; hi < ah && hi < 4u; ++hi) {

@@ -146,6 +146,8 @@ _Static_assert(sizeof(iris_msg_hdr_t) == 24, "iris_msg_hdr_t ABI broken: must be
 #define IRIS_SYS_OP_GET_CPU_STATS 0x000Eu/**< Query real-time Zircon CPU core count, idle time, uptime, and scheduler counters */
 #define IRIS_SYS_OP_SWITCH_USER   0x000Fu/**< Show login screen while keeping all active user sessions alive */
 #define IRIS_SYS_OP_LIST_SESSIONS 0x0010u/**< List all currently signed-in concurrent user sessions */
+#define IRIS_SYS_OP_OPEN_CLIENT   0x0012u/**< Ask init for a fresh system-control client channel (returned as reply handle 0). Needed because channel handles are not duplicable, so children cannot inherit a copy. */
+#define IRIS_SYS_OP_KERNEL_PANIC  0x0011u/**< Deliberately panic the Zircon kernel (debug). Only honored when booted with iris.kpanic=1; otherwise replies ZX_ERR_ACCESS_DENIED. No payload; on success no reply is sent (the system halts). */
 
 #define IRIS_LOG_LEVEL_OKAY 0u
 #define IRIS_LOG_LEVEL_INFO 1u

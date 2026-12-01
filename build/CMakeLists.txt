@@ -1061,6 +1061,11 @@ iris_add_userland_executable(iris_net
     SOURCES "${IRIS_ROOT}/apps/sysutils/net/main.c"
 )
 
+# Deliberate-crash test utility (/System/Bin/crashme)
+iris_add_userland_executable(crashme
+    SOURCES "${IRIS_ROOT}/apps/sysutils/crashme/main.c"
+)
+
 # 1d. Graphical Terminal Emulator Application (Pure Wayland)
 iris_add_userland_executable(terminal
     SOURCES "${IRIS_ROOT}/apps/terminal/main.c"

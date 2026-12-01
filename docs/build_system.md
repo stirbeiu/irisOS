@@ -59,3 +59,7 @@ Apple's `/usr/bin/clang` targets Mach-O only and lacks `ld.lld`. All toolchain f
 * **Run (Cocoa GUI + Serial):** `./iris run <x86_64|aarch64|all>` (supports multi-threaded TCG by default and `IRIS_QEMU_HVF=1` on Apple Silicon)
 * **Automated Headless Verification:** `./iris test <all|x86_64|aarch64>` (runs [`scripts/verify_qemu.py`](../scripts/verify_qemu.py))
 * **Granular Rebuilds:** `make -C build <mlibc|pixman|freetype|toybox>-<x86_64|aarch64>`
+
+### Crash Testing (`/System/Bin/crashme`)
+* `crashme <null|trap|div0|stack|abort>`: crashes only the calling process (exercises the exception handler and compositor crash dialog). `div0` faults on `x86_64` only.
+* `crashme kernel`: deliberately panics the Zircon kernel (needs a debug kernel, `DEBUG>0`). Opt-in at image build time: `IRIS_KPANIC=1 ./iris build <arch>` adds `iris.kpanic=1` to the kernel cmdline; otherwise `iris_init` refuses. A plain rebuild turns it off.

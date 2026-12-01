@@ -1512,6 +1512,18 @@ static zx_handle_t iris_net_create_client_channel(zx_handle_t net_ch) {
     return child_ch;
 }
 
+/* Ask iris_init for a new system-control client channel (channels can't be duplicated). */
+static zx_handle_t iris_sys_create_client_channel(zx_handle_t sys_ch) {
+    zx_handle_t child_ch = ZX_HANDLE_INVALID;
+    uint8_t dummy[64];
+    if (iris_sysdep_ipc_call(sys_ch, IRIS_PROTO_SYSTEM, IRIS_SYS_OP_OPEN_CLIENT,
+                             nullptr, 0, nullptr, 0,
+                             dummy, sizeof(dummy), nullptr, &child_ch, nullptr) != 0) {
+        return ZX_HANDLE_INVALID;
+    }
+    return child_ch;
+}
+
 static void raw_debug_write(const char* buf, size_t count) {
     while (count > 0) {
         size_t n = (count > 256) ? 256 : count;
@@ -2920,8 +2932,8 @@ int sys_spawn(pid_t *__restrict res, const char *__restrict path,
     // Propagate iris_init system control channel as PA_HND(PA_USER2, 1) if available
     zx_handle_t sys_ch = iris_get_system_channel();
     if (sys_ch != ZX_HANDLE_INVALID && num_actions < IRIS_SPAWN_MAX_ACTIONS) {
-        zx_handle_t child_sys = ZX_HANDLE_INVALID;
-        if (zx_handle_duplicate(sys_ch, ZX_RIGHT_SAME_RIGHTS, &child_sys) == ZX_OK) {
+        zx_handle_t child_sys = iris_sys_create_client_channel(sys_ch);
+        if (child_sys != ZX_HANDLE_INVALID) {
             actions[num_actions].type = IRIS_SPAWN_ACTION_TRANSFER_HANDLE;
             actions[num_actions].handle = child_sys;
             actions[num_actions].handle_info = PA_HND(PA_USER2, 1);

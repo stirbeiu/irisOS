@@ -75,3 +75,11 @@
 * **Figma Login Screen & Typography:** Added `InstrumentSerif-{Regular,Italic}.ttf` (`FONT_FAMILY_INSTRUMENT_SERIF`), UTF-8 glyph decoding in `font.c`, 4-stop vertical frosted gradient card (`0xCCFFFFFF -> 0xFFFFFFFF -> 0xFFFFFFFF -> 0xCCFFFFFF`) over 25%-dimmed wallpaper, circular `Administrator` & `Guest` profiles, inline passphrase unlock, `Sleep`/`Restart`/`Shutdown` actions, and 350 ms wallpaper cross-fade on login (`login.c`).
 * **Per-User AES-256-XTS Vaults & Ephemeral Guest:** `iris_crypt` manages per-user key slots (`IRIS_CRYPT_OP_{UNLOCK_USER,LOCK_USER,CRYPT_SECTORS}`), `iris_fshost` mounts `/Vaults/<user>.img` at `/Users/<user>` (`DEV_ID_USER_VAULT`) or ephemeral RAMFS for `Guest` + `/tmp` (`user_session.c`), and `mkufs2_host.c` seeds `/Users/.accounts` + `/Vaults/admin.img` (dev passphrase `irisos`).
 * **`./iris` CLI Overhaul:** Removed unused `test` targets; added `./iris doctor`, `./iris status`, and `./iris reset-data <arch>` with explicit `RESET` confirmation (auto-preservation of Partition 4 during `./iris build`).
+
+---
+
+## 5. Crash Testing & System Channel Inheritance
+* **`crashme` (`apps/sysutils/crashme`):** `null|trap|div0|stack|abort` crash the process; `kernel` sends `IRIS_SYS_OP_KERNEL_PANIC` so `iris_init` runs the kernel `crash` command (gated by `iris.kpanic=1`, set via `IRIS_KPANIC=1` at image build).
+* **Fix:** channel handles are not duplicable, so `posix_spawn` silently failed to pass the `IRIS_PROTO_SYSTEM` channel to grandchildren. Added `IRIS_SYS_OP_OPEN_CLIENT`; `sys_spawn` now requests a fresh client channel from `iris_init`.
+* **Verification:** manual — `IRIS_KPANIC=1 ./iris build x86_64 && ./iris run x86_64`, then `crashme kernel` in the terminal (kernel panic on serial). Automated `./iris test` was removed earlier.
+* **Next:** verify `reboot`/`poweroff` from the shell now take the graceful `iris_init` path.
