@@ -144,6 +144,7 @@ _Static_assert(sizeof(iris_msg_hdr_t) == 24, "iris_msg_hdr_t ABI broken: must be
 #define IRIS_SYS_OP_GET_MEM_STATS 0x000Cu/**< Query kernel physical memory statistics (total/free/low threshold) */
 #define IRIS_SYS_OP_LOG           0x000Du/**< Fire-and-forget structured status/log report from daemon/driver to init */
 #define IRIS_SYS_OP_GET_CPU_STATS 0x000Eu/**< Query real-time Zircon CPU core count, idle time, uptime, and scheduler counters */
+#define IRIS_SYS_OP_SWITCH_USER   0x000Fu/**< Show login screen while keeping the current user session alive */
 
 #define IRIS_LOG_LEVEL_OKAY 0u
 #define IRIS_LOG_LEVEL_INFO 1u

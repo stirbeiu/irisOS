@@ -10,6 +10,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <math.h>
 #include <iris/ipc.h>
 #include <zircon/syscalls.h>
 
@@ -33,6 +34,9 @@ static uint64_t                g_last_caret_ns = 0;
 static int                     g_hover_btn = 0;
 static int                     g_pressed_btn = 0;
 static uint32_t                g_confirm_power_op = 0; /* 0=none, IRIS_SYS_OP_REBOOT or IRIS_SYS_OP_SHUTDOWN */
+static uint32_t                g_power_anim_op    = 0; /* Non-zero while playing Shutting down / Restarting curtain */
+static float                   g_power_anim_t     = 0.0f;
+static bool                    g_power_anim_black = false;
 static char                    g_status_msg[96] = "";
 static uint32_t                g_status_col = 0xFFFFFFFFu;
 
@@ -413,6 +417,58 @@ static int login_hit_test(int32_t mx, int32_t my, uint32_t fb_w, uint32_t fb_h) 
     return 0;
 }
 
+static void draw_aa_dot(uint32_t* dst, uint32_t fb_w, uint32_t fb_h,
+                        float cx, float cy, float r, uint8_t alpha) {
+    if (!dst || alpha == 0) return;
+    int32_t x0 = (int32_t)floorf(cx - r - 1.5f);
+    int32_t y0 = (int32_t)floorf(cy - r - 1.5f);
+    int32_t x1 = (int32_t)ceilf(cx + r + 1.5f);
+    int32_t y1 = (int32_t)ceilf(cy + r + 1.5f);
+    if (x0 < 0) x0 = 0;
+    if (y0 < 0) y0 = 0;
+    if (x1 > (int32_t)fb_w) x1 = (int32_t)fb_w;
+    if (y1 > (int32_t)fb_h) y1 = (int32_t)fb_h;
+    for (int32_t py = y0; py < y1; ++py) {
+        float dy = ((float)py + 0.5f) - cy;
+        uint32_t* row = dst + (size_t)py * fb_w;
+        for (int32_t px = x0; px < x1; ++px) {
+            float dx = ((float)px + 0.5f) - cx;
+            float dist = sqrtf(dx * dx + dy * dy);
+            float cov = (r + 0.5f) - dist;
+            if (cov <= 0.0f) continue;
+            if (cov > 1.0f) cov = 1.0f;
+            uint32_t a = (uint32_t)(cov * (float)alpha + 0.5f);
+            if (a == 0) continue;
+            uint32_t d = row[px];
+            uint32_t ia = 255u - a;
+            uint32_t nr = (255u * a + ((d >> 16) & 0xFFu) * ia) / 255u;
+            uint32_t ng = (255u * a + ((d >> 8)  & 0xFFu) * ia) / 255u;
+            uint32_t nb = (255u * a + (d & 0xFFu) * ia) / 255u;
+            row[px] = 0xFF000000u | (nr << 16) | (ng << 8) | nb;
+        }
+    }
+}
+
+static void draw_win_spinner(uint32_t* dst, uint32_t fb_w, uint32_t fb_h,
+                             float cx, float cy, float radius, float t_sec) {
+    const float k_pi = 3.14159265f;
+    const float cycle = 1.8f;
+    for (int d = 0; d < 5; ++d) {
+        float raw = (t_sec - (float)d * 0.11f) / cycle;
+        if (raw < 0.0f) continue;
+        float p = raw - floorf(raw);
+        /* Authentic Windows 8/10 orbital easing: slow at top, fast through bottom */
+        float eased = p - 0.135f * sinf(2.0f * k_pi * p);
+        float angle = -k_pi * 0.5f + 2.0f * k_pi * eased;
+        float dx = cx + radius * cosf(angle);
+        float dy = cy + radius * sinf(angle);
+        uint8_t a = 255u;
+        if (p < 0.06f) a = (uint8_t)(255.0f * (p / 0.06f));
+        else if (p > 0.94f) a = (uint8_t)(255.0f * ((1.0f - p) / 0.06f));
+        draw_aa_dot(dst, fb_w, fb_h, dx, dy, 2.1f, a);
+    }
+}
+
 void login_render(uint32_t* dst_pixels, pixman_image_t* dst_surface,
                   uint32_t fb_w, uint32_t fb_h) {
     (void)dst_surface;
@@ -420,6 +476,22 @@ void login_render(uint32_t* dst_pixels, pixman_image_t* dst_surface,
 
     const int32_t mid_x = (int32_t)fb_w / 2;
     const int32_t mid_y = (int32_t)fb_h / 2;
+
+    if (g_power_anim_op != 0) {
+        if (g_power_anim_black) {
+            draw_metro_rect(dst_pixels, fb_w, fb_h, 0, 0, (int32_t)fb_w, (int32_t)fb_h, 0xFF000000u);
+            return;
+        }
+        draw_metro_rect(dst_pixels, fb_w, fb_h, 0, 0, (int32_t)fb_w, (int32_t)fb_h, UI_COLOR_ACCENT);
+        const char* msg = (g_power_anim_op == IRIS_SYS_OP_REBOOT) ? "Restarting..." : "Shutting down...";
+        int32_t tw = measure_text_ft_ex(FONT_FAMILY_INTER_DISPLAY, FONT_WEIGHT_LIGHT, false, 20, msg);
+        int32_t total_w = 28 + 16 + tw;
+        int32_t sx = mid_x - total_w / 2;
+        draw_win_spinner(dst_pixels, fb_w, fb_h, (float)(sx + 13), (float)mid_y, 11.0f, g_power_anim_t);
+        draw_text_ft_ex(dst_pixels, fb_w, fb_h, sx + 44, mid_y - 12,
+                        20, FONT_FAMILY_INTER_DISPLAY, FONT_WEIGHT_LIGHT, false, msg, 0xFFFFFFFFu);
+        return;
+    }
 
     if (g_selected_idx >= 0 && (uint32_t)g_selected_idx < g_user_list.count &&
         !g_user_list.users[g_selected_idx].is_guest) {
@@ -634,6 +706,18 @@ void login_handle_mouse_up(int32_t mx, int32_t my, uint32_t fb_w, uint32_t fb_h)
     } else if (hit == 5 && g_confirm_power_op != 0) {
         uint32_t op = g_confirm_power_op;
         g_confirm_power_op = 0;
+        g_power_anim_op = op;
+        g_power_anim_black = false;
+        for (int f = 0; f < 56; ++f) {
+            g_power_anim_t = (float)f * 0.025f;
+            compositor_invalidate_crossfade_target();
+            composite_and_flush(0, 0, fb_w, fb_h);
+            zx_nanosleep(zx_deadline_after(25000000ULL));
+        }
+        g_power_anim_black = true;
+        compositor_invalidate_crossfade_target();
+        composite_and_flush(0, 0, fb_w, fb_h);
+        zx_nanosleep(zx_deadline_after(300000000ULL));
         send_sys_op(op, NULL, 0);
     } else if (hit == 6) {
         g_confirm_power_op = 0;

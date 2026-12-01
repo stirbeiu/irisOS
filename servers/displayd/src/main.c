@@ -399,6 +399,16 @@ bool wl_compositor_handle_pointer(int32_t mx, int32_t my, bool is_click, bool pr
         }
     }
 
+    /* Clicking outside all layer surfaces dismisses any open overlay (Start Menu / context menu) */
+    if (is_click && pressed) {
+        for (size_t i = 0; i < g_num_wl_layers; ++i) {
+            if (g_wl_layers[i].layer == ZWLR_LAYER_OVERLAY) {
+                wl_server_send_pointer_button(g_wl_server, g_wl_layers[i].client_fd,
+                                              g_wl_layers[i].surface_id, 0x110u, 1u, -1, -1);
+            }
+        }
+    }
+
     /* Pointer left all layer surfaces: send (-1, -1) once to clear hover highlight */
     if (!is_click && s_wl_hover_fd >= 0 && s_wl_hover_sid != 0) {
         wl_server_send_pointer_motion(g_wl_server, s_wl_hover_fd, s_wl_hover_sid, -1, -1);
@@ -418,6 +428,14 @@ bool wl_compositor_handle_right_click(int32_t mx, int32_t my, bool pressed) {
                                           0x111u /* BTN_RIGHT */, pressed ? 1u : 0u,
                                           mx - le->x, my - le->y);
             return true;
+        }
+    }
+    if (pressed) {
+        for (size_t i = 0; i < g_num_wl_layers; ++i) {
+            if (g_wl_layers[i].layer == ZWLR_LAYER_OVERLAY) {
+                wl_server_send_pointer_button(g_wl_server, g_wl_layers[i].client_fd,
+                                              g_wl_layers[i].surface_id, 0x110u, 1u, -1, -1);
+            }
         }
     }
     return false;

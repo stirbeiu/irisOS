@@ -1058,68 +1058,82 @@ void render_boot_splash_ex(uint32_t stage, uint32_t stage_alpha) {
     const int32_t start_x   = ((int32_t)g_fb_width / 2) - (2 * spacing) - (icon_size / 2);
     const int32_t icon_y    = ((int32_t)g_fb_height / 2) + 28;
 
-    /* Fast-path 60 FPS partial update when only the active stage icon's fade-in alpha changes */
+    /* Fast-path 60 FPS partial update: animate active stage icon + light sweep across "irisOS" */
     if (stage == g_last_full_boot_stage && stage >= 1u && stage <= 5u) {
         uint32_t idx = stage - 1u;
         int32_t ix = start_x + (int32_t)(idx * (uint32_t)spacing);
         fill_rect_pixman(g_backbuf_surface, ix, icon_y, (uint32_t)icon_size, (uint32_t)icon_size,
                          0xFF000000u);
         uint32_t inv = 256u - stage_alpha;
-        uint32_t r = (0x4Au * inv + 0x00u * stage_alpha) >> 8;
-        uint32_t g = (0x52u * inv + 0x78u * stage_alpha) >> 8;
-        uint32_t b = (0x5Eu * inv + 0xD7u * stage_alpha) >> 8;
+        uint32_t r = (0x3Au * inv + 0xFFu * stage_alpha) >> 8;
+        uint32_t g = (0x40u * inv + 0xFFu * stage_alpha) >> 8;
+        uint32_t b = (0x4Bu * inv + 0xFFu * stage_alpha) >> 8;
         uint32_t col = 0xFF000000u | (r << 16) | (g << 8) | b;
         draw_material_icon(g_backbuf_pixels, g_fb_width, g_fb_height,
                            ix, icon_y, (uint32_t)icon_size, k_boot_icons[idx], col);
+
+        /* Light sweep shimmer across "irisOS" wordmark */
+        const char* wordmark = "irisOS";
+        int32_t wm_w = measure_text_ft_ex(FONT_FAMILY_INTER_DISPLAY, FONT_WEIGHT_LIGHT, false, 56, wordmark);
+        int32_t wm_x = ((int32_t)g_fb_width - wm_w) / 2;
+        int32_t wm_y = ((int32_t)g_fb_height / 2) - 84;
+        fill_rect_pixman(g_backbuf_surface, wm_x - 4, wm_y - 4, (uint32_t)wm_w + 8, 72u, 0xFF000000u);
+        draw_text_ft_ex(g_backbuf_pixels, g_fb_width, g_fb_height, wm_x, wm_y,
+                        56, FONT_FAMILY_INTER_DISPLAY, FONT_WEIGHT_LIGHT, false,
+                        wordmark, 0xFF8C94A0u);
+        int32_t sweep_x = wm_x - 30 + (int32_t)(((stage_alpha * (uint32_t)(wm_w + 60)) >> 8));
+        for (int32_t row = wm_y; row < wm_y + 68 && row < (int32_t)g_fb_height; ++row) {
+            if (row < 0) continue;
+            uint32_t* dst = g_backbuf_pixels + (size_t)row * g_fb_width;
+            for (int32_t col_x = wm_x; col_x < wm_x + wm_w && col_x < (int32_t)g_fb_width; ++col_x) {
+                uint32_t p = dst[col_x];
+                uint32_t pr = (p >> 16) & 0xFFu;
+                if (pr == 0) continue;
+                int32_t dist = col_x - sweep_x;
+                if (dist < 0) dist = -dist;
+                if (dist < 42) {
+                    uint32_t boost = (uint32_t)((42 - dist) * 140) / 42u;
+                    uint32_t nr = pr + boost; if (nr > 255u) nr = 255u;
+                    uint32_t ng = ((p >> 8) & 0xFFu) + boost; if (ng > 255u) ng = 255u;
+                    uint32_t nb = (p & 0xFFu) + boost; if (nb > 255u) nb = 255u;
+                    dst[col_x] = 0xFF000000u | (nr << 16) | (ng << 8) | nb;
+                }
+            }
+        }
+        update_screen(wm_x - 4, wm_y - 4, (uint32_t)wm_w + 8, 72u);
         update_screen(ix, icon_y, (uint32_t)icon_size, (uint32_t)icon_size);
         return;
     }
 
     g_last_full_boot_stage = stage;
 
-    /* 1. Pure black full-screen boot backdrop (no flashbang!) */
+    /* 1. Pure black full-screen boot backdrop */
     fill_rect_pixman(g_backbuf_surface, 0, 0, g_fb_width, g_fb_height, 0xFF000000u);
 
-    /* 2. Clean Open Sans Light white wordmark */
+    /* 2. Clean Open Sans Light wordmark (light sweep animates across it) */
     const char* wordmark = "irisOS";
     int32_t wm_w = measure_text_ft_ex(FONT_FAMILY_INTER_DISPLAY, FONT_WEIGHT_LIGHT, false, 56, wordmark);
     draw_text_ft_ex(g_backbuf_pixels, g_fb_width, g_fb_height,
                     ((int32_t)g_fb_width - wm_w) / 2, ((int32_t)g_fb_height / 2) - 84,
                     56, FONT_FAMILY_INTER_DISPLAY, FONT_WEIGHT_LIGHT, false,
-                    wordmark, 0xFFFFFFFFu);
+                    wordmark, 0xFF8C94A0u);
 
-    /* 3. 5 Material Icons transitioning from dim slate to Metro Cobalt */
+    /* 3. 5 Minimal Material Icons (dim slate -> crisp white, no verbose bottom text) */
     for (uint32_t i = 0; i < 5; i++) {
-        uint32_t col = 0xFF4A525Eu;
+        uint32_t col = 0xFF3A404Bu;
         if (stage > 0 && i + 1u < stage) {
-            col = 0xFF0078D7u;
+            col = 0xFFFFFFFFu;
         } else if (stage > 0 && i + 1u == stage) {
             uint32_t inv = 256u - stage_alpha;
-            uint32_t r = (0x4Au * inv + 0x00u * stage_alpha) >> 8;
-            uint32_t g = (0x52u * inv + 0x78u * stage_alpha) >> 8;
-            uint32_t b = (0x5Eu * inv + 0xD7u * stage_alpha) >> 8;
+            uint32_t r = (0x3Au * inv + 0xFFu * stage_alpha) >> 8;
+            uint32_t g = (0x40u * inv + 0xFFu * stage_alpha) >> 8;
+            uint32_t b = (0x4Bu * inv + 0xFFu * stage_alpha) >> 8;
             col = 0xFF000000u | (r << 16) | (g << 8) | b;
         }
         draw_material_icon(g_backbuf_pixels, g_fb_width, g_fb_height,
                            start_x + (int32_t)(i * (uint32_t)spacing), icon_y,
                            (uint32_t)icon_size, k_boot_icons[i], col);
     }
-
-    /* 4. Current boot stage caption in Open Sans Light 13px */
-    static const char* const k_boot_stage_labels[6] = {
-        "Starting Display Server...",
-        "Initializing VirtIO GPU & Display...",
-        "Starting Input & Terminal Services...",
-        "Probing VirtIO Block Storage...",
-        "Unlocking Encrypted Volume & Mounting Filesystem...",
-        "Preparing Sign-In..."
-    };
-    const char* status_lbl = k_boot_stage_labels[(stage <= 5u) ? stage : 5u];
-    int32_t lbl_w = measure_text_ft_ex(FONT_FAMILY_INTER_DISPLAY, FONT_WEIGHT_LIGHT, false, 13, status_lbl);
-    draw_text_ft_ex(g_backbuf_pixels, g_fb_width, g_fb_height,
-                    ((int32_t)g_fb_width - lbl_w) / 2, icon_y + 52,
-                    13, FONT_FAMILY_INTER_DISPLAY, FONT_WEIGHT_LIGHT, false,
-                    status_lbl, 0xFF9AA3B2u);
 
     update_screen(0, 0, g_fb_width, g_fb_height);
 }

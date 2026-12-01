@@ -2207,53 +2207,73 @@ __attribute__((noreturn)) void _start(void* start_arg, void* vdso_base) {
                                 safe_username[3] = 'i'; safe_username[4] = 'n'; safe_username[5] = '\0';
                             }
 
-                            if (proc_session_term != ZX_HANDLE_INVALID) {
-                                stop_process_gracefully("terminal", &proc_session_term, NULL, true);
-                            }
-                            kill_and_wait_job(&session_job);
-
-                            session_is_guest = is_guest;
-                            iris_memset(session_username, 0, sizeof(session_username));
-                            iris_memcpy(session_username, safe_username, sizeof(session_username));
-
-                            if (g_zx_job_create && g_job_apps != ZX_HANDLE_INVALID) {
-                                zx_status_t jst = g_zx_job_create(g_job_apps, 0, &session_job);
-                                if (jst != ZX_OK) session_job = ZX_HANDLE_INVALID;
-                            }
-                            zx_handle_t term_job = (session_job != ZX_HANDLE_INVALID) ? session_job : g_job_apps;
-
-                            if (has_display && pty_client != ZX_HANDLE_INVALID &&
-                                (opt_comp_cli != ZX_HANDLE_INVALID || comp_client != ZX_HANDLE_INVALID)) {
+                            bool resuming_same_user = (session_job != ZX_HANDLE_INVALID &&
+                                                       session_is_guest == is_guest &&
+                                                       session_username[0] != '\0' &&
+                                                       iris_strcmp(session_username, safe_username) == 0);
+                            if (resuming_same_user) {
                                 if (opt_comp_cli != ZX_HANDLE_INVALID) {
                                     g_zx_handle_close(opt_comp_cli);
                                 }
-                                /* Spawn standalone Wayland desktop shell (/System/Bin/shell) without
-                                 * calling back into displayd (shell connects via /tmp/wayland-0).
-                                 * Terminal is no longer auto-launched on login; users open it from Apps. */
-                                {
-                                    zx_handle_t sh_fs  = request_fs_client_channel(fshost_client);
-                                    zx_handle_t sh_net = request_net_client_channel(net_client);
-                                    zx_handle_t sh_sys = create_sys_ctrl_client();
-                                    spawn_handle_t sh_hnds[3];
-                                    size_t num_sh_hnds = 0;
-                                    if (sh_fs  != ZX_HANDLE_INVALID) sh_hnds[num_sh_hnds++] = (spawn_handle_t){ sh_fs,  PA_HND(PA_NS_DIR, 0) };
-                                    if (sh_sys != ZX_HANDLE_INVALID) sh_hnds[num_sh_hnds++] = (spawn_handle_t){ sh_sys, PA_HND(PA_USER2, 1) };
-                                    if (sh_net != ZX_HANDLE_INVALID) sh_hnds[num_sh_hnds++] = (spawn_handle_t){ sh_net, PA_HND(PA_USER2, 2) };
-                                    const char* sh_argv[2] = { "shell", NULL };
-                                    zx_handle_t spawned_shell = ZX_HANDLE_INVALID;
-                                    zx_status_t sst = spawn_vfs_binary(term_job, fshost_client, "shell", "/System/Bin/shell",
-                                                                       1, sh_argv, sh_hnds, num_sh_hnds, &spawned_shell);
-                                    if (sst == ZX_OK) {
-                                        track_session_app(spawned_shell, "Desktop Shell", "/System/Bin/shell");
-                                        log_status(STATUS_OKAY, "init", "Started standalone Wayland shell (user=%s).",
-                                                   session_is_guest ? "guest" : session_username);
-                                    } else {
-                                        if (spawned_shell != ZX_HANDLE_INVALID) g_zx_handle_close(spawned_shell);
-                                        log_status(STATUS_WARN, "init", "Standalone /System/Bin/shell unavailable (status=%d).", sst);
-                                    }
+                                log_status(STATUS_OKAY, "init", "Resumed existing session (user=%s).",
+                                           session_is_guest ? "guest" : session_username);
+                            } else {
+                                if (proc_session_term != ZX_HANDLE_INVALID) {
+                                    stop_process_gracefully("terminal", &proc_session_term, NULL, true);
                                 }
-                            } else if (opt_comp_cli != ZX_HANDLE_INVALID) {
-                                g_zx_handle_close(opt_comp_cli);
+                                kill_and_wait_job(&session_job);
+
+                                session_is_guest = is_guest;
+                                iris_memset(session_username, 0, sizeof(session_username));
+                                iris_memcpy(session_username, safe_username, sizeof(session_username));
+
+                                if (g_zx_job_create && g_job_apps != ZX_HANDLE_INVALID) {
+                                    zx_status_t jst = g_zx_job_create(g_job_apps, 0, &session_job);
+                                    if (jst != ZX_OK) session_job = ZX_HANDLE_INVALID;
+                                }
+                                zx_handle_t term_job = (session_job != ZX_HANDLE_INVALID) ? session_job : g_job_apps;
+
+                                if (has_display && pty_client != ZX_HANDLE_INVALID &&
+                                    (opt_comp_cli != ZX_HANDLE_INVALID || comp_client != ZX_HANDLE_INVALID)) {
+                                    if (opt_comp_cli != ZX_HANDLE_INVALID) {
+                                        g_zx_handle_close(opt_comp_cli);
+                                    }
+                                    /* Spawn standalone Wayland desktop shell (/System/Bin/shell) with
+                                     * per-user isolation arguments (--guest or --user <username>). */
+                                    {
+                                        zx_handle_t sh_fs  = request_fs_client_channel(fshost_client);
+                                        zx_handle_t sh_net = request_net_client_channel(net_client);
+                                        zx_handle_t sh_sys = create_sys_ctrl_client();
+                                        spawn_handle_t sh_hnds[3];
+                                        size_t num_sh_hnds = 0;
+                                        if (sh_fs  != ZX_HANDLE_INVALID) sh_hnds[num_sh_hnds++] = (spawn_handle_t){ sh_fs,  PA_HND(PA_NS_DIR, 0) };
+                                        if (sh_sys != ZX_HANDLE_INVALID) sh_hnds[num_sh_hnds++] = (spawn_handle_t){ sh_sys, PA_HND(PA_USER2, 1) };
+                                        if (sh_net != ZX_HANDLE_INVALID) sh_hnds[num_sh_hnds++] = (spawn_handle_t){ sh_net, PA_HND(PA_USER2, 2) };
+                                        const char* sh_argv[4];
+                                        int sh_argc = 0;
+                                        sh_argv[sh_argc++] = "shell";
+                                        if (session_is_guest) {
+                                            sh_argv[sh_argc++] = "--guest";
+                                        } else {
+                                            sh_argv[sh_argc++] = "--user";
+                                            sh_argv[sh_argc++] = session_username;
+                                        }
+                                        sh_argv[sh_argc] = NULL;
+                                        zx_handle_t spawned_shell = ZX_HANDLE_INVALID;
+                                        zx_status_t sst = spawn_vfs_binary(term_job, fshost_client, "shell", "/System/Bin/shell",
+                                                                           sh_argc, sh_argv, sh_hnds, num_sh_hnds, &spawned_shell);
+                                        if (sst == ZX_OK) {
+                                            track_session_app(spawned_shell, "Desktop Shell", "/System/Bin/shell");
+                                            log_status(STATUS_OKAY, "init", "Started standalone Wayland shell (user=%s).",
+                                                       session_is_guest ? "guest" : session_username);
+                                        } else {
+                                            if (spawned_shell != ZX_HANDLE_INVALID) g_zx_handle_close(spawned_shell);
+                                            log_status(STATUS_WARN, "init", "Standalone /System/Bin/shell unavailable (status=%d).", sst);
+                                        }
+                                    }
+                                } else if (opt_comp_cli != ZX_HANDLE_INVALID) {
+                                    g_zx_handle_close(opt_comp_cli);
+                                }
                             }
                             iris_msg_hdr_t rep;
                             iris_msg_hdr_init_reply(&rep, req, ZX_OK, 0);
@@ -2439,6 +2459,23 @@ __attribute__((noreturn)) void _start(void* start_arg, void* vdso_base) {
                             g_zx_channel_write(active_srv, 0, rep_buf,
                                                (uint32_t)(sizeof(iris_msg_hdr_t) + sizeof(iris_sys_cpu_stats_t)),
                                                NULL, 0);
+                        } else if (req->opcode == IRIS_SYS_OP_SWITCH_USER) {
+                            for (uint32_t hi = 0; hi < ah && hi < 4u; ++hi) {
+                                if (in_hnds[hi] != ZX_HANDLE_INVALID) g_zx_handle_close(in_hnds[hi]);
+                                in_hnds[hi] = ZX_HANDLE_INVALID;
+                            }
+                            ah = 0;
+                            /* Keep current session_job & apps alive while showing login screen */
+                            if (comp_client != ZX_HANDLE_INVALID && g_zx_channel_write) {
+                                iris_msg_hdr_t lreq;
+                                iris_msg_hdr_init(&lreq, IRIS_PROTO_COMPOSITOR, IRIS_COMPOSITOR_OP_SHOW_LOGIN, 0x7101u, 0);
+                                g_zx_channel_write(comp_client, 0, &lreq, sizeof(lreq), NULL, 0);
+                            }
+                            log_status(STATUS_INFO, "init", "Switched to login screen (keeping user=%s signed in).",
+                                       session_is_guest ? "guest" : (session_username[0] ? session_username : "none"));
+                            iris_msg_hdr_t rep;
+                            iris_msg_hdr_init_reply(&rep, req, ZX_OK, 0);
+                            g_zx_channel_write(active_srv, 0, &rep, sizeof(rep), NULL, 0);
                         } else if (req->opcode == IRIS_SYS_OP_SESSION_LOGOUT) {
                             for (uint32_t hi = 0; hi < ah && hi < 4u; ++hi) {
                                 if (in_hnds[hi] != ZX_HANDLE_INVALID) g_zx_handle_close(in_hnds[hi]);
