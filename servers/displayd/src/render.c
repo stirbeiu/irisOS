@@ -587,7 +587,7 @@ zx_status_t connect_to_virtio_gpu(void) {
                                        &fb_vmo, 1, &act_handles,
                                        ZX_TIME_INFINITE);
     if (st != ZX_OK || resp_hdr.status != ZX_OK || fb_vmo == ZX_HANDLE_INVALID) {
-        log_status(STATUS_FAIL, "iris_compositor", "Failed to query virtio_gpu scanout info (st=%d, resp=%d).",
+        log_status(STATUS_FAIL, "displayd", "Failed to query virtio_gpu scanout info (st=%d, resp=%d).",
                    st, resp_hdr.status);
         return (st != ZX_OK) ? st : resp_hdr.status;
     }
@@ -602,7 +602,7 @@ zx_status_t connect_to_virtio_gpu(void) {
                      ZX_VM_PERM_READ | ZX_VM_PERM_WRITE,
                      0, g_fb_vmo, 0, g_fb_size, &g_fb_vaddr);
     if (st != ZX_OK || g_fb_vaddr == 0) {
-        log_status(STATUS_FAIL, "iris_compositor", "zx_vmar_map for scanout VMO failed (%d).", st);
+        log_status(STATUS_FAIL, "displayd", "zx_vmar_map for scanout VMO failed (%d).", st);
         zx_handle_close(g_fb_vmo);
         g_fb_vmo = ZX_HANDLE_INVALID;
         return st;
@@ -628,7 +628,7 @@ zx_status_t connect_to_virtio_gpu(void) {
         return ZX_ERR_NO_MEMORY;
     }
 
-    log_status(STATUS_OKAY, "iris_compositor", "Connected to virtio_gpu scanout (%ux%u, pitch %u, mapped shared VMO).",
+    log_status(STATUS_OKAY, "displayd", "Connected to virtio_gpu scanout (%ux%u, pitch %u, mapped shared VMO).",
                g_fb_width, g_fb_height, g_fb_pitch);
 
     /* Query unified GPU driver capabilities via IRIS_GPU_OP_GET_CAPS */
@@ -640,7 +640,7 @@ zx_status_t connect_to_virtio_gpu(void) {
                           &resp_hdr, &caps, sizeof(caps), &act_bytes,
                           NULL, 0, NULL, ZX_TIME_INFINITE) == ZX_OK &&
         resp_hdr.status == ZX_OK && act_bytes >= sizeof(caps)) {
-        log_status(STATUS_OKAY, "iris_compositor", "GPU ABI v%u backend='%s' caps=0x%x cursor=%ux%u.",
+        log_status(STATUS_OKAY, "displayd", "GPU ABI v%u backend='%s' caps=0x%x cursor=%ux%u.",
                    caps.abi_version, caps.driver_name, caps.caps, caps.cursor_width, caps.cursor_height);
     }
     return ZX_OK;
@@ -2165,7 +2165,7 @@ void update_screen(int32_t dmg_x, int32_t dmg_y, uint32_t dmg_w, uint32_t dmg_h)
                 g_cursor_visible   = true;
                 g_last_cursor_x    = g_cursor_x;
                 g_last_cursor_y    = g_cursor_y;
-                log_status(STATUS_OKAY, "iris_compositor", "Hardware cursor plane active (cursorq).");
+                log_status(STATUS_OKAY, "displayd", "Hardware cursor plane active (cursorq).");
             }
         }
         if (g_hw_cursor_active) {

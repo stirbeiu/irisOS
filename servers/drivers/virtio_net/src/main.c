@@ -75,27 +75,7 @@ _Static_assert(sizeof(virtio_net_hdr_v1_t) == 12, "virtio_net_hdr_v1_t must be 1
  * Logging Helper
  * ============================================================================== */
 
-typedef enum {
-    STATUS_OKAY = 0,
-    STATUS_FAIL = 1,
-    STATUS_WARN = 2
-} log_level_t;
-
-static void log_status(log_level_t lvl, const char* tag, const char* fmt, ...) {
-    char msg[256];
-    va_list ap;
-    va_start(ap, fmt);
-    vsnprintf(msg, sizeof(msg), fmt, ap);
-    va_end(ap);
-
-    const char* prefix = (lvl == STATUS_OKAY) ? "[ OKAY ]" :
-                         (lvl == STATUS_WARN) ? "[ WARN ]" : "[ FAIL ]";
-    char out[320];
-    int n = snprintf(out, sizeof(out), "%s %s - %s\n", prefix, tag, msg);
-    if (n > 0) {
-        zx_debug_write(out, (size_t)n);
-    }
-}
+#include <iris/log.h>
 
 static inline uint64_t align_page(uint64_t sz) {
     return (sz + 4095ULL) & ~4095ULL;

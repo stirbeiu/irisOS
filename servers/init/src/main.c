@@ -712,6 +712,8 @@ static void log_proc_exit(zx_handle_t proc, zx_koid_t known_pid, const char* pat
     }
 }
 
+static zx_handle_t create_sys_ctrl_client(void);
+
 static zx_status_t spawn_bootfs_binary(zx_handle_t job, const char* name, const char* path,
                                        int argc, const char* argv[],
                                        const spawn_handle_t* extra, size_t num_extra,
@@ -725,8 +727,23 @@ static zx_status_t spawn_bootfs_binary(zx_handle_t job, const char* name, const 
         close_spawn_handles(extra, num_extra);
         return ZX_ERR_NOT_FOUND;
     }
+
+    spawn_handle_t merged[16];
+    size_t n_merged = 0;
+    bool has_sys_ch = false;
+    for (size_t i = 0; i < num_extra && n_merged < 15; ++i) {
+        merged[n_merged++] = extra[i];
+        if (extra[i].info == PA_HND(PA_USER2, 1)) has_sys_ch = true;
+    }
+    if (!has_sys_ch && n_merged < 16) {
+        zx_handle_t sys_cli = create_sys_ctrl_client();
+        if (sys_cli != ZX_HANDLE_INVALID) {
+            merged[n_merged++] = (spawn_handle_t){ sys_cli, PA_HND(PA_USER2, 1) };
+        }
+    }
+
     zx_handle_t p = ZX_HANDLE_INVALID;
-    zx_status_t st = spawn_process_from_elf(job, name, g_bootfs_data + file_off, (size_t)file_len, argc, argv, extra, num_extra, &p);
+    zx_status_t st = spawn_process_from_elf(job, name, g_bootfs_data + file_off, (size_t)file_len, argc, argv, merged, n_merged, &p);
     if (st == ZX_OK) {
         log_proc_spawn(p, path, argc, argv);
         if (out_proc) {
@@ -1178,7 +1195,7 @@ static void init_hardware_rtc(void) {
 #if defined(__x86_64__)
     if (!g_zx_ioports_request || !g_zx_clock_adjust || g_root_resource == ZX_HANDLE_INVALID) return;
     if (g_zx_ioports_request(g_root_resource, 0x70, 2) != ZX_OK) {
-        log_status(STATUS_WARN, "iris_init", "Failed to request RTC I/O ports 0x70-0x71; using fallback UTC epoch.");
+        log_status(STATUS_WARN, "init", "Failed to request RTC I/O ports 0x70-0x71; using fallback UTC epoch.");
         uint64_t fallback_epoch = 1704067200ULL; /* 2024-01-01 00:00:00 UTC */
         zx_time_t monotonic = g_zx_clock_get_monotonic ? g_zx_clock_get_monotonic() : 0;
         int64_t offset = (int64_t)(fallback_epoch * 1000000000ULL) - (int64_t)monotonic;
@@ -1249,7 +1266,7 @@ static void init_hardware_rtc(void) {
 
     /* Validate sanity of decoded values; fallback to baseline if corrupted */
     if (sec > 59 || min > 59 || hour > 23 || mon < 1 || mon > 12 || day < 1 || day > 31 || full_year > 2100) {
-        log_status(STATUS_WARN, "iris_init", "Corrupt CMOS RTC values (%04u-%02u-%02u %02u:%02u:%02u); using fallback.",
+        log_status(STATUS_WARN, "init", "Corrupt CMOS RTC values (%04u-%02u-%02u %02u:%02u:%02u); using fallback.",
                    full_year, mon, day, hour, min, sec);
         epoch_sec = 1704067200ULL;
     }
@@ -1257,7 +1274,7 @@ static void init_hardware_rtc(void) {
     zx_time_t monotonic = g_zx_clock_get_monotonic ? g_zx_clock_get_monotonic() : 0;
     int64_t offset = (int64_t)(epoch_sec * 1000000000ULL) - (int64_t)monotonic;
     g_zx_clock_adjust(g_root_resource, ZX_CLOCK_UTC, offset);
-    log_status(STATUS_OKAY, "iris_init", "Synchronized hardware RTC clock (UTC %04u-%02u-%02u %02u:%02u:%02u).",
+    log_status(STATUS_OKAY, "init", "Synchronized hardware RTC clock (UTC %04u-%02u-%02u %02u:%02u:%02u).",
                full_year, mon, day, hour, min, sec);
 #elif defined(__aarch64__)
     if (!g_zx_vmo_create_physical || !g_zx_vmar_map || !g_zx_vmar_unmap || !g_zx_clock_adjust ||
@@ -1276,24 +1293,24 @@ static void init_hardware_rtc(void) {
             epoch_sec = *(volatile const uint32_t*)(rtc_va + 0x00);
             g_zx_vmar_unmap(g_vmar_root_self, rtc_va, 4096);
         } else {
-            log_status(STATUS_WARN, "iris_init", "Failed to map PL031 RTC MMIO (st=%d); using fallback UTC epoch.", st);
+            log_status(STATUS_WARN, "init", "Failed to map PL031 RTC MMIO (st=%d); using fallback UTC epoch.", st);
         }
         g_zx_handle_close(rtc_vmo);
     } else {
-        log_status(STATUS_WARN, "iris_init", "Failed to create physical VMO for PL031 RTC (st=%d); using fallback UTC epoch.", st);
+        log_status(STATUS_WARN, "init", "Failed to create physical VMO for PL031 RTC (st=%d); using fallback UTC epoch.", st);
     }
 
     if (epoch_sec == 0) {
         /* Baseline fallback: 2024-01-01 00:00:00 UTC (1704067200) */
         epoch_sec = 1704067200u;
-        log_status(STATUS_WARN, "iris_init", "Defaulting hardware clock to baseline UTC epoch %u.", epoch_sec);
+        log_status(STATUS_WARN, "init", "Defaulting hardware clock to baseline UTC epoch %u.", epoch_sec);
     }
 
     zx_time_t monotonic = g_zx_clock_get_monotonic ? g_zx_clock_get_monotonic() : 0;
     int64_t offset = (int64_t)((uint64_t)epoch_sec * 1000000000ULL) - (int64_t)monotonic;
     g_zx_clock_adjust(g_root_resource, ZX_CLOCK_UTC, offset);
     if (epoch_sec != 1704067200u) {
-        log_status(STATUS_OKAY, "iris_init", "Synchronized PL031 hardware RTC clock (UTC epoch %u).", epoch_sec);
+        log_status(STATUS_OKAY, "init", "Synchronized PL031 hardware RTC clock (UTC epoch %u).", epoch_sec);
     }
 #endif
 }
@@ -1395,7 +1412,7 @@ static void stop_process_gracefully(const char* name, zx_handle_t* proc, zx_hand
         }
         g_zx_handle_close(*proc);
         *proc = ZX_HANDLE_INVALID;
-        log_status(STATUS_OKAY, "iris_init", "Stopped %s cleanly.", name);
+        log_status(STATUS_OKAY, "init", "Stopped %s cleanly.", name);
     }
 }
 
@@ -1721,30 +1738,30 @@ __attribute__((noreturn)) void _start(void* start_arg, void* vdso_base) {
         log_line(node_line);
 
         /* 1. Extract root capabilities from userboot */
-        if (g_root_resource != ZX_HANDLE_INVALID) log_status(STATUS_OKAY, "iris_init", "Extracted Root Resource capability.");
-        if (g_bootfs_vmo != ZX_HANDLE_INVALID)    log_status(STATUS_OKAY, "iris_init", "Extracted BOOTFS VMO capability.");
+        if (g_root_resource != ZX_HANDLE_INVALID) log_status(STATUS_OKAY, "init", "Extracted Root Resource capability.");
+        if (g_bootfs_vmo != ZX_HANDLE_INVALID)    log_status(STATUS_OKAY, "init", "Extracted BOOTFS VMO capability.");
         if (g_root_job != ZX_HANDLE_INVALID) {
-            log_status(STATUS_OKAY, "iris_init", "Extracted Root Job capability.");
+            log_status(STATUS_OKAY, "init", "Extracted Root Job capability.");
             if (g_zx_job_create != NULL) {
                 zx_status_t sjd = g_zx_job_create(g_root_job, 0, &g_job_drivers);
                 if (sjd == ZX_OK) {
-                    log_status(STATUS_OKAY, "iris_init", "Created sandboxed Drivers Job.");
+                    log_status(STATUS_OKAY, "init", "Created sandboxed Drivers Job.");
                 } else {
-                    log_status(STATUS_FAIL, "iris_init", "Failed to create Drivers Job (%d).", sjd);
+                    log_status(STATUS_FAIL, "init", "Failed to create Drivers Job (%d).", sjd);
                     g_job_drivers = g_root_job;
                 }
                 zx_status_t sjs = g_zx_job_create(g_root_job, 0, &g_job_servers);
                 if (sjs == ZX_OK) {
-                    log_status(STATUS_OKAY, "iris_init", "Created sandboxed System Servers Job.");
+                    log_status(STATUS_OKAY, "init", "Created sandboxed System Servers Job.");
                 } else {
-                    log_status(STATUS_FAIL, "iris_init", "Failed to create System Servers Job (%d).", sjs);
+                    log_status(STATUS_FAIL, "init", "Failed to create System Servers Job (%d).", sjs);
                     g_job_servers = g_root_job;
                 }
                 zx_status_t sja = g_zx_job_create(g_root_job, 0, &g_job_apps);
                 if (sja == ZX_OK) {
-                    log_status(STATUS_OKAY, "iris_init", "Created sandboxed Applications Job.");
+                    log_status(STATUS_OKAY, "init", "Created sandboxed Applications Job.");
                 } else {
-                    log_status(STATUS_FAIL, "iris_init", "Failed to create Applications Job (%d).", sja);
+                    log_status(STATUS_FAIL, "init", "Failed to create Applications Job (%d).", sja);
                     g_job_apps = g_root_job;
                 }
             } else {
@@ -1753,9 +1770,9 @@ __attribute__((noreturn)) void _start(void* start_arg, void* vdso_base) {
                 g_job_apps    = g_root_job;
             }
         }
-        if (g_vdso_vmo != ZX_HANDLE_INVALID)      log_status(STATUS_OKAY, "iris_init", "Extracted vDSO VMO capability.");
-        if (g_vmar_root_self != ZX_HANDLE_INVALID)log_status(STATUS_OKAY, "iris_init", "Extracted Root VMAR capability.");
-        log_status(STATUS_OKAY, "iris_init", "Parsed kernel cmdline (iris.mode=\"%s\", iris.slot=\"%s\").",
+        if (g_vdso_vmo != ZX_HANDLE_INVALID)      log_status(STATUS_OKAY, "init", "Extracted vDSO VMO capability.");
+        if (g_vmar_root_self != ZX_HANDLE_INVALID)log_status(STATUS_OKAY, "init", "Extracted Root VMAR capability.");
+        log_status(STATUS_OKAY, "init", "Parsed kernel cmdline (iris.mode=\"%s\", iris.slot=\"%s\").",
                    g_iris_mode, g_iris_slot);
 
         /* Map BOOTFS VMO */
@@ -1771,45 +1788,45 @@ __attribute__((noreturn)) void _start(void* start_arg, void* vdso_base) {
             st = g_zx_vmar_map(g_vmar_root_self, ZX_VM_PERM_READ | ZX_VM_PERM_WRITE | ZX_VM_MAP_RANGE, 0, ecam_vmo, 0, PCI_ECAM_SIZE_16_BUSES, &ecam_va);
             g_zx_handle_close(ecam_vmo);
         }
-        if (st == ZX_OK) log_status(STATUS_OKAY, "iris_init", "Mapped PCIe ECAM configuration space (base 0x%016llx).", (unsigned long long)ecam_phys);
-        else log_status(STATUS_FAIL, "iris_init", "Failed to map PCIe ECAM configuration space.");
+        if (st == ZX_OK) log_status(STATUS_OKAY, "init", "Mapped PCIe ECAM configuration space (base 0x%016llx).", (unsigned long long)ecam_phys);
+        else log_status(STATUS_FAIL, "init", "Failed to map PCIe ECAM configuration space.");
 
         virtio_pci_dev_t blk_dev; iris_memset(&blk_dev, 0, sizeof(blk_dev));
         if (pci_find_virtio_device(ecam_va, 16, 0, &blk_dev)) {
-            log_status(STATUS_OKAY, "iris_init", "Discovered VirtIO Block Device at PCI %02x:%02x.%x.", blk_dev.bus, blk_dev.dev, blk_dev.func);
+            log_status(STATUS_OKAY, "init", "Discovered VirtIO Block Device at PCI %02x:%02x.%x.", blk_dev.bus, blk_dev.dev, blk_dev.func);
         } else {
-            log_status(STATUS_FAIL, "iris_init", "No VirtIO Block Device discovered on PCIe bus.");
+            log_status(STATUS_FAIL, "init", "No VirtIO Block Device discovered on PCIe bus.");
         }
 
         virtio_pci_dev_t input_dev; iris_memset(&input_dev, 0, sizeof(input_dev));
         if (pci_find_virtio_device_nth(ecam_va, 16, VIRTIO_DEV_ID_INPUT, 0, &input_dev)) {
-            log_status(STATUS_OKAY, "iris_init", "Discovered VirtIO Input Device #0 at PCI %02x:%02x.%x.", input_dev.bus, input_dev.dev, input_dev.func);
+            log_status(STATUS_OKAY, "init", "Discovered VirtIO Input Device #0 at PCI %02x:%02x.%x.", input_dev.bus, input_dev.dev, input_dev.func);
         } else {
-            log_status(STATUS_WARN, "iris_init", "VirtIO Input Device not detected, using UART fallback.");
+            log_status(STATUS_WARN, "init", "VirtIO Input Device not detected, using UART fallback.");
         }
 
         virtio_pci_dev_t tablet_dev; iris_memset(&tablet_dev, 0, sizeof(tablet_dev));
         if (pci_find_virtio_device_nth(ecam_va, 16, VIRTIO_DEV_ID_INPUT, 1, &tablet_dev)) {
-            log_status(STATUS_OKAY, "iris_init", "Discovered VirtIO Tablet Device #1 at PCI %02x:%02x.%x.", tablet_dev.bus, tablet_dev.dev, tablet_dev.func);
+            log_status(STATUS_OKAY, "init", "Discovered VirtIO Tablet Device #1 at PCI %02x:%02x.%x.", tablet_dev.bus, tablet_dev.dev, tablet_dev.func);
         }
 
         virtio_pci_dev_t gpu_dev; iris_memset(&gpu_dev, 0, sizeof(gpu_dev));
         bool has_gpu = pci_find_virtio_device(ecam_va, 16, VIRTIO_DEV_ID_GPU, &gpu_dev);
         if (has_gpu) {
-            log_status(STATUS_OKAY, "iris_init", "Discovered VirtIO GPU Device at PCI %02x:%02x.%x (Device: 0x%04x, IRQ: %u).",
+            log_status(STATUS_OKAY, "init", "Discovered VirtIO GPU Device at PCI %02x:%02x.%x (Device: 0x%04x, IRQ: %u).",
                        gpu_dev.bus, gpu_dev.dev, gpu_dev.func, gpu_dev.device_id, gpu_dev.irq_line);
         } else {
-            log_status(STATUS_WARN, "iris_init", "VirtIO GPU Device not detected on PCIe bus.");
+            log_status(STATUS_WARN, "init", "VirtIO GPU Device not detected on PCIe bus.");
         }
 
         virtio_pci_dev_t net_dev; iris_memset(&net_dev, 0, sizeof(net_dev));
         bool has_net = pci_find_virtio_device(ecam_va, 16, 0x1041u, &net_dev) ||
                        pci_find_virtio_device(ecam_va, 16, 0x1000u, &net_dev);
         if (has_net) {
-            log_status(STATUS_OKAY, "iris_init", "Discovered VirtIO Network Device at PCI %02x:%02x.%x (Device: 0x%04x).",
+            log_status(STATUS_OKAY, "init", "Discovered VirtIO Network Device at PCI %02x:%02x.%x (Device: 0x%04x).",
                        net_dev.bus, net_dev.dev, net_dev.func, net_dev.device_id);
         } else {
-            log_status(STATUS_WARN, "iris_init", "VirtIO Network Device not detected; netstack will use loopback.");
+            log_status(STATUS_WARN, "init", "VirtIO Network Device not detected; netstack will use loopback.");
         }
 
         bool has_gop = false;
@@ -1818,7 +1835,7 @@ __attribute__((noreturn)) void _start(void* start_arg, void* vdso_base) {
             zx_status_t gst = g_zx_framebuffer_get_info(g_root_resource, &gop_format, &gop_width, &gop_height, &gop_stride);
             if (gst == ZX_OK && gop_width > 0 && gop_height > 0) {
                 has_gop = true;
-                log_status(STATUS_OKAY, "iris_init", "Discovered UEFI GOP Framebuffer (%ux%u, stride %u, format 0x%08x).",
+                log_status(STATUS_OKAY, "init", "Discovered UEFI GOP Framebuffer (%ux%u, stride %u, format 0x%08x).",
                            gop_width, gop_height, gop_stride, gop_format);
             }
         }
@@ -1847,7 +1864,7 @@ __attribute__((noreturn)) void _start(void* start_arg, void* vdso_base) {
             };
             spawn_bootfs_binary(g_job_servers, "iris_pty", "bin/iris_pty", 0, NULL, pty_hnds, 1, &proc_pty);
         }
-        log_status(STATUS_OKAY, "iris_init", "Spawned Pseudo-Terminal Server (bin/iris_pty).");
+        log_status(STATUS_OKAY, "init", "Spawned Pseudo-Terminal Server (bin/iris_pty).");
 
         zx_handle_t gpu_client = ZX_HANDLE_INVALID, gpu_server = ZX_HANDLE_INVALID;
         zx_handle_t proc_gpu = ZX_HANDLE_INVALID;
@@ -1876,11 +1893,11 @@ __attribute__((noreturn)) void _start(void* start_arg, void* vdso_base) {
             if (gpu_bti != ZX_HANDLE_INVALID) gpu_hnds[num_gpu_hnds++] = (spawn_handle_t){ gpu_bti, PA_HND(PA_USER1, 0) };
 
             spawn_bootfs_binary(g_job_drivers, "virtio_gpu", "bin/virtio_gpu", 0, NULL, gpu_hnds, num_gpu_hnds, &proc_gpu);
-            log_status(STATUS_OKAY, "iris_init", "Spawned VirtIO GPU Driver (bin/virtio_gpu).");
+            log_status(STATUS_OKAY, "init", "Spawned VirtIO GPU Driver (bin/virtio_gpu).");
 
             if (spawn_compositor(gpu_client, ZX_HANDLE_INVALID, sys_ctrl_cli, pty_client,
                                  true, false, &comp_client, &proc_comp) == ZX_OK) {
-                log_status(STATUS_OKAY, "iris_init", "Spawned Window Compositor (--boot-splash).");
+                log_status(STATUS_OKAY, "init", "Spawned Window Compositor (--boot-splash).");
                 send_compositor_boot_stage(comp_client, 1u, ZX_HANDLE_INVALID);
                 send_compositor_boot_stage(comp_client, 2u, ZX_HANDLE_INVALID);
             }
@@ -1895,11 +1912,11 @@ __attribute__((noreturn)) void _start(void* start_arg, void* vdso_base) {
             gop_hnds[num_gop_hnds++] = (spawn_handle_t){ root_res_gop, PA_HND(PA_RESOURCE, 0) };
 
             spawn_bootfs_binary(g_job_drivers, "gop_fb", "bin/gop_fb", 0, NULL, gop_hnds, num_gop_hnds, &proc_gpu);
-            log_status(STATUS_OKAY, "iris_init", "Spawned UEFI GOP Fallback Driver (bin/gop_fb).");
+            log_status(STATUS_OKAY, "init", "Spawned UEFI GOP Fallback Driver (bin/gop_fb).");
 
             if (spawn_compositor(gpu_client, ZX_HANDLE_INVALID, sys_ctrl_cli, pty_client,
                                  true, false, &comp_client, &proc_comp) == ZX_OK) {
-                log_status(STATUS_OKAY, "iris_init", "Spawned Window Compositor (--boot-splash) via GOP fallback.");
+                log_status(STATUS_OKAY, "init", "Spawned Window Compositor (--boot-splash) via GOP fallback.");
                 send_compositor_boot_stage(comp_client, 1u, ZX_HANDLE_INVALID);
                 send_compositor_boot_stage(comp_client, 2u, ZX_HANDLE_INVALID);
             }
@@ -1935,7 +1952,7 @@ __attribute__((noreturn)) void _start(void* start_arg, void* vdso_base) {
                                           0x000000FFFFFFF000ULL - 0x20000000ULL, "blk_mmio", 8, &blk_rsrc);
             }
             if (st != ZX_OK) {
-                log_status(STATUS_WARN, "iris_init", "Failed to create scoped MMIO resource for virtio_blk (status %d).", st);
+                log_status(STATUS_WARN, "init", "Failed to create scoped MMIO resource for virtio_blk (status %d).", st);
             }
         }
 
@@ -1951,7 +1968,7 @@ __attribute__((noreturn)) void _start(void* start_arg, void* vdso_base) {
 
         zx_handle_t proc_blk = ZX_HANDLE_INVALID;
         spawn_bootfs_binary(g_job_drivers, "virtio_blk", "bin/virtio_blk", 0, NULL, blk_hnds, num_blk_hnds, &proc_blk);
-        log_status(STATUS_OKAY, "iris_init", "Spawned VirtIO Block Driver (bin/virtio_blk).");
+        log_status(STATUS_OKAY, "init", "Spawned VirtIO Block Driver (bin/virtio_blk).");
         if (has_display) send_compositor_boot_stage(comp_client, 3u, ZX_HANDLE_INVALID);
 
         zx_handle_t blk_for_crypt = ZX_HANDLE_INVALID, blk_srv_crypt = ZX_HANDLE_INVALID;
@@ -1974,7 +1991,7 @@ __attribute__((noreturn)) void _start(void* start_arg, void* vdso_base) {
         };
         zx_handle_t proc_crypt = ZX_HANDLE_INVALID;
         spawn_bootfs_binary(g_job_servers, "iris_crypt", "bin/iris_crypt", 0, NULL, crypt_hnds, 3, &proc_crypt);
-        log_status(STATUS_OKAY, "iris_init", "Spawned Storage Encryption Daemon (bin/iris_crypt).");
+        log_status(STATUS_OKAY, "init", "Spawned Storage Encryption Daemon (bin/iris_crypt).");
 
         zx_handle_t fshost_client = ZX_HANDLE_INVALID, fshost_server = ZX_HANDLE_INVALID;
         g_zx_channel_create(0, &fshost_client, &fshost_server);
@@ -1985,7 +2002,7 @@ __attribute__((noreturn)) void _start(void* start_arg, void* vdso_base) {
         };
         zx_handle_t proc_fshost = ZX_HANDLE_INVALID;
         spawn_bootfs_binary(g_job_servers, "iris_fshost", "bin/iris_fshost", 0, NULL, fshost_hnds, 3, &proc_fshost);
-        log_status(STATUS_OKAY, "iris_init", "Spawned VFS Router & Filesystem Daemon (bin/iris_fshost).");
+        log_status(STATUS_OKAY, "init", "Spawned VFS Router & Filesystem Daemon (bin/iris_fshost).");
 
         if (has_display) {
             zx_handle_t comp_fs_ch = request_fs_client_channel(fshost_client);
@@ -1996,7 +2013,7 @@ __attribute__((noreturn)) void _start(void* start_arg, void* vdso_base) {
         /* Confirm active A/B GPT slot boot after compositor reaches login stage */
         if (fshost_client != ZX_HANDLE_INVALID) {
             if (confirm_boot_with_fshost(fshost_client) == ZX_OK) {
-                log_status(STATUS_OKAY, "iris_init", "Confirmed active A/B GPT slot '%s' (boot_successful=1).", g_iris_slot);
+                log_status(STATUS_OKAY, "init", "Confirmed active A/B GPT slot '%s' (boot_successful=1).", g_iris_slot);
             }
         }
 
@@ -2029,7 +2046,7 @@ __attribute__((noreturn)) void _start(void* start_arg, void* vdso_base) {
             }
             if (spawn_bootfs_binary(g_job_drivers, "virtio_net", "bin/virtio_net", 0, NULL,
                                     net_drv_hnds, num_net_drv_hnds, &proc_net_drv) == ZX_OK) {
-                log_status(STATUS_OKAY, "iris_init", "Spawned VirtIO-Net PCIe Driver (bin/virtio_net).");
+                log_status(STATUS_OKAY, "init", "Spawned VirtIO-Net PCIe Driver (bin/virtio_net).");
             }
         }
 
@@ -2078,12 +2095,12 @@ __attribute__((noreturn)) void _start(void* start_arg, void* vdso_base) {
                 zx_status_t sh_st = spawn_vfs_binary(g_job_apps, fshost_client, "sh", "/System/Bin/sh", 2, sh_argv,
                                                      sh_hnds, num_sh_hnds, &proc_headless_shell);
                 if (sh_st == ZX_OK) {
-                    log_status(STATUS_OKAY, "iris_init", "Spawned interactive serial console shell (/System/Bin/sh).");
+                    log_status(STATUS_OKAY, "init", "Spawned interactive serial console shell (/System/Bin/sh).");
                 } else {
-                    log_status(STATUS_FAIL, "iris_init", "Failed to spawn headless serial shell (status %d).", sh_st);
+                    log_status(STATUS_FAIL, "init", "Failed to spawn headless serial shell (status %d).", sh_st);
                 }
             } else {
-                log_status(STATUS_FAIL, "iris_init", "Cannot spawn headless shell: fshost or pty unavailable.");
+                log_status(STATUS_FAIL, "init", "Cannot spawn headless shell: fshost or pty unavailable.");
             }
         }
 
@@ -2332,6 +2349,26 @@ __attribute__((noreturn)) void _start(void* start_arg, void* vdso_base) {
                             iris_msg_hdr_t rep;
                             iris_msg_hdr_init_reply(&rep, req, kst, 0);
                             g_zx_channel_write(active_srv, 0, &rep, sizeof(rep), NULL, 0);
+                        } else if (req->opcode == IRIS_SYS_OP_LOG) {
+                            for (uint32_t hi = 0; hi < ah && hi < 4u; ++hi) {
+                                if (in_hnds[hi] != ZX_HANDLE_INVALID) g_zx_handle_close(in_hnds[hi]);
+                                in_hnds[hi] = ZX_HANDLE_INVALID;
+                            }
+                            ah = 0;
+                            if (ab >= sizeof(iris_msg_hdr_t) + sizeof(iris_sys_log_req_t)) {
+                                const iris_sys_log_req_t* lreq =
+                                    (const iris_sys_log_req_t*)(msg_buf + sizeof(iris_msg_hdr_t));
+                                char u_buf[32];
+                                char m_buf[192];
+                                iris_memset(u_buf, 0, sizeof(u_buf));
+                                iris_memset(m_buf, 0, sizeof(m_buf));
+                                for (size_t k = 0; k < sizeof(u_buf) - 1 && lreq->unit[k] != '\0'; ++k) u_buf[k] = lreq->unit[k];
+                                for (size_t k = 0; k < sizeof(m_buf) - 1 && lreq->message[k] != '\0'; ++k) m_buf[k] = lreq->message[k];
+                                const char* tag = (lreq->level == IRIS_LOG_LEVEL_FAIL) ? STATUS_FAIL :
+                                                  (lreq->level == IRIS_LOG_LEVEL_WARN) ? STATUS_WARN :
+                                                  (lreq->level == IRIS_LOG_LEVEL_INFO) ? STATUS_INFO : STATUS_OKAY;
+                                log_status(tag, u_buf[0] ? u_buf : "sys", "%s", m_buf);
+                            }
                         } else if (req->opcode == IRIS_SYS_OP_GET_MEM_STATS) {
                             for (uint32_t hi = 0; hi < ah && hi < 4u; ++hi) {
                                 if (in_hnds[hi] != ZX_HANDLE_INVALID) g_zx_handle_close(in_hnds[hi]);
@@ -2561,7 +2598,7 @@ __attribute__((noreturn)) void _start(void* start_arg, void* vdso_base) {
         }
 
         if (do_shutdown) {
-            log_status(STATUS_OKAY, "iris_init", "Initiating reverse-dependency graceful %s...",
+            log_status(STATUS_OKAY, "init", "Initiating reverse-dependency graceful %s...",
                        do_reboot ? "reboot" : "poweroff");
             if (proc_headless_shell != ZX_HANDLE_INVALID) {
                 stop_process_gracefully("sh", &proc_headless_shell, NULL, true);

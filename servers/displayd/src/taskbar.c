@@ -547,7 +547,7 @@ static void launch_or_focus_app(size_t app_idx, bool from_start_menu) {
 
     if (!app->is_running) {
         if (app->bin_path[0] != '\0') {
-            log_status(STATUS_OKAY, "iris_compositor", "Launching app '%s' (%s)...", app->id, app->bin_path);
+            log_status(STATUS_OKAY, "displayd", "Launching app '%s' (%s)...", app->id, app->bin_path);
             zx_status_t st = login_spawn_session_app(app->id, app->bin_path);
             if (st == ZX_ERR_UNAVAILABLE) {
                 char* argv[] = { (char*)app->id, NULL };

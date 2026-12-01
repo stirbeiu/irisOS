@@ -48,7 +48,7 @@ static void load_boot_splash_assets_from_vmo(void) {
             if (de->data_off + de->data_len <= bsize) {
                 if (strcmp(de->name, "resources/light_text_vertical.svg") == 0) {
                     set_boot_splash_eye_svg((const char*)(base + de->data_off), de->data_len);
-                    log_status(STATUS_OKAY, "iris_compositor", "Loaded boot logo SVG (%u bytes).", de->data_len);
+                    log_status(STATUS_OKAY, "displayd", "Loaded boot logo SVG (%u bytes).", de->data_len);
                 } else if (strcmp(de->name, "resources/InterDisplay-Regular.otf") == 0) {
                     uint8_t* otf_copy = (uint8_t*)malloc(de->data_len);
                     if (otf_copy) {
@@ -934,7 +934,7 @@ int main(int argc, char* argv[]) {
 
     st = init_cursor_sprite();
     if (st != ZX_OK) {
-        log_status(STATUS_FAIL, "iris_compositor", "Failed to initialize cursor sprite (%d).", st);
+        log_status(STATUS_FAIL, "displayd", "Failed to initialize cursor sprite (%d).", st);
         return 1;
     }
 
@@ -945,11 +945,11 @@ int main(int argc, char* argv[]) {
     } else {
         st = init_font_subsystem();
         if (st != ZX_OK) {
-            log_status(STATUS_WARN, "iris_compositor", "Font subsystem initialized with fallback.");
+            log_status(STATUS_WARN, "displayd", "Font subsystem initialized with fallback.");
         }
         st = init_desktop_wallpaper();
         if (st != ZX_OK) {
-            log_status(STATUS_FAIL, "iris_compositor", "Failed to initialize desktop wallpaper (%d).", st);
+            log_status(STATUS_FAIL, "displayd", "Failed to initialize desktop wallpaper (%d).", st);
             return 1;
         }
         taskbar_init();
@@ -972,7 +972,7 @@ int main(int argc, char* argv[]) {
                          "Action: Auto-recovered\n");
             }
             init_crash_dialog(crash_log_buf);
-            log_status(STATUS_OKAY, "iris_compositor", "Spawned modal crash recovery dialog (System Notice).");
+            log_status(STATUS_OKAY, "displayd", "Spawned modal crash recovery dialog (System Notice).");
         }
         login_show();
         composite_and_flush(0, 0, g_fb_width, g_fb_height);
@@ -1020,6 +1020,6 @@ int main(int argc, char* argv[]) {
     }
     cleanup_font_subsystem();
 
-    log_status(STATUS_OKAY, "iris_compositor", "Daemon exited cleanly.");
+    log_status(STATUS_OKAY, "displayd", "Daemon exited cleanly.");
     return 0;
 }

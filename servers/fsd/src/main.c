@@ -353,20 +353,20 @@ static zx_status_t parse_gpt_partitions(void) {
     uint8_t sec_buf[512 * 6] __attribute__((aligned(8)));
     zx_status_t st = blk_read_sectors(g_blk_channel, 0, 6, sec_buf);
     if (st != ZX_OK) {
-        log_status(STATUS_FAIL, "iris_fshost", "Failed to read LBA 0..5 from virtio_blk (%d).", st);
+        log_status(STATUS_FAIL, "fsd", "Failed to read LBA 0..5 from virtio_blk (%d).", st);
         return st;
     }
 
     /* 1. Verify Protective MBR at LBA 0 */
     if (sec_buf[510] != 0x55 || sec_buf[511] != 0xAA || sec_buf[446 + 4] != 0xEE) {
-        log_status(STATUS_FAIL, "iris_fshost", "Invalid Protective MBR at LBA 0.");
+        log_status(STATUS_FAIL, "fsd", "Invalid Protective MBR at LBA 0.");
         return ZX_ERR_IO_DATA_INTEGRITY;
     }
 
     /* 2. Verify Primary GPT Header at LBA 1 */
     const gpt_header_t* gpt = (const gpt_header_t*)(sec_buf + 512);
     if (memcmp(gpt->signature, "EFI PART", 8) != 0 || gpt->revision != 0x00010000u) {
-        log_status(STATUS_FAIL, "iris_fshost", "Invalid GPT Header signature at LBA 1.");
+        log_status(STATUS_FAIL, "fsd", "Invalid GPT Header signature at LBA 1.");
         return ZX_ERR_IO_DATA_INTEGRITY;
     }
 
@@ -413,7 +413,7 @@ static zx_status_t parse_gpt_partitions(void) {
     }
 
     if (!g_part_esp.present || !g_part_sys_a.present || !g_part_sys_b.present || !g_part_data.present) {
-        log_status(STATUS_FAIL, "iris_fshost", "Missing required GPT partitions (found %u/4).", found);
+        log_status(STATUS_FAIL, "fsd", "Missing required GPT partitions (found %u/4).", found);
         return ZX_ERR_NOT_FOUND;
     }
 
@@ -429,7 +429,7 @@ static zx_status_t parse_gpt_partitions(void) {
 
     g_active_slot_is_b = (slot_b_boot && (!slot_a_boot || slot_b_prio > slot_a_prio));
 
-    log_status(STATUS_OKAY, "iris_fshost", "Parsed GPT (ESP=%llu..%llu, System_A=%llu..%llu [prio=%u,ok=%u], System_B=%llu..%llu [prio=%u,ok=%u], active=%s, Data=%llu..%llu).",
+    log_status(STATUS_OKAY, "fsd", "Parsed GPT (ESP=%llu..%llu, System_A=%llu..%llu [prio=%u,ok=%u], System_B=%llu..%llu [prio=%u,ok=%u], active=%s, Data=%llu..%llu).",
                (unsigned long long)g_part_esp.first_lba,   (unsigned long long)g_part_esp.last_lba,
                (unsigned long long)g_part_sys_a.first_lba, (unsigned long long)g_part_sys_a.last_lba,
                slot_a_prio, slot_a_ok,
@@ -452,19 +452,19 @@ static zx_status_t confirm_gpt_boot_slot(void) {
 
     zx_status_t st = blk_read_sectors(g_blk_channel, 1, 1, gpt_hdr_sec);
     if (st != ZX_OK) {
-        log_status(STATUS_FAIL, "iris_fshost", "Failed to read Primary GPT Header at LBA 1 (%d).", st);
+        log_status(STATUS_FAIL, "fsd", "Failed to read Primary GPT Header at LBA 1 (%d).", st);
         return st;
     }
 
     st = blk_read_sectors(g_blk_channel, 2, 32, entries_buf);
     if (st != ZX_OK) {
-        log_status(STATUS_FAIL, "iris_fshost", "Failed to read Primary Partition Entries at LBA 2 (%d).", st);
+        log_status(STATUS_FAIL, "fsd", "Failed to read Primary Partition Entries at LBA 2 (%d).", st);
         return st;
     }
 
     gpt_header_t* gpt = (gpt_header_t*)gpt_hdr_sec;
     if (memcmp(gpt->signature, "EFI PART", 8) != 0) {
-        log_status(STATUS_FAIL, "iris_fshost", "Invalid Primary GPT Header signature.");
+        log_status(STATUS_FAIL, "fsd", "Invalid Primary GPT Header signature.");
         return ZX_ERR_IO_DATA_INTEGRITY;
     }
 
@@ -478,7 +478,7 @@ static zx_status_t confirm_gpt_boot_slot(void) {
         }
     }
     if (disk_size < 68) {
-        log_status(STATUS_FAIL, "iris_fshost", "Invalid disk_size for GPT confirmation (%llu sectors).",
+        log_status(STATUS_FAIL, "fsd", "Invalid disk_size for GPT confirmation (%llu sectors).",
                    (unsigned long long)disk_size);
         return ZX_ERR_BAD_STATE;
     }
@@ -504,7 +504,7 @@ static zx_status_t confirm_gpt_boot_slot(void) {
     }
 
     if (!updated) {
-        log_status(STATUS_FAIL, "iris_fshost", "Active partition '%s' not found in GPT.", active_slot_name);
+        log_status(STATUS_FAIL, "fsd", "Active partition '%s' not found in GPT.", active_slot_name);
         return ZX_ERR_NOT_FOUND;
     }
 
@@ -539,21 +539,21 @@ static zx_status_t confirm_gpt_boot_slot(void) {
     /* 1. Write Primary Partition Entries (LBA 2..33, 32 sectors) */
     st = blk_write_sectors(g_blk_channel, 2, entries_sectors, entries_buf);
     if (st != ZX_OK) {
-        log_status(STATUS_FAIL, "iris_fshost", "Failed to write Primary Partition Entries at LBA 2 (%d).", st);
+        log_status(STATUS_FAIL, "fsd", "Failed to write Primary Partition Entries at LBA 2 (%d).", st);
         return st;
     }
 
     /* 2. Write Primary GPT Header (LBA 1, 1 sector) */
     st = blk_write_sectors(g_blk_channel, 1, 1, gpt_hdr_sec);
     if (st != ZX_OK) {
-        log_status(STATUS_FAIL, "iris_fshost", "Failed to write Primary GPT Header at LBA 1 (%d).", st);
+        log_status(STATUS_FAIL, "fsd", "Failed to write Primary GPT Header at LBA 1 (%d).", st);
         return st;
     }
 
     /* 3. Write Backup Partition Entries (LBA disk_size - 33, 32 sectors) */
     st = blk_write_sectors(g_blk_channel, backup_entries_lba, entries_sectors, entries_buf);
     if (st != ZX_OK) {
-        log_status(STATUS_FAIL, "iris_fshost", "Failed to write Backup Partition Entries at LBA %llu (%d).",
+        log_status(STATUS_FAIL, "fsd", "Failed to write Backup Partition Entries at LBA %llu (%d).",
                    (unsigned long long)backup_entries_lba, st);
         return st;
     }
@@ -561,7 +561,7 @@ static zx_status_t confirm_gpt_boot_slot(void) {
     /* 4. Write Backup GPT Header (LBA disk_size - 1, 1 sector) */
     st = blk_write_sectors(g_blk_channel, backup_hdr_lba, 1, backup_hdr_sec);
     if (st != ZX_OK) {
-        log_status(STATUS_FAIL, "iris_fshost", "Failed to write Backup GPT Header at LBA %llu (%d).",
+        log_status(STATUS_FAIL, "fsd", "Failed to write Backup GPT Header at LBA %llu (%d).",
                    (unsigned long long)backup_hdr_lba, st);
         return st;
     }
@@ -569,11 +569,11 @@ static zx_status_t confirm_gpt_boot_slot(void) {
     /* 5. Commit all writes to physical storage via blk_flush and assert ZX_OK */
     st = blk_flush(g_blk_channel);
     if (st != ZX_OK) {
-        log_status(STATUS_FAIL, "iris_fshost", "Failed to flush GPT changes to disk (%d).", st);
+        log_status(STATUS_FAIL, "fsd", "Failed to flush GPT changes to disk (%d).", st);
         return st;
     }
 
-    log_status(STATUS_OKAY, "iris_fshost", "Confirmed active GPT slot %s (Primary LBA 1/2, Backup LBA %llu/%llu, boot_successful=1, attr=0x%016llx).",
+    log_status(STATUS_OKAY, "fsd", "Confirmed active GPT slot %s (Primary LBA 1/2, Backup LBA %llu/%llu, boot_successful=1, attr=0x%016llx).",
                active_slot_name, (unsigned long long)backup_hdr_lba, (unsigned long long)backup_entries_lba,
                (unsigned long long)active_part->attributes);
     return ZX_OK;
@@ -599,7 +599,7 @@ static zx_status_t mount_data_partition(void) {
     iris_blk_info_t crypt_info;
     zx_status_t st = blk_get_info(g_crypt_channel, &crypt_info);
     if (st != ZX_OK) {
-        log_status(STATUS_FAIL, "iris_fshost", "Failed to query iris_crypt block geometry (%d).", st);
+        log_status(STATUS_FAIL, "fsd", "Failed to query iris_crypt block geometry (%d).", st);
         return st;
     }
 
@@ -621,7 +621,7 @@ static zx_status_t mount_data_partition(void) {
         return ZX_ERR_ACCESS_DENIED;
     }
     g_data_mounted = true;
-    log_status(STATUS_OKAY, "iris_fshost", "Mounted encrypted Data (UFS2 magic 0x%08x) at /Users & /Applications [Read-Write].",
+    log_status(STATUS_OKAY, "fsd", "Mounted encrypted Data (UFS2 magic 0x%08x) at /Users & /Applications [Read-Write].",
                (unsigned int)g_ufs_data.d_fs.fs_magic);
     return ZX_OK;
 }
@@ -642,20 +642,20 @@ static zx_status_t mount_filesystems(void) {
 
     init_uufsd_struct(&g_ufs_system, DEV_ID_SYSTEM_A, false);
     if (sbread(&g_ufs_system) == -1 || g_ufs_system.d_fs.fs_magic != FS_UFS2_MAGIC) {
-        log_status(STATUS_FAIL, "iris_fshost", "sbread() failed on %s (%s).",
+        log_status(STATUS_FAIL, "fsd", "sbread() failed on %s (%s).",
                    sys_name, g_ufs_system.d_error ? g_ufs_system.d_error : "invalid magic");
         return ZX_ERR_IO_DATA_INTEGRITY;
     }
     g_system_mounted = true;
-    log_status(STATUS_OKAY, "iris_fshost", "Mounted %s (UFS2 magic 0x%08x) at /System [Read-Only].",
+    log_status(STATUS_OKAY, "fsd", "Mounted %s (UFS2 magic 0x%08x) at /System [Read-Only].",
                sys_name, (unsigned int)g_ufs_system.d_fs.fs_magic);
 
     /* 2. Query iris_crypt & mount decrypted Data (Read-Write UFS2) at /Users and /Applications */
     if (mount_data_partition() != ZX_OK) {
-        log_status(STATUS_WARN, "iris_fshost", "Data partition locked; deferring /Users & /Applications mount until unlock.");
+        log_status(STATUS_WARN, "fsd", "Data partition locked; deferring /Users & /Applications mount until unlock.");
     }
 
-    log_status(STATUS_OKAY, "iris_fshost", "Active virtual symlinks: /bin -> /System/Bin, /lib -> /System/Libraries.");
+    log_status(STATUS_OKAY, "fsd", "Active virtual symlinks: /bin -> /System/Bin, /lib -> /System/Libraries.");
     return ZX_OK;
 }
 
@@ -2901,7 +2901,7 @@ static void run_vfs_server(void) {
                 arm_client_port(i);
             }
         }
-        log_status(STATUS_OKAY, "iris_fshost", "VFS event loop running on O(1) zx_port_t dispatcher.");
+        log_status(STATUS_OKAY, "fsd", "VFS event loop running on O(1) zx_port_t dispatcher.");
 
         for (;;) {
             bool any_active = false;
@@ -3037,7 +3037,7 @@ int main(int argc, char* argv[]) {
     g_crypt_channel = zx_take_startup_handle(PA_HND(PA_USER2, 0));
 
     if (g_num_clients == 0 || g_blk_channel == ZX_HANDLE_INVALID || g_crypt_channel == ZX_HANDLE_INVALID) {
-        log_status(STATUS_FAIL, "iris_fshost", "Missing required IPC channels (PA_USER0 / PA_USER1 / PA_USER2).");
+        log_status(STATUS_FAIL, "fsd", "Missing required IPC channels (PA_USER0 / PA_USER1 / PA_USER2).");
         return 1;
     }
 
@@ -3063,7 +3063,7 @@ int main(int argc, char* argv[]) {
         zx_handle_close(g_crypt_channel);
         g_crypt_channel = ZX_HANDLE_INVALID;
     }
-    log_status(STATUS_OKAY, "iris_fshost", "Cleanly unmounted filesystems and exited.");
+    log_status(STATUS_OKAY, "fsd", "Cleanly unmounted filesystems and exited.");
 
     return 0;
 }

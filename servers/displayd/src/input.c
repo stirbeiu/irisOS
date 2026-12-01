@@ -67,7 +67,7 @@ void init_input_subsystems(void) {
                 if (virtio_input_init_nth(ecam_vaddr, g_root_resource, idx,
                                           &g_input_devs[g_num_input_devs]) == ZX_OK) {
                     virtio_pci_dev_t* pdev = &g_input_devs[g_num_input_devs].pci_dev;
-                    log_status(STATUS_OKAY, "iris_compositor",
+                    log_status(STATUS_OKAY, "displayd",
                                "Bound VirtIO Input device #%zu at PCI %02x:%02x.%x.",
                                g_num_input_devs, pdev->bus, pdev->dev, pdev->func);
                     g_num_input_devs++;
@@ -96,7 +96,7 @@ void init_input_subsystems(void) {
 #endif
             zx_thread_start(thrd, (uintptr_t)uart_rx_thread_entry, sp, (uintptr_t)g_root_resource, 0);
             zx_handle_close(thrd);
-            log_status(STATUS_OKAY, "iris_compositor", "Routing VirtIO Input & UART serial events to focused window.");
+            log_status(STATUS_OKAY, "displayd", "Routing VirtIO Input & UART serial events to focused window.");
         }
     }
 }

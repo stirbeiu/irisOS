@@ -372,7 +372,7 @@ zx_status_t init_ui_font_from_memory(const uint8_t* otf_bytes, size_t len) {
 
 zx_status_t init_font_subsystem(void) {
     if (!g_ft_lib && FT_Init_FreeType(&g_ft_lib) != 0) {
-        log_status(STATUS_FAIL, "iris_compositor", "Failed to initialize FreeType 2 engine.");
+        log_status(STATUS_FAIL, "displayd", "Failed to initialize FreeType 2 engine.");
         return ZX_ERR_INTERNAL;
     }
 
@@ -489,12 +489,12 @@ zx_status_t init_font_subsystem(void) {
     g_ft_material_face = new_mat;
 
     if (!g_family_faces[FONT_FAMILY_INTER_DISPLAY][0]) {
-        log_status(STATUS_WARN, "iris_compositor",
+        log_status(STATUS_WARN, "displayd",
                    "Could not load Inter fonts; using 8x8 fallback.");
         return ZX_OK;
     }
 
-    log_status(STATUS_OKAY, "iris_compositor",
+    log_status(STATUS_OKAY, "displayd",
                "Initialized FreeType 2 variable typography (Inter Display/Tight, JetBrains Mono, Material Icons=%s).",
                g_ft_material_face ? "yes" : "no");
     return ZX_OK;

@@ -207,7 +207,7 @@ static void init_downstream_ring(void) {
         g_ds_vaddr    = va;
         g_ds_vmo_size = sz;
         g_ds_fifo     = fifo;
-        log_status(STATUS_OKAY, "iris_crypt", "Attached 256 KB zero-copy VMO + zx_fifo ring to virtio_blk.");
+        log_status(STATUS_OKAY, "cryptd", "Attached 256 KB zero-copy VMO + zx_fifo ring to virtio_blk.");
         return;
     }
 
@@ -575,7 +575,7 @@ static zx_status_t unlock_with_passphrase(const uint8_t* pw, size_t pw_len, bool
     /* 1. Read physical Sectors 0..7 (4096 bytes) of the target partition from virtio_blk */
     zx_status_t st = downstream_read_sectors(g_part_start_sector, IRIS_CRYPT_HEADER_SECTORS, &hdr);
     if (st != ZX_OK) {
-        log_status(STATUS_FAIL, "iris_crypt", "Failed to read Sector 0 metadata header (%d).", st);
+        log_status(STATUS_FAIL, "cryptd", "Failed to read Sector 0 metadata header (%d).", st);
         return st;
     }
 
@@ -622,7 +622,7 @@ static zx_status_t unlock_with_passphrase(const uint8_t* pw, size_t pw_len, bool
                                  hdr.argon2_salt, IRIS_CRYPT_SALT_LEN,
                                  hdr.argon2_t_cost, hdr.argon2_m_cost, hdr.argon2_lanes,
                                  kek, sizeof(kek)) != 0) {
-            log_status(STATUS_FAIL, "iris_crypt", "Argon2id KEK derivation failed.");
+            log_status(STATUS_FAIL, "cryptd", "Argon2id KEK derivation failed.");
             return ZX_ERR_INTERNAL;
         }
 
@@ -655,11 +655,11 @@ static zx_status_t unlock_with_passphrase(const uint8_t* pw, size_t pw_len, bool
         /* Write 4 KB header to physical Sectors 0..7 on virtio_blk */
         st = downstream_write_sectors(g_part_start_sector, IRIS_CRYPT_HEADER_SECTORS, &hdr);
         if (st != ZX_OK) {
-            log_status(STATUS_FAIL, "iris_crypt", "Failed to write Sector 0 metadata header (%d).", st);
+            log_status(STATUS_FAIL, "cryptd", "Failed to write Sector 0 metadata header (%d).", st);
             return st;
         }
 
-        log_status(STATUS_OKAY, "iris_crypt", "Initialized 4 KB Sector 0 header (magic 0x%016llx, Argon2id + AES-256-XTS).",
+        log_status(STATUS_OKAY, "cryptd", "Initialized 4 KB Sector 0 header (magic 0x%016llx, Argon2id + AES-256-XTS).",
                    (unsigned long long)hdr.magic);
     } else {
         /* Header already present on disk: derive KEK via Argon2id and unwrap Master Key */
@@ -668,7 +668,7 @@ static zx_status_t unlock_with_passphrase(const uint8_t* pw, size_t pw_len, bool
                                  hdr.argon2_salt, IRIS_CRYPT_SALT_LEN,
                                  hdr.argon2_t_cost, hdr.argon2_m_cost, hdr.argon2_lanes,
                                  kek, sizeof(kek)) != 0) {
-            log_status(STATUS_FAIL, "iris_crypt", "Argon2id KEK derivation failed on existing header.");
+            log_status(STATUS_FAIL, "cryptd", "Argon2id KEK derivation failed on existing header.");
             return ZX_ERR_INTERNAL;
         }
 
@@ -735,12 +735,12 @@ static zx_status_t unlock_with_passphrase(const uint8_t* pw, size_t pw_len, bool
                 }
             }
             if (!rewrapped) {
-                log_status(STATUS_FAIL, "iris_crypt", "Master key verification tag mismatch (invalid passphrase).");
+                log_status(STATUS_FAIL, "cryptd", "Master key verification tag mismatch (invalid passphrase).");
                 return ZX_ERR_ACCESS_DENIED;
             }
         }
 
-        log_status(STATUS_OKAY, "iris_crypt", "Verified existing 4 KB Sector 0 header (magic 0x%016llx).",
+        log_status(STATUS_OKAY, "cryptd", "Verified existing 4 KB Sector 0 header (magic 0x%016llx).",
                    (unsigned long long)hdr.magic);
     }
 
@@ -754,15 +754,15 @@ static zx_status_t unlock_with_passphrase(const uint8_t* pw, size_t pw_len, bool
 
     if (mbedtls_aes_xts_setkey_enc(&g_xts_enc, g_master_key, 512) != 0 ||
         mbedtls_aes_xts_setkey_dec(&g_xts_dec, g_master_key, 512) != 0) {
-        log_status(STATUS_FAIL, "iris_crypt", "Failed to configure Mbed-TLS AES-256-XTS contexts.");
+        log_status(STATUS_FAIL, "cryptd", "Failed to configure Mbed-TLS AES-256-XTS contexts.");
         return ZX_ERR_INTERNAL;
     }
 
     g_unlocked = true;
     if (is_dev_fallback) {
-        log_status(STATUS_OKAY, "iris_crypt", "Unlocked AES-256-XTS master key via Argon2id dev key fallback.");
+        log_status(STATUS_OKAY, "cryptd", "Unlocked AES-256-XTS master key via Argon2id dev key fallback.");
     } else {
-        log_status(STATUS_OKAY, "iris_crypt", "Unlocked AES-256-XTS master key via Argon2id passphrase.");
+        log_status(STATUS_OKAY, "cryptd", "Unlocked AES-256-XTS master key via Argon2id passphrase.");
     }
     return ZX_OK;
 }
@@ -1155,7 +1155,7 @@ static void handle_upstream_fifo(void) {
 }
 
 static void run_proxy_server(void) {
-    log_status(STATUS_OKAY, "iris_crypt", "Block proxy listening (LBA %llu+%u, %llu logical sectors).",
+    log_status(STATUS_OKAY, "cryptd", "Block proxy listening (LBA %llu+%u, %llu logical sectors).",
                (unsigned long long)g_part_start_sector,
                IRIS_CRYPT_HEADER_SECTORS,
                (unsigned long long)g_logical_sector_count);
@@ -1293,7 +1293,7 @@ int main(int argc, char* argv[]) {
     g_blk_channel = zx_take_startup_handle(PA_HND(PA_USER1, 0));
 
     if (g_num_clients == 0 || g_blk_channel == ZX_HANDLE_INVALID) {
-        log_status(STATUS_FAIL, "iris_crypt", "Missing required IPC channel handles (PA_USER0 / PA_USER1).");
+        log_status(STATUS_FAIL, "cryptd", "Missing required IPC channel handles (PA_USER0 / PA_USER1).");
         return 1;
     }
 
@@ -1303,7 +1303,7 @@ int main(int argc, char* argv[]) {
     memset(&blk_info, 0, sizeof(blk_info));
     zx_status_t st = downstream_get_info(&blk_info);
     if (st != ZX_OK || blk_info.sector_count <= IRIS_CRYPT_HEADER_SECTORS) {
-        log_status(STATUS_FAIL, "iris_crypt", "Downstream block device query failed (%d).", st);
+        log_status(STATUS_FAIL, "cryptd", "Downstream block device query failed (%d).", st);
         return 1;
     }
 
@@ -1330,11 +1330,11 @@ int main(int argc, char* argv[]) {
     if (!wait_unlock) {
         st = unlock_with_passphrase(NULL, 0, true);
         if (st != ZX_OK) {
-            log_status(STATUS_FAIL, "iris_crypt", "Metadata header unlock failed (%d).", st);
+            log_status(STATUS_FAIL, "cryptd", "Metadata header unlock failed (%d).", st);
             return 1;
         }
     } else {
-        log_status(STATUS_OKAY, "iris_crypt", "Awaiting interactive passphrase unlock (IRIS_CRYPT_OP_UNLOCK).");
+        log_status(STATUS_OKAY, "cryptd", "Awaiting interactive passphrase unlock (IRIS_CRYPT_OP_UNLOCK).");
     }
 
     /* 4. Run IPC block proxy loop */
@@ -1361,6 +1361,6 @@ int main(int argc, char* argv[]) {
         g_blk_channel = ZX_HANDLE_INVALID;
     }
 
-    log_status(STATUS_OKAY, "iris_crypt", "Zeroized AES-256-XTS keys and exited cleanly.");
+    log_status(STATUS_OKAY, "cryptd", "Zeroized AES-256-XTS keys and exited cleanly.");
     return 0;
 }

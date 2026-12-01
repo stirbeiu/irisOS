@@ -48,35 +48,54 @@ extern "C" {
 
 /* 4-character ANSI status tags for perfect 6-character bracket alignment */
 #define STATUS_OKAY "\033[32m OKAY \033[0m"
+#define STATUS_INFO "\033[36m INFO \033[0m"
 #define STATUS_WARN "\033[33m WARN \033[0m"
 #define STATUS_FAIL "\033[31m FAIL \033[0m"
 
 #if __has_include(<stdio.h>) && __has_include(<unistd.h>)
 #include <stdio.h>
 #include <stdarg.h>
+#include <string.h>
 #include <unistd.h>
 #include <zircon/types.h>
+#include <iris/ipc.h>
 
 extern zx_status_t zx_debug_write(const char* buffer, size_t buffer_size) __attribute__((weak));
 extern zx_handle_t iris_get_debuglog(void) __attribute__((weak));
+extern zx_handle_t iris_get_system_channel(void) __attribute__((weak));
 extern zx_status_t zx_debuglog_write(zx_handle_t handle, uint32_t options, const void* buffer, size_t buffer_size) __attribute__((weak));
+extern zx_status_t zx_channel_write(zx_handle_t handle, uint32_t options, const void* bytes, uint32_t num_bytes, const zx_handle_t* handles, uint32_t num_handles) __attribute__((weak));
 
 /**
- * @brief Formats and writes a single atomic systemd-style status line to the console.
+ * @brief Reports a structured status line to init (when connected) or falls back to kernel debuglog.
  *
- * Prefers zx_debuglog_write (which renders cleanly to both gfxconsole and serial UART
- * without dmesg prefixes thanks to kernel patch), falling back to raw zx_debug_write.
- *
- * @param status Status tag macro (STATUS_OKAY, STATUS_WARN, or STATUS_FAIL).
- * @param unit Subsystem or component name (e.g. "virtio_blk", "iris_crypt", "iris_fshost").
- * @param fmt Printf-style format string describing the action or event.
+ * Centralizes all ANSI formatting and console output inside init when a daemon holds
+ * a PA_HND(PA_USER2, 1) system control channel.
  */
 static inline void log_status(const char* status, const char* unit, const char* fmt, ...) {
-    char desc[256];
+    char desc[192];
     va_list ap;
     va_start(ap, fmt);
     vsnprintf(desc, sizeof(desc), fmt, ap);
     va_end(ap);
+
+    zx_handle_t sys_ch = (iris_get_system_channel != NULL) ? iris_get_system_channel() : ZX_HANDLE_INVALID;
+    if (sys_ch != ZX_HANDLE_INVALID && zx_channel_write != NULL) {
+        uint8_t buf[sizeof(iris_msg_hdr_t) + sizeof(iris_sys_log_req_t)] __attribute__((aligned(8)));
+        iris_msg_hdr_t* hdr = (iris_msg_hdr_t*)buf;
+        iris_sys_log_req_t* req = (iris_sys_log_req_t*)(buf + sizeof(iris_msg_hdr_t));
+        memset(req, 0, sizeof(*req));
+        if (status && strstr(status, "FAIL"))      req->level = IRIS_LOG_LEVEL_FAIL;
+        else if (status && strstr(status, "WARN")) req->level = IRIS_LOG_LEVEL_WARN;
+        else if (status && strstr(status, "INFO")) req->level = IRIS_LOG_LEVEL_INFO;
+        else                                       req->level = IRIS_LOG_LEVEL_OKAY;
+        snprintf(req->unit, sizeof(req->unit), "%s", unit ? unit : "sys");
+        snprintf(req->message, sizeof(req->message), "%s", desc);
+        iris_msg_hdr_init(hdr, IRIS_PROTO_SYSTEM, IRIS_SYS_OP_LOG, 0u, (uint32_t)sizeof(*req));
+        if (zx_channel_write(sys_ch, 0, buf, (uint32_t)sizeof(buf), NULL, 0) == ZX_OK) {
+            return;
+        }
+    }
 
     zx_handle_t log_h = (iris_get_debuglog != NULL) ? iris_get_debuglog() : ZX_HANDLE_INVALID;
     if (log_h != ZX_HANDLE_INVALID && zx_debuglog_write != NULL) {

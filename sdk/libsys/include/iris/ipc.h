@@ -142,6 +142,12 @@ _Static_assert(sizeof(iris_msg_hdr_t) == 24, "iris_msg_hdr_t ABI broken: must be
 #define IRIS_SYS_OP_LIST_APPS    0x000Au /**< Query running user applications tracked by init */
 #define IRIS_SYS_OP_KILL_APP     0x000Bu /**< Terminate a running application by PID */
 #define IRIS_SYS_OP_GET_MEM_STATS 0x000Cu/**< Query kernel physical memory statistics (total/free/low threshold) */
+#define IRIS_SYS_OP_LOG           0x000Du/**< Fire-and-forget structured status/log report from daemon/driver to init */
+
+#define IRIS_LOG_LEVEL_OKAY 0u
+#define IRIS_LOG_LEVEL_INFO 1u
+#define IRIS_LOG_LEVEL_WARN 2u
+#define IRIS_LOG_LEVEL_FAIL 3u
 
 #pragma pack(push, 4)
 /**
@@ -191,6 +197,15 @@ typedef struct iris_sys_mem_stats {
     uint64_t free_bytes;        /**< Free physical RAM currently available */
     uint64_t low_mem_threshold; /**< Threshold below which system warns of low memory */
 } iris_sys_mem_stats_t;
+
+/**
+ * @brief Payload for IRIS_SYS_OP_LOG (fire-and-forget daemon status/log report to init).
+ */
+typedef struct iris_sys_log_req {
+    uint32_t level;        /**< IRIS_LOG_LEVEL_{OKAY,INFO,WARN,FAIL} */
+    char     unit[32];     /**< Service or driver name (e.g. "netd", "fsd", "virtio_net") */
+    char     message[192]; /**< Formatted status description */
+} iris_sys_log_req_t;
 #pragma pack(pop)
 
 /**

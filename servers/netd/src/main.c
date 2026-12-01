@@ -62,27 +62,7 @@
 #define IRIS_SOCK_STREAM        1u
 #define IRIS_SOCK_DGRAM         2u
 
-typedef enum {
-    STATUS_OKAY = 0,
-    STATUS_FAIL = 1,
-    STATUS_WARN = 2
-} log_level_t;
-
-static void log_status(log_level_t lvl, const char* tag, const char* fmt, ...) {
-    char msg[256];
-    va_list ap;
-    va_start(ap, fmt);
-    vsnprintf(msg, sizeof(msg), fmt, ap);
-    va_end(ap);
-
-    const char* prefix = (lvl == STATUS_OKAY) ? "[ OKAY ]" :
-                         (lvl == STATUS_WARN) ? "[ WARN ]" : "[ FAIL ]";
-    char out[320];
-    int n = snprintf(out, sizeof(out), "%s %s - %s\n", prefix, tag, msg);
-    if (n > 0) {
-        zx_debug_write(out, (size_t)n);
-    }
-}
+#include <iris/log.h>
 
 /* ==============================================================================
  * lwIP Platform Hooks (sys_now, PRNG)
@@ -149,7 +129,7 @@ static void iris_netif_status_cb(struct netif* netif) {
         uint32_t gw  = netif_ip4_gw(netif)->addr;
         const ip_addr_t* dns = dns_getserver(0);
         uint32_t dns_ip = dns ? ip_2_ip4(dns)->addr : 0;
-        log_status(STATUS_OKAY, "iris_netstack",
+        log_status(STATUS_OKAY, "netd",
                    "DHCP bound: IP %u.%u.%u.%u/%u.%u.%u.%u GW %u.%u.%u.%u DNS %u.%u.%u.%u",
                    ip & 0xFF, (ip >> 8) & 0xFF, (ip >> 16) & 0xFF, (ip >> 24) & 0xFF,
                    msk & 0xFF, (msk >> 8) & 0xFF, (msk >> 16) & 0xFF, (msk >> 24) & 0xFF,
@@ -1219,7 +1199,7 @@ int main(void) {
     zx_handle_t server_ch = zx_take_startup_handle(PA_HND(PA_USER0, 0));
     g_drv_ch              = zx_take_startup_handle(PA_HND(PA_USER1, 0));
     if (server_ch == ZX_HANDLE_INVALID) {
-        log_status(STATUS_FAIL, "iris_netstack", "Missing primary IPC server channel (PA_USER0).");
+        log_status(STATUS_FAIL, "netd", "Missing primary IPC server channel (PA_USER0).");
         return 1;
     }
     g_clients[0] = server_ch;
@@ -1242,11 +1222,11 @@ int main(void) {
         dhcp_start(&g_netif);
         g_has_nic = true;
 
-        log_status(STATUS_OKAY, "iris_netstack",
+        log_status(STATUS_OKAY, "netd",
                    "lwIP 2.2.0 stack online (en0 MAC %02x:%02x:%02x:%02x:%02x:%02x, DHCP started).",
                    g_mac[0], g_mac[1], g_mac[2], g_mac[3], g_mac[4], g_mac[5]);
     } else {
-        log_status(STATUS_WARN, "iris_netstack",
+        log_status(STATUS_WARN, "netd",
                    "lwIP 2.2.0 stack online in loopback-only mode (no virtio_net NIC).");
     }
 

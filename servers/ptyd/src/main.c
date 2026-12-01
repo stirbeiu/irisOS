@@ -540,14 +540,14 @@ static void init_uart_fallback(void) {
         proc = zx_take_startup_handle(PA_HND(PA_PROC_SELF, 0));
     }
     if (proc == ZX_HANDLE_INVALID) {
-        log_status(STATUS_FAIL, "iris_pty", "Missing process handle for UART worker.");
+        log_status(STATUS_FAIL, "ptyd", "Missing process handle for UART worker.");
         return;
     }
 
     zx_handle_t thrd = ZX_HANDLE_INVALID;
     zx_status_t st = zx_thread_create(proc, "uart_rx", 7, 0, &thrd);
     if (st != ZX_OK) {
-        log_status(STATUS_FAIL, "iris_pty", "zx_thread_create for UART worker failed (%d).", st);
+        log_status(STATUS_FAIL, "ptyd", "zx_thread_create for UART worker failed (%d).", st);
         return;
     }
 
@@ -574,7 +574,7 @@ static void init_uart_fallback(void) {
     zx_handle_close(thrd);
 
     if (st == ZX_OK) {
-        log_status(STATUS_OKAY, "iris_pty", "UART serial console worker initialized.");
+        log_status(STATUS_OKAY, "ptyd", "UART serial console worker initialized.");
     }
 }
 
@@ -958,11 +958,11 @@ int main(int argc, char** argv) {
                 st = virtio_input_init(ecam_vaddr, g_root_resource, &g_input_dev);
                 if (st == ZX_OK) {
                     g_has_virtio_input = true;
-                    log_status(STATUS_OKAY, "iris_pty", "Bound to PCI %02x:%02x.%x (Vendor: 0x%04x, Device: 0x%04x).",
+                    log_status(STATUS_OKAY, "ptyd", "Bound to PCI %02x:%02x.%x (Vendor: 0x%04x, Device: 0x%04x).",
                                g_input_dev.pci_dev.bus, g_input_dev.pci_dev.dev, g_input_dev.pci_dev.func,
                                g_input_dev.pci_dev.vendor_id, g_input_dev.pci_dev.device_id);
                 } else {
-                    log_status(STATUS_OKAY, "iris_pty", "virtio-input-pci not present; fallback to UART serial console.");
+                    log_status(STATUS_OKAY, "ptyd", "virtio-input-pci not present; fallback to UART serial console.");
                 }
             }
         }
@@ -970,16 +970,16 @@ int main(int argc, char** argv) {
         /* 4. Start UART serial console input worker (always multiplexed with virtio-input-pci) */
         init_uart_fallback();
         if (g_has_virtio_input) {
-            log_status(STATUS_OKAY, "iris_pty", "Multiplexing input from virtio-input-pci and UART serial console.");
+            log_status(STATUS_OKAY, "ptyd", "Multiplexing input from virtio-input-pci and UART serial console.");
         } else {
-            log_status(STATUS_OKAY, "iris_pty", "Input active via UART serial console.");
+            log_status(STATUS_OKAY, "ptyd", "Input active via UART serial console.");
         }
     } else {
-        log_status(STATUS_OKAY, "iris_pty", "Operating in GUI IPC discipline mode (input routed via iris_compositor).");
+        log_status(STATUS_OKAY, "ptyd", "Operating in GUI IPC discipline mode (input routed via iris_compositor).");
     }
 
-    log_status(STATUS_OKAY, "iris_pty", "Line discipline initialized (canonical cooked mode, echoing enabled).");
-    log_status(STATUS_OKAY, "iris_pty", "IPC server listening on control channel.");
+    log_status(STATUS_OKAY, "ptyd", "Line discipline initialized (canonical cooked mode, echoing enabled).");
+    log_status(STATUS_OKAY, "ptyd", "IPC server listening on control channel.");
 
     /* Emit VT100 sequence to enable blinking block cursor only in headless serial mode */
     if (g_root_resource != ZX_HANDLE_INVALID) {
@@ -1085,7 +1085,7 @@ int main(int argc, char** argv) {
         }
     }
 
-    log_status(STATUS_OKAY, "iris_pty", "Daemon exited cleanly.");
+    log_status(STATUS_OKAY, "ptyd", "Daemon exited cleanly.");
     zx_process_exit(0);
     return 0;
 }
