@@ -90,8 +90,15 @@ static shm_surface_t g_bar         = {0};
 static shm_surface_t g_launcher    = {0};
 static shm_surface_t g_ctx_menu    = {0};
 static shm_surface_t g_tooltip     = {0};
+static shm_surface_t g_err_dialog  = {0};
 static bool          g_launcher_open = false;
 static bool          g_ctx_open    = false;
+static bool          g_err_open    = false;
+static char          g_err_title[64]  = "";
+static char          g_err_reason[128] = "";
+static char          g_err_detail[160] = "";
+static int           g_err_hover   = 0; /* 1 = OK, 2 = Close X */
+static int           g_err_pressed = 0;
 static int           g_ctx_item_idx = -1;
 static int           g_ctx_hover   = 0;
 static int           g_ctx_pressed = 0;
@@ -469,20 +476,44 @@ static void init_default_taskbar_items(void) {
     add_known_pinned_app("files");
 }
 
+static uint32_t g_sys_txid = 7200u;
+
+static bool sys_wait_reply(zx_handle_t sch, uint32_t expected_txid,
+                           void* out_buf, size_t out_cap, uint32_t* out_bytes,
+                           uint64_t timeout_ns) {
+    uint64_t deadline = zx_clock_get_monotonic() + timeout_ns;
+    for (;;) {
+        uint64_t now = zx_clock_get_monotonic();
+        if (now >= deadline) return false;
+        zx_signals_t obs = 0;
+        if (zx_object_wait_one(sch, ZX_CHANNEL_READABLE, deadline, &obs) != ZX_OK) return false;
+        uint32_t ab = 0, ah = 0;
+        zx_handle_t drop_h[4] = {0};
+        zx_status_t st = zx_channel_read(sch, 0, out_buf, drop_h, (uint32_t)out_cap, 4u, &ab, &ah);
+        for (uint32_t i = 0; i < ah && i < 4u; ++i) {
+            if (drop_h[i] != ZX_HANDLE_INVALID) zx_handle_close(drop_h[i]);
+        }
+        if (st != ZX_OK || ab < sizeof(iris_msg_hdr_t)) return false;
+        const iris_msg_hdr_t* hdr = (const iris_msg_hdr_t*)out_buf;
+        if (hdr->txid == expected_txid) {
+            if (out_bytes) *out_bytes = ab;
+            return true;
+        }
+    }
+}
+
 static bool sync_running_apps(void) {
     zx_handle_t sch = (iris_get_system_channel != NULL) ? iris_get_system_channel() : ZX_HANDLE_INVALID;
     if (sch == ZX_HANDLE_INVALID) return false;
 
-    static uint32_t s_tx = 7200u;
+    uint32_t tx = ++g_sys_txid;
     iris_msg_hdr_t req;
-    iris_msg_hdr_init(&req, IRIS_PROTO_SYSTEM, IRIS_SYS_OP_LIST_APPS, ++s_tx, 0);
+    iris_msg_hdr_init(&req, IRIS_PROTO_SYSTEM, IRIS_SYS_OP_LIST_APPS, tx, 0);
     if (zx_channel_write(sch, 0, &req, sizeof(req), NULL, 0) != ZX_OK) return false;
-    zx_signals_t obs = 0;
-    if (zx_object_wait_one(sch, ZX_CHANNEL_READABLE, zx_deadline_after(100000000ULL), &obs) != ZX_OK) return false;
 
     uint8_t rb[sizeof(iris_msg_hdr_t) + 32 * sizeof(iris_sys_app_info_t)] __attribute__((aligned(8)));
-    uint32_t ab = 0, ah = 0;
-    if (zx_channel_read(sch, 0, rb, NULL, sizeof(rb), 0, &ab, &ah) != ZX_OK || ab < sizeof(iris_msg_hdr_t)) {
+    uint32_t ab = 0;
+    if (!sys_wait_reply(sch, tx, rb, sizeof(rb), &ab, 150000000ULL)) {
         return false;
     }
 
@@ -593,27 +624,149 @@ static bool update_clock_and_net(void) {
            (strcmp(prev_time, g_time_str) != 0) || (strcmp(prev_date, g_date_str) != 0);
 }
 
+static void close_err_dialog(void) {
+    if (g_err_open) {
+        shm_surface_destroy(&g_err_dialog);
+        g_err_open    = false;
+        g_err_hover   = 0;
+        g_err_pressed = 0;
+    }
+}
+
+static void render_err_dialog(void) {
+    if (!g_err_open || !g_err_dialog.backbuf) return;
+    uint32_t* p = g_err_dialog.backbuf;
+    uint32_t  w = g_err_dialog.w;
+    uint32_t  h = g_err_dialog.h;
+
+    /* Crisp Cosmo Metro surface + 1px border */
+    fill_rect(p, w, h, 0, 0, w, h, UI_COLOR_BG_CANVAS);
+    fill_rect(p, w, h, 0, 0, w, 1, 0xFFB8B8B8u);
+    fill_rect(p, w, h, 0, (int32_t)h - 1, w, 1, 0xFFB8B8B8u);
+    fill_rect(p, w, h, 0, 0, 1, h, 0xFFB8B8B8u);
+    fill_rect(p, w, h, (int32_t)w - 1, 0, 1, h, 0xFFB8B8B8u);
+
+    /* Title bar (36px) */
+    fill_rect(p, w, h, 1, 1, w - 2, 35, UI_COLOR_BG_CANVAS);
+    fill_rect(p, w, h, 1, 36, w - 2, 1, UI_COLOR_BORDER);
+    draw_text_w(p, w, h, g_face_sans, 13, UI_FONT_WEIGHT_REGULAR, 14, 11,
+                "Application Error", UI_COLOR_TEXT_PRIMARY);
+
+    /* Close 'X' button */
+    uint32_t xbg = (g_err_pressed == 2) ? 0xFFC8002Eu
+                 : (g_err_hover   == 2) ? UI_COLOR_DANGER
+                                        : UI_COLOR_BG_CANVAS;
+    uint32_t xfg = (g_err_hover == 2 || g_err_pressed == 2) ? 0xFFFFFFFFu : UI_COLOR_TEXT_PRIMARY;
+    fill_rect(p, w, h, (int32_t)w - 37, 1, 36, 35, xbg);
+    draw_text_w(p, w, h, g_face_sans, 14, UI_FONT_WEIGHT_REGULAR, (int32_t)w - 23, 10, "x", xfg);
+
+    /* Red square '!' badge + bold heading */
+    fill_rect(p, w, h, 20, 54, 24, 24, UI_COLOR_DANGER);
+    draw_text_w(p, w, h, g_face_sans, 16, UI_FONT_WEIGHT_BOLD, 30, 56, "!", 0xFFFFFFFFu);
+    draw_text_w(p, w, h, g_face_sans, 15, UI_FONT_WEIGHT_SEMIBOLD, 54, 57,
+                g_err_title, UI_COLOR_TEXT_PRIMARY);
+
+    /* Details card */
+    fill_rect(p, w, h, 20, 90, w - 40, 74, UI_COLOR_BG_SURFACE);
+    fill_rect(p, w, h, 20, 90, w - 40, 1, UI_COLOR_BORDER);
+    fill_rect(p, w, h, 20, 163, w - 40, 1, UI_COLOR_BORDER);
+    fill_rect(p, w, h, 20, 90, 1, 74, UI_COLOR_BORDER);
+    fill_rect(p, w, h, (int32_t)w - 21, 90, 1, 74, UI_COLOR_BORDER);
+    draw_text_w(p, w, h, g_face_sans, 13, UI_FONT_WEIGHT_REGULAR, 32, 104,
+                g_err_reason, UI_COLOR_TEXT_PRIMARY);
+    draw_text_w(p, w, h, g_face_sans, 12, UI_FONT_WEIGHT_REGULAR, 32, 132,
+                g_err_detail, UI_COLOR_TEXT_SECONDARY);
+
+    /* Cosmo primary OK button */
+    int32_t bx = (int32_t)w - 108;
+    int32_t by = (int32_t)h - 46;
+    uint32_t bbg = (g_err_pressed == 1) ? darken_color(g_user_accent, 22u)
+                 : (g_err_hover   == 1) ? darken_color(g_user_accent, 12u)
+                                        : g_user_accent;
+    fill_rect(p, w, h, bx, by, 88, 30, bbg);
+    draw_text_w(p, w, h, g_face_sans, 13, UI_FONT_WEIGHT_SEMIBOLD, bx + 34, by + 7,
+                "OK", 0xFFFFFFFFu);
+
+    shm_surface_commit(&g_err_dialog);
+}
+
+static void open_err_dialog(const char* app_name, const char* bin_path, zx_status_t st) {
+    close_err_dialog();
+    snprintf(g_err_title, sizeof(g_err_title), "Unable to open %s",
+             (app_name && app_name[0]) ? app_name : "application");
+    if (st == ZX_ERR_NOT_FOUND) {
+        snprintf(g_err_reason, sizeof(g_err_reason), "The application file could not be found.");
+    } else if (st == ZX_ERR_NO_MEMORY) {
+        snprintf(g_err_reason, sizeof(g_err_reason), "Not enough free memory to start this application.");
+    } else if (st == ZX_ERR_ACCESS_DENIED) {
+        snprintf(g_err_reason, sizeof(g_err_reason), "Permission was denied to start this application.");
+    } else if (st == ZX_ERR_TIMED_OUT) {
+        snprintf(g_err_reason, sizeof(g_err_reason), "The system did not respond in time.");
+    } else {
+        snprintf(g_err_reason, sizeof(g_err_reason), "The application could not be started.");
+    }
+    snprintf(g_err_detail, sizeof(g_err_detail), "Program: %s",
+             (bin_path && bin_path[0]) ? bin_path : "(unknown)");
+
+    if (shm_surface_create(&g_err_dialog, 440u, 224u, ZWLR_LAYER_OVERLAY, 0u, 0, "app-error")) {
+        g_err_open    = true;
+        g_err_hover   = 0;
+        g_err_pressed = 0;
+        render_err_dialog();
+    }
+}
+
+static const char* friendly_app_name(const char* app_id) {
+    if (!app_id) return "Application";
+    if (strcmp(app_id, "terminal") == 0) return "Terminal";
+    if (strcmp(app_id, "files")    == 0) return "Files";
+    if (strcmp(app_id, "sysmon")   == 0) return "Task Manager";
+    if (strcmp(app_id, "settings") == 0) return "Settings";
+    return app_id;
+}
+
 static void request_spawn_app(const char* app_id, const char* bin_path) {
     zx_handle_t sch = (iris_get_system_channel != NULL) ? iris_get_system_channel() : ZX_HANDLE_INVALID;
-    if (sch == ZX_HANDLE_INVALID) return;
+    if (sch == ZX_HANDLE_INVALID) {
+        open_err_dialog(friendly_app_name(app_id), bin_path, ZX_ERR_BAD_STATE);
+        return;
+    }
+    uint32_t tx = ++g_sys_txid;
     uint8_t buf[sizeof(iris_msg_hdr_t) + sizeof(iris_sys_spawn_app_req_t)] __attribute__((aligned(8)));
     iris_sys_spawn_app_req_t* req = (iris_sys_spawn_app_req_t*)(buf + sizeof(iris_msg_hdr_t));
     memset(req, 0, sizeof(*req));
     snprintf(req->app_id, sizeof(req->app_id), "%s", app_id);
     snprintf(req->bin_path, sizeof(req->bin_path), "%s", bin_path);
-    iris_msg_hdr_init((iris_msg_hdr_t*)buf, IRIS_PROTO_SYSTEM, IRIS_SYS_OP_SPAWN_APP, 9201u, sizeof(*req));
-    zx_channel_write(sch, 0, buf, sizeof(buf), NULL, 0);
+    iris_msg_hdr_init((iris_msg_hdr_t*)buf, IRIS_PROTO_SYSTEM, IRIS_SYS_OP_SPAWN_APP, tx, sizeof(*req));
+    if (zx_channel_write(sch, 0, buf, sizeof(buf), NULL, 0) != ZX_OK) {
+        open_err_dialog(friendly_app_name(app_id), bin_path, ZX_ERR_IO);
+        return;
+    }
+    uint8_t rb[sizeof(iris_msg_hdr_t) + 64] __attribute__((aligned(8)));
+    uint32_t ab = 0;
+    if (!sys_wait_reply(sch, tx, rb, sizeof(rb), &ab, 3000000000ULL)) {
+        open_err_dialog(friendly_app_name(app_id), bin_path, ZX_ERR_TIMED_OUT);
+        return;
+    }
+    const iris_msg_hdr_t* rep = (const iris_msg_hdr_t*)rb;
+    if (rep->status != ZX_OK) {
+        open_err_dialog(friendly_app_name(app_id), bin_path, rep->status);
+    }
 }
 
 static void request_kill_pid(uint64_t pid) {
     if (pid == 0) return;
     zx_handle_t sch = (iris_get_system_channel != NULL) ? iris_get_system_channel() : ZX_HANDLE_INVALID;
     if (sch == ZX_HANDLE_INVALID) return;
+    uint32_t tx = ++g_sys_txid;
     uint8_t buf[sizeof(iris_msg_hdr_t) + sizeof(iris_sys_kill_app_req_t)] __attribute__((aligned(8)));
     iris_sys_kill_app_req_t* kreq = (iris_sys_kill_app_req_t*)(buf + sizeof(iris_msg_hdr_t));
     kreq->pid = pid;
-    iris_msg_hdr_init((iris_msg_hdr_t*)buf, IRIS_PROTO_SYSTEM, IRIS_SYS_OP_KILL_APP, 9202u, sizeof(*kreq));
-    zx_channel_write(sch, 0, buf, sizeof(buf), NULL, 0);
+    iris_msg_hdr_init((iris_msg_hdr_t*)buf, IRIS_PROTO_SYSTEM, IRIS_SYS_OP_KILL_APP, tx, sizeof(*kreq));
+    if (zx_channel_write(sch, 0, buf, sizeof(buf), NULL, 0) == ZX_OK) {
+        uint8_t rb[sizeof(iris_msg_hdr_t) + 64] __attribute__((aligned(8)));
+        sys_wait_reply(sch, tx, rb, sizeof(rb), NULL, 1000000000ULL);
+    }
 }
 
 static void draw_aa_dot(uint32_t* dst, uint32_t bw, uint32_t bh,
@@ -1208,6 +1361,16 @@ static void on_pointer_motion(void* user, uint32_t sid, int32_t x, int32_t y) {
             g_menu_hover_id = nh;
             render_launcher();
         }
+    } else if (g_err_open && sid == g_err_dialog.surface_id) {
+        int eh = 0;
+        int32_t bx = (int32_t)g_err_dialog.w - 108;
+        int32_t by = (int32_t)g_err_dialog.h - 46;
+        if (x >= bx && x < bx + 88 && y >= by && y < by + 30) eh = 1;
+        else if (x >= (int32_t)g_err_dialog.w - 37 && x < (int32_t)g_err_dialog.w - 1 && y >= 1 && y < 36) eh = 2;
+        if (eh != g_err_hover) {
+            g_err_hover = eh;
+            render_err_dialog();
+        }
     } else if (g_ctx_open && sid == g_ctx_menu.surface_id) {
         int ch = 0;
         if (x >= 0 && x < (int32_t)g_ctx_menu.w) {
@@ -1264,6 +1427,27 @@ static void on_pointer_button(void* user, uint32_t sid, uint32_t button, uint32_
                 } else if (g_launcher_open) {
                     toggle_launcher();
                 }
+            }
+        }
+    } else if (g_err_open && sid == g_err_dialog.surface_id) {
+        if (x < 0 && y < 0) { close_err_dialog(); return; }
+        if (is_right) return;
+        int hit = 0;
+        int32_t bx = (int32_t)g_err_dialog.w - 108;
+        int32_t by = (int32_t)g_err_dialog.h - 46;
+        if (x >= bx && x < bx + 88 && y >= by && y < by + 30) hit = 1;
+        else if (x >= (int32_t)g_err_dialog.w - 37 && x < (int32_t)g_err_dialog.w - 1 && y >= 1 && y < 36) hit = 2;
+        g_err_hover = hit;
+        if (state == 1u) {
+            g_err_pressed = hit;
+            render_err_dialog();
+        } else {
+            int prev = g_err_pressed;
+            g_err_pressed = 0;
+            if (prev != 0 && hit == prev) {
+                close_err_dialog();
+            } else {
+                render_err_dialog();
             }
         }
     } else if (g_ctx_open && sid == g_ctx_menu.surface_id) {
@@ -1413,6 +1597,7 @@ int main(void) {
 
     close_tooltip();
     close_ctx_menu();
+    close_err_dialog();
     if (g_launcher_base) { free(g_launcher_base); g_launcher_base = NULL; }
     if (g_launcher_open) shm_surface_destroy(&g_launcher);
     shm_surface_destroy(&g_bar);
