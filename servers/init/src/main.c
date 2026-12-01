@@ -2112,10 +2112,14 @@ __attribute__((noreturn)) void _start(void* start_arg, void* vdso_base) {
             bool        is_guest;
             char        username[64];
             zx_handle_t job;
+            zx_handle_t shell_job;
         } user_session_slot_t;
         user_session_slot_t sessions[8];
         iris_memset(sessions, 0, sizeof(sessions));
-        for (size_t s = 0; s < 8; ++s) sessions[s].job = ZX_HANDLE_INVALID;
+        for (size_t s = 0; s < 8; ++s) {
+            sessions[s].job = ZX_HANDLE_INVALID;
+            sessions[s].shell_job = ZX_HANDLE_INVALID;
+        }
         int      active_session  = -1;
         uint32_t next_session_id = 1u;
         zx_handle_t proc_session_term = ZX_HANDLE_INVALID;
@@ -2244,15 +2248,22 @@ __attribute__((noreturn)) void _start(void* start_arg, void* vdso_base) {
                                     iris_memset(sessions[free_slot].username, 0, sizeof(sessions[free_slot].username));
                                     iris_memcpy(sessions[free_slot].username, safe_username, sizeof(sessions[free_slot].username));
                                     sessions[free_slot].job        = ZX_HANDLE_INVALID;
+                                    sessions[free_slot].shell_job  = ZX_HANDLE_INVALID;
                                     if (g_zx_job_create && g_job_apps != ZX_HANDLE_INVALID) {
                                         zx_status_t jst = g_zx_job_create(g_job_apps, 0, &sessions[free_slot].job);
                                         if (jst != ZX_OK) sessions[free_slot].job = ZX_HANDLE_INVALID;
                                     }
+                                    if (g_zx_job_create) {
+                                        zx_handle_t sh_parent = (g_job_servers != ZX_HANDLE_INVALID) ? g_job_servers : g_root_job;
+                                        zx_status_t sjst = g_zx_job_create(sh_parent, 0, &sessions[free_slot].shell_job);
+                                        if (sjst != ZX_OK) sessions[free_slot].shell_job = ZX_HANDLE_INVALID;
+                                    }
                                     active_session = free_slot;
                                     assigned_sid   = sessions[free_slot].session_id;
-                                    zx_handle_t term_job = (sessions[free_slot].job != ZX_HANDLE_INVALID)
-                                                               ? sessions[free_slot].job
-                                                               : g_job_apps;
+                                    zx_handle_t sh_job = (sessions[free_slot].shell_job != ZX_HANDLE_INVALID)
+                                                             ? sessions[free_slot].shell_job
+                                                             : ((sessions[free_slot].job != ZX_HANDLE_INVALID)
+                                                                    ? sessions[free_slot].job : g_job_apps);
 
                                     if (has_display && pty_client != ZX_HANDLE_INVALID &&
                                         (opt_comp_cli != ZX_HANDLE_INVALID || comp_client != ZX_HANDLE_INVALID)) {
@@ -2267,7 +2278,7 @@ __attribute__((noreturn)) void _start(void* start_arg, void* vdso_base) {
                                         if (sh_net != ZX_HANDLE_INVALID) sh_hnds[num_sh_hnds++] = (spawn_handle_t){ sh_net, PA_HND(PA_USER2, 2) };
                                         const char* sh_argv[2] = { "shell", NULL };
                                         zx_handle_t spawned_shell = ZX_HANDLE_INVALID;
-                                        zx_status_t sst = spawn_vfs_binary(term_job, fshost_client, "shell", "/System/Bin/shell",
+                                        zx_status_t sst = spawn_vfs_binary(sh_job, fshost_client, "shell", "/System/Bin/shell",
                                                                            1, sh_argv, sh_hnds, num_sh_hnds, &spawned_shell);
                                         if (sst == ZX_OK) {
                                             track_session_app(spawned_shell, assigned_sid, "Desktop Shell", "/System/Bin/shell");
@@ -2352,10 +2363,17 @@ __attribute__((noreturn)) void _start(void* start_arg, void* vdso_base) {
                                     if (opt_comp_cli != ZX_HANDLE_INVALID) g_zx_handle_close(opt_comp_cli);
                                     spawn_st = ZX_ERR_INVALID_ARGS;
                                 } else {
+                                    /* Put each user app in its own leaf job so kernel OOM kills only one app, never the session */
+                                    zx_handle_t leaf_job = ZX_HANDLE_INVALID;
+                                    zx_handle_t app_target_job = target_job;
+                                    if (g_zx_job_create && g_zx_job_create(target_job, 0, &leaf_job) == ZX_OK) {
+                                        app_target_job = leaf_job;
+                                    }
                                     zx_handle_t spawned_proc = ZX_HANDLE_INVALID;
-                                    spawn_st = spawn_session_app(target_job, fshost_client, pty_client, comp_client,
+                                    spawn_st = spawn_session_app(app_target_job, fshost_client, pty_client, comp_client,
                                                                  sys_ctrl_cli, net_client, opt_comp_cli, safe_app_id, safe_bin_path,
                                                                  session_is_guest, session_username, &spawned_proc);
+                                    if (leaf_job != ZX_HANDLE_INVALID) g_zx_handle_close(leaf_job);
                                     if (spawn_st == ZX_OK) {
                                         track_session_app(spawned_proc, cur_sid, safe_app_id, safe_bin_path);
                                     } else {
@@ -2538,6 +2556,7 @@ __attribute__((noreturn)) void _start(void* start_arg, void* vdso_base) {
                             }
                             if (active_session >= 0 && sessions[active_session].active) {
                                 kill_and_wait_job(&sessions[active_session].job);
+                                kill_and_wait_job(&sessions[active_session].shell_job);
                                 log_status(STATUS_OKAY, "init", "Logged out user=%s (sid=%u).",
                                            sessions[active_session].username, sessions[active_session].session_id);
                                 sessions[active_session].active = false;
@@ -2588,10 +2607,43 @@ __attribute__((noreturn)) void _start(void* start_arg, void* vdso_base) {
                 }
             } else if (kind == 8 && (pending & ZX_PROCESS_TERMINATED)) {
                 if (slot < g_tracked_apps_cap && g_tracked_apps[slot].proc != ZX_HANDLE_INVALID) {
+                    bool was_shell = (iris_strcmp(g_tracked_apps[slot].path, "/System/Bin/shell") == 0);
+                    uint32_t exited_sid = g_tracked_apps[slot].session_id;
                     log_proc_exit(g_tracked_apps[slot].proc, g_tracked_apps[slot].pid, g_tracked_apps[slot].path);
                     g_zx_handle_close(g_tracked_apps[slot].proc);
                     g_tracked_apps[slot].proc = ZX_HANDLE_INVALID;
                     g_tracked_apps[slot].pid  = 0;
+
+                    /* Self-healing desktop shell: if /System/Bin/shell was killed (e.g. OOM or crash)
+                     * while its session is still active, respawn it immediately so the user is never stuck. */
+                    if (was_shell && !do_shutdown && has_display) {
+                        for (int s = 0; s < 8; ++s) {
+                            if (sessions[s].active && sessions[s].session_id == exited_sid) {
+                                zx_handle_t sh_job = (sessions[s].shell_job != ZX_HANDLE_INVALID)
+                                                         ? sessions[s].shell_job
+                                                         : ((sessions[s].job != ZX_HANDLE_INVALID) ? sessions[s].job : g_job_apps);
+                                zx_handle_t sh_fs  = request_fs_client_channel(fshost_client);
+                                zx_handle_t sh_net = request_net_client_channel(net_client);
+                                zx_handle_t sh_sys = create_sys_ctrl_client();
+                                spawn_handle_t sh_hnds[3];
+                                size_t num_sh_hnds = 0;
+                                if (sh_fs  != ZX_HANDLE_INVALID) sh_hnds[num_sh_hnds++] = (spawn_handle_t){ sh_fs,  PA_HND(PA_NS_DIR, 0) };
+                                if (sh_sys != ZX_HANDLE_INVALID) sh_hnds[num_sh_hnds++] = (spawn_handle_t){ sh_sys, PA_HND(PA_USER2, 1) };
+                                if (sh_net != ZX_HANDLE_INVALID) sh_hnds[num_sh_hnds++] = (spawn_handle_t){ sh_net, PA_HND(PA_USER2, 2) };
+                                const char* sh_argv[2] = { "shell", NULL };
+                                zx_handle_t respawned = ZX_HANDLE_INVALID;
+                                if (spawn_vfs_binary(sh_job, fshost_client, "shell", "/System/Bin/shell",
+                                                     1, sh_argv, sh_hnds, num_sh_hnds, &respawned) == ZX_OK) {
+                                    track_session_app(respawned, exited_sid, "Desktop Shell", "/System/Bin/shell");
+                                    log_status(STATUS_OKAY, "init", "Auto-respawned Desktop Shell for user=%s (sid=%u).",
+                                               sessions[s].username, exited_sid);
+                                } else if (respawned != ZX_HANDLE_INVALID) {
+                                    g_zx_handle_close(respawned);
+                                }
+                                break;
+                            }
+                        }
+                    }
                 }
             } else if (kind == 1 && (pending & ZX_PROCESS_TERMINATED)) {
                 zx_info_process_t pinfo;
@@ -2760,6 +2812,9 @@ __attribute__((noreturn)) void _start(void* start_arg, void* vdso_base) {
             for (int s = 0; s < 8; ++s) {
                 if (sessions[s].job != ZX_HANDLE_INVALID) {
                     kill_and_wait_job(&sessions[s].job);
+                }
+                if (sessions[s].shell_job != ZX_HANDLE_INVALID) {
+                    kill_and_wait_job(&sessions[s].shell_job);
                 }
             }
             if (g_job_apps != ZX_HANDLE_INVALID && g_job_apps != g_root_job && g_zx_task_kill) {

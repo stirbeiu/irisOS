@@ -497,9 +497,9 @@ static void draw_aa_dot(uint32_t* dst, uint32_t fb_w, uint32_t fb_h,
 static void draw_win_spinner(uint32_t* dst, uint32_t fb_w, uint32_t fb_h,
                              float cx, float cy, float radius, float t_sec) {
     const float k_pi = 3.14159265f;
-    const float cycle = 1.8f;
+    const float cycle = 1.4f;
     for (int d = 0; d < 5; ++d) {
-        float raw = (t_sec - (float)d * 0.11f) / cycle;
+        float raw = (t_sec - (float)d * 0.085f) / cycle;
         if (raw < 0.0f) continue;
         float p = raw - floorf(raw);
         /* Authentic Windows 8/10 orbital easing: slow at top, fast through bottom */
@@ -759,11 +759,22 @@ void login_handle_mouse_up(int32_t mx, int32_t my, uint32_t fb_w, uint32_t fb_h)
         g_confirm_power_op = 0;
         g_power_anim_op = op;
         g_power_anim_black = false;
-        for (int f = 0; f < 56; ++f) {
-            g_power_anim_t = (float)f * 0.025f;
-            compositor_invalidate_crossfade_target();
-            composite_and_flush(0, 0, fb_w, fb_h);
-            zx_nanosleep(zx_deadline_after(25000000ULL));
+        g_power_anim_t = 0.0f;
+        compositor_invalidate_crossfade_target();
+        composite_and_flush(0, 0, fb_w, fb_h);
+
+        const char* msg = (op == IRIS_SYS_OP_REBOOT) ? "Restarting..." : "Shutting down...";
+        int32_t tw = measure_text_ft_ex(FONT_FAMILY_SANS, FONT_WEIGHT_LIGHT, false, 20, msg);
+        int32_t sx = (int32_t)fb_w / 2 - (28 + 16 + tw) / 2;
+        int32_t box_x = sx - 5;
+        int32_t box_y = (int32_t)fb_h / 2 - 18;
+        uint64_t t0_ns = zx_clock_get_monotonic();
+        for (;;) {
+            uint64_t elapsed = zx_clock_get_monotonic() - t0_ns;
+            if (elapsed >= 1500000000ULL) break;
+            g_power_anim_t = (float)elapsed / 1000000000.0f;
+            composite_and_flush(box_x, box_y, 36, 36);
+            zx_nanosleep(zx_deadline_after(16000000ULL));
         }
         g_power_anim_black = true;
         compositor_invalidate_crossfade_target();

@@ -317,6 +317,22 @@ static void shm_surface_destroy(shm_surface_t* s) {
     s->shm_fd = -1;
 }
 
+static void shm_surface_commit_rect(shm_surface_t* s, int32_t dx, int32_t dy, uint32_t dw, uint32_t dh) {
+    if (!s || s->surface_id == 0 || !s->backbuf || !s->pixels) return;
+    if (dx < 0) { dw = ((int32_t)dw + dx > 0) ? (uint32_t)((int32_t)dw + dx) : 0u; dx = 0; }
+    if (dy < 0) { dh = ((int32_t)dh + dy > 0) ? (uint32_t)((int32_t)dh + dy) : 0u; dy = 0; }
+    if ((uint32_t)dx >= s->w || (uint32_t)dy >= s->h || dw == 0 || dh == 0) return;
+    if ((uint32_t)dx + dw > s->w) dw = s->w - (uint32_t)dx;
+    if ((uint32_t)dy + dh > s->h) dh = s->h - (uint32_t)dy;
+    for (uint32_t r = 0; r < dh; ++r) {
+        size_t off = ((size_t)dy + r) * s->w + (size_t)dx;
+        memcpy(s->pixels + off, s->backbuf + off, (size_t)dw * sizeof(uint32_t));
+    }
+    wl_surface_attach(g_dpy, s->surface_id, s->buf_id, 0, 0);
+    wl_surface_damage(g_dpy, s->surface_id, dx, dy, (int32_t)dw, (int32_t)dh);
+    wl_surface_commit(g_dpy, s->surface_id);
+}
+
 static void shm_surface_commit(shm_surface_t* s) {
     if (!s || s->surface_id == 0) return;
     if (s->backbuf && s->pixels && s->size > 0) {
@@ -600,9 +616,9 @@ static void draw_aa_dot(uint32_t* dst, uint32_t bw, uint32_t bh,
 static void draw_win_spinner(uint32_t* dst, uint32_t bw, uint32_t bh,
                              float cx, float cy, float radius, float t_sec) {
     const float k_pi = 3.14159265f;
-    const float cycle = 1.8f;
+    const float cycle = 1.4f;
     for (int d = 0; d < 5; ++d) {
-        float raw = (t_sec - (float)d * 0.11f) / cycle;
+        float raw = (t_sec - (float)d * 0.085f) / cycle;
         if (raw < 0.0f) continue;
         float p = raw - floorf(raw);
         float eased = p - 0.135f * sinf(2.0f * k_pi * p);
@@ -744,16 +760,27 @@ static void show_transition_screen_and_send(const char* message, uint32_t sys_op
         int32_t total_w = 28 + 16 + tw;
         int32_t sx = cx - total_w / 2;
 
-        int frames = is_power_off ? 56 : 40;
-        for (int f = 0; f < frames; ++f) {
-            fill_rect(curtain.backbuf, curtain.w, curtain.h, 0, 0, curtain.w, curtain.h, UI_COLOR_ACCENT);
+        /* Frame 0: paint full blue screen + text once */
+        fill_rect(curtain.backbuf, curtain.w, curtain.h, 0, 0, curtain.w, curtain.h, UI_COLOR_ACCENT);
+        draw_text_w(curtain.backbuf, curtain.w, curtain.h, g_face_sans,
+                    20, UI_FONT_WEIGHT_LIGHT, sx + 44, cy - 12, message, 0xFFFFFFFFu);
+        shm_surface_commit(&curtain);
+
+        /* Animate ONLY the 36x36 spinner rect using real wall-clock elapsed time (~60 FPS) */
+        int32_t box_x = sx - 5;
+        int32_t box_y = cy - 18;
+        uint64_t t0_ns = zx_clock_get_monotonic();
+        uint64_t dur_ns = is_power_off ? 1500000000ULL : 1000000000ULL;
+        for (;;) {
+            uint64_t elapsed = zx_clock_get_monotonic() - t0_ns;
+            if (elapsed >= dur_ns) break;
+            float t_sec = (float)elapsed / 1000000000.0f;
+            fill_rect(curtain.backbuf, curtain.w, curtain.h, box_x, box_y, 36, 36, UI_COLOR_ACCENT);
             draw_win_spinner(curtain.backbuf, curtain.w, curtain.h,
-                             (float)(sx + 13), (float)cy, 11.0f, (float)f * 0.025f);
-            draw_text_w(curtain.backbuf, curtain.w, curtain.h, g_face_sans,
-                        20, UI_FONT_WEIGHT_LIGHT, sx + 44, cy - 12, message, 0xFFFFFFFFu);
-            shm_surface_commit(&curtain);
+                             (float)(sx + 13), (float)cy, 11.0f, t_sec);
+            shm_surface_commit_rect(&curtain, box_x, box_y, 36, 36);
             wl_display_roundtrip(g_dpy);
-            zx_nanosleep(zx_deadline_after(25000000ULL));
+            zx_nanosleep(zx_deadline_after(16000000ULL));
         }
 
         if (is_power_off) {
