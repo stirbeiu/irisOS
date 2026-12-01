@@ -788,6 +788,19 @@ static void run_compositor_loop(void) {
                         break;
                     }
 
+                    case IRIS_COMPOSITOR_OP_SHOW_PANIC: {
+                        for (uint32_t h = 0; h < act_handles; ++h) {
+                            if (handles[h] != ZX_HANDLE_INVALID) zx_handle_close(handles[h]);
+                        }
+                        if (req_hdr->payload_len >= sizeof(iris_compositor_panic_req_t)) {
+                            const iris_compositor_panic_req_t* preq =
+                                (const iris_compositor_panic_req_t*)(req_buf + sizeof(iris_msg_hdr_t));
+                            compositor_show_panic_overlay(preq);
+                        }
+                        iris_msg_hdr_init_reply(rep_hdr, req_hdr, ZX_OK, 0);
+                        break;
+                    }
+
                     default: {
                         for (uint32_t h = 0; h < act_handles; ++h) {
                             if (handles[h] != ZX_HANDLE_INVALID) zx_handle_close(handles[h]);

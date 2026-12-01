@@ -512,8 +512,18 @@ typedef struct iris_crypt_status_resp {
 #define IRIS_COMPOSITOR_OP_SET_BOOT_STAGE 0x0036u /**< Advance Haiku-style boot splash stage (1..5), optionally attaching fshost handle */
 #define IRIS_COMPOSITOR_OP_COMMIT         0x0037u /**< Async fire-and-forget buffer swap + dirty damage notification */
 #define IRIS_COMPOSITOR_EVT_INPUT         0x0038u /**< Unsolicited push input event sent on window event_channel */
+#define IRIS_COMPOSITOR_OP_SHOW_PANIC     0x0039u /**< Render fatal OS X-style panic curtain overlay with crash collection progress */
 
 #pragma pack(push, 4)
+/**
+ * @brief Request payload for IRIS_COMPOSITOR_OP_SHOW_PANIC.
+ */
+typedef struct iris_compositor_panic_req {
+    char     service[48];   /**< Critical service that failed (e.g. "fsd", "cryptd", "virtio_blk") */
+    char     reason[160];   /**< Plain-English explanation of what happened */
+    int64_t  exit_code;     /**< Process exit/termination code */
+    uint32_t progress_pct;  /**< Crash log collection progress (0..100) */
+} iris_compositor_panic_req_t;
 /**
  * @brief Request payload for IRIS_COMPOSITOR_OP_SET_BOOT_STAGE.
  */

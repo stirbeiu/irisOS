@@ -1015,6 +1015,78 @@ void init_crash_dialog(const char* details) {
                                      : "The display server recovered automatically.");
 }
 
+void compositor_show_panic_overlay(const iris_compositor_panic_req_t* req) {
+    if (!req || !g_backbuf_surface || !g_backbuf_pixels || !g_scanout_surface) return;
+
+    /* 1. Re-render current desktop into backbuffer cleanly, then apply OS X semi-transparent dark curtain */
+    update_screen(0, 0, g_fb_width, g_fb_height);
+    fill_rect_pixman_over(g_backbuf_surface, 0, 0, g_fb_width, g_fb_height, 0xB8000000u);
+
+    /* 2. Centered solid black panic box (560x232, crisp 1px border) */
+    uint32_t bw = 560u;
+    uint32_t bh = 232u;
+    if (bw + 40u > g_fb_width)  bw = (g_fb_width > 40u) ? (g_fb_width - 40u) : g_fb_width;
+    if (bh + 40u > g_fb_height) bh = (g_fb_height > 40u) ? (g_fb_height - 40u) : g_fb_height;
+    int32_t bx = (int32_t)(g_fb_width - bw) / 2;
+    int32_t by = (int32_t)(g_fb_height - bh) / 2;
+
+    fill_rect_pixman(g_backbuf_surface, bx, by, bw, bh, 0xFF0A0A0Eu);
+    fill_rect_pixman(g_backbuf_surface, bx, by, bw, 1u, 0xFF374151u);
+    fill_rect_pixman(g_backbuf_surface, bx, by + (int32_t)bh - 1, bw, 1u, 0xFF374151u);
+    fill_rect_pixman(g_backbuf_surface, bx, by, 1u, bh, 0xFF374151u);
+    fill_rect_pixman(g_backbuf_surface, bx + (int32_t)bw - 1, by, 1u, bh, 0xFF374151u);
+
+    /* Top red accent strip */
+    fill_rect_pixman(g_backbuf_surface, bx, by, bw, 3u, 0xFFDC2626u);
+
+    /* Headline */
+    draw_text_ft_styled(g_backbuf_pixels, g_fb_width, g_fb_height,
+                        bx + 28, by + 28, 16, FONT_STYLE_BOLD,
+                        "Your computer ran into a problem and needs to restart.",
+                        0xFFFFFFFFu);
+
+    /* Failing service & reason */
+    char svc_line[128];
+    snprintf(svc_line, sizeof(svc_line), "Critical service stopped: %s",
+             (req->service[0] != '\0') ? req->service : "system");
+    draw_text_ft(g_backbuf_pixels, g_fb_width, g_fb_height,
+                 bx + 28, by + 64, 13, svc_line, 0xFFD1D5DBu);
+
+    const char* reason = (req->reason[0] != '\0')
+                             ? req->reason
+                             : "A required system component terminated unexpectedly.";
+    draw_text_ft(g_backbuf_pixels, g_fb_width, g_fb_height,
+                 bx + 28, by + 88, 12, reason, 0xFF9CA3AFu);
+
+    /* Progress bar + percentage */
+    uint32_t pct = (req->progress_pct > 100u) ? 100u : req->progress_pct;
+    int32_t bar_x = bx + 28;
+    int32_t bar_y = by + 148;
+    uint32_t bar_w = bw - 56u;
+    uint32_t bar_h = 6u;
+    fill_rect_pixman(g_backbuf_surface, bar_x, bar_y, bar_w, bar_h, 0xFF1F2937u);
+    uint32_t fill_w = (bar_w * pct) / 100u;
+    if (fill_w > 0) {
+        fill_rect_pixman(g_backbuf_surface, bar_x, bar_y, fill_w, bar_h, 0xFFE5E7EBu);
+    }
+
+    char prog_line[96];
+    if (pct >= 100u) {
+        snprintf(prog_line, sizeof(prog_line), "Crash log collected (100%%). Restarting now...");
+    } else {
+        snprintf(prog_line, sizeof(prog_line), "Collecting crash information... %u%%", pct);
+    }
+    draw_text_ft(g_backbuf_pixels, g_fb_width, g_fb_height,
+                 bx + 28, by + 168, 12, prog_line, 0xFF9CA3AFu);
+
+    /* 3. Copy backbuffer directly to scanout and flush GPU immediately */
+    pixman_image_composite32(PIXMAN_OP_SRC,
+                             g_backbuf_surface, NULL, g_scanout_surface,
+                             0, 0, 0, 0, 0, 0,
+                             (int32_t)g_fb_width, (int32_t)g_fb_height);
+    flush_gpu_scanout(0, 0, g_fb_width, g_fb_height);
+}
+
 /* ==============================================================================
  * Haiku-Style 5-Stage Boot Splash & Wallpaper Cross-Fade State
  * ============================================================================== */

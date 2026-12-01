@@ -2513,8 +2513,41 @@ __attribute__((noreturn)) void _start(void* start_arg, void* vdso_base) {
 
                 if (!do_shutdown && (kind == 2 || kind == 3 || kind == 6)) {
                     log_status(STATUS_FAIL, "init",
-                               "Critical storage service %s crashed. Triggering emergency system reboot...",
-                               sname);
+                               "Critical storage service %s crashed (exit=%lld). Showing panic screen...",
+                               sname, (long long)pinfo.return_code);
+
+                    /* Display OS X-style panic curtain with crash collection progress if displayd is alive */
+                    if (comp_client != ZX_HANDLE_INVALID && g_zx_channel_write) {
+                        uint8_t pbuf[sizeof(iris_msg_hdr_t) + sizeof(iris_compositor_panic_req_t)] __attribute__((aligned(8)));
+                        iris_compositor_panic_req_t* preq =
+                            (iris_compositor_panic_req_t*)(pbuf + sizeof(iris_msg_hdr_t));
+                        iris_memset(preq, 0, sizeof(*preq));
+                        snprintf(preq->service, sizeof(preq->service), "%s", sname);
+                        snprintf(preq->reason, sizeof(preq->reason),
+                                 "A required storage service stopped unexpectedly.");
+                        preq->exit_code = pinfo.return_code;
+
+                        const uint32_t steps[4] = { 0u, 35u, 70u, 100u };
+                        for (int s = 0; s < 4; ++s) {
+                            preq->progress_pct = steps[s];
+                            iris_msg_hdr_init((iris_msg_hdr_t*)pbuf, IRIS_PROTO_COMPOSITOR,
+                                              IRIS_COMPOSITOR_OP_SHOW_PANIC, (uint32_t)(9000 + s),
+                                              sizeof(*preq));
+                            g_zx_channel_write(comp_client, 0, pbuf, sizeof(pbuf), NULL, 0);
+                            if (s == 1 && kind != 2 && fshost_client != ZX_HANDLE_INVALID) {
+                                char plog[256];
+                                snprintf(plog, sizeof(plog),
+                                         "Fatal service crash: %s (exit=%lld)\n",
+                                         sname, (long long)pinfo.return_code);
+                                vfs_write_file_from_buffer(fshost_client, "/tmp/panic.log",
+                                                           plog, iris_strlen(plog));
+                            }
+                            if (g_zx_nanosleep) {
+                                g_zx_nanosleep(iris_deadline_after(800000000ULL)); /* 0.8s per step */
+                            }
+                        }
+                    }
+
                     if (g_zx_system_powerctl && g_root_resource != ZX_HANDLE_INVALID) {
                         g_zx_system_powerctl(g_root_resource, ZX_SYSTEM_POWERCTL_REBOOT, NULL);
                     }

@@ -318,6 +318,7 @@ void render_eye_light_svg(uint32_t* dst_pixels, uint32_t fb_w, uint32_t fb_h,
 void init_crash_dialog(const char* details);
 void compositor_show_error_dialog(const char* title, const char* headline, const char* details);
 void compositor_show_oom_dialog(void);
+void compositor_show_panic_overlay(const iris_compositor_panic_req_t* req);
 bool oom_dialog_handle_click(int32_t local_x, int32_t local_y);
 void render_crash_dialog_contents(void);
 void close_crash_dialog(void);
