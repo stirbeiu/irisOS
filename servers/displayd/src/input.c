@@ -196,12 +196,8 @@ void handle_mouse_button(bool pressed) {
         return;
     }
 
-    /* Check standalone Wayland shell layers first, then legacy taskbar */
-    if (g_num_wl_layers > 0) {
-        if (wl_compositor_handle_pointer(g_cursor_x, g_cursor_y, true, true)) {
-            return;
-        }
-    } else if (taskbar_handle_mouse_down(g_cursor_x, g_cursor_y)) {
+    /* Check standalone Wayland shell layers (legacy built-in taskbar removed) */
+    if (g_num_wl_layers > 0 && wl_compositor_handle_pointer(g_cursor_x, g_cursor_y, true, true)) {
         return;
     }
 
@@ -429,9 +425,6 @@ void poll_input_devices(void) {
         } else if (!login_is_active()) {
             if (g_num_wl_layers > 0) {
                 wl_compositor_handle_pointer(g_cursor_x, g_cursor_y, false, false);
-            } else {
-                /* 1. Taskbar hover highlight state (only dirties individual button rect when hover ID changes) */
-                taskbar_update_hover(g_cursor_x, g_cursor_y);
             }
 
             /* 2. Focused window caption button hover state (only dirties 96x30 strip when hovered button changes) */

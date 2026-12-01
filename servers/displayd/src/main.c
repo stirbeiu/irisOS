@@ -995,6 +995,16 @@ static void run_compositor_loop(void) {
                         break;
                     }
 
+                    case IRIS_COMPOSITOR_OP_SHOW_LOGIN: {
+                        for (uint32_t h = 0; h < act_handles; ++h) {
+                            if (handles[h] != ZX_HANDLE_INVALID) zx_handle_close(handles[h]);
+                        }
+                        login_show();
+                        dirty_rect_union(0, 0, g_fb_width, g_fb_height);
+                        iris_msg_hdr_init_reply(rep_hdr, req_hdr, ZX_OK, 0);
+                        break;
+                    }
+
                     default: {
                         for (uint32_t h = 0; h < act_handles; ++h) {
                             if (handles[h] != ZX_HANDLE_INVALID) zx_handle_close(handles[h]);
@@ -1019,7 +1029,6 @@ static void run_compositor_loop(void) {
         /* 4. Render Tick Pacing: when deadline reached, perform AT MOST one full window/desktop render pass */
         zx_time_t now = zx_clock_get_monotonic();
         if (now >= next_frame_deadline) {
-            taskbar_update_clock();
             if (g_dirty_active) {
                 composite_and_flush(g_dirty_rect.x, g_dirty_rect.y, g_dirty_rect.w, g_dirty_rect.h);
                 g_dirty_active = false;

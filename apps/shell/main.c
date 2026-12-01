@@ -50,6 +50,7 @@ typedef struct shm_surface {
     int       shm_fd;
     uint32_t  w, h, stride, size;
     uint32_t* pixels;
+    uint32_t* backbuf;
     pixman_image_t* img;
 } shm_surface_t;
 
@@ -65,7 +66,7 @@ static shm_surface_t g_bar         = {0};
 static shm_surface_t g_launcher    = {0};
 static bool          g_launcher_open = false;
 
-static int32_t       g_bar_hover_x = -1;
+static int           g_bar_hover_zone = 0; /* 0 = none, 1 = Apps, 2 = Terminal */
 static bool          g_net_online  = false;
 static char          g_time_str[16] = "00:00";
 static char          g_date_str[24] = "";
@@ -188,6 +189,14 @@ static bool shm_surface_create(shm_surface_t* s, uint32_t w, uint32_t h,
         return false;
     }
     s->pixels     = (uint32_t*)mem;
+    s->backbuf    = (uint32_t*)malloc(s->size);
+    if (!s->backbuf) {
+        munmap(s->pixels, s->size);
+        close(s->shm_fd);
+        s->pixels = NULL;
+        s->shm_fd = -1;
+        return false;
+    }
     s->surface_id = wl_compositor_create_surface(g_dpy, g_comp_id);
     s->layer_id   = zwlr_layer_shell_create_surface(g_dpy, g_lshell_id, s->surface_id,
                                                     layer, anchor, w, h, excl, ns);
@@ -201,6 +210,7 @@ static void shm_surface_destroy(shm_surface_t* s) {
     wl_surface_destroy(g_dpy, s->surface_id);
     wl_buffer_destroy(g_dpy, s->buf_id);
     wl_shm_pool_destroy(g_dpy, s->pool_id);
+    if (s->backbuf) free(s->backbuf);
     if (s->pixels && s->size > 0) munmap(s->pixels, s->size);
     if (s->shm_fd >= 0) close(s->shm_fd);
     memset(s, 0, sizeof(*s));
@@ -209,6 +219,9 @@ static void shm_surface_destroy(shm_surface_t* s) {
 
 static void shm_surface_commit(shm_surface_t* s) {
     if (!s || s->surface_id == 0) return;
+    if (s->backbuf && s->pixels && s->size > 0) {
+        memcpy(s->pixels, s->backbuf, s->size);
+    }
     wl_surface_attach(g_dpy, s->surface_id, s->buf_id, 0, 0);
     wl_surface_damage(g_dpy, s->surface_id, 0, 0, (int32_t)s->w, (int32_t)s->h);
     wl_surface_commit(g_dpy, s->surface_id);
@@ -218,7 +231,13 @@ static void shm_surface_commit(shm_surface_t* s) {
  * Live System Status (Clock, netd, init actions)
  * ============================================================================== */
 
-static void update_clock_and_net(void) {
+static bool update_clock_and_net(void) {
+    char prev_time[16];
+    char prev_date[24];
+    bool prev_net = g_net_online;
+    memcpy(prev_time, g_time_str, sizeof(prev_time));
+    memcpy(prev_date, g_date_str, sizeof(prev_date));
+
     time_t now = time(NULL);
     if (now > 0) {
         struct tm* tm = gmtime(&now);
@@ -245,6 +264,37 @@ static void update_clock_and_net(void) {
             }
         }
     }
+    return (prev_net != g_net_online) ||
+           (strcmp(prev_time, g_time_str) != 0) ||
+           (strcmp(prev_date, g_date_str) != 0);
+}
+
+static void draw_filled_circle(uint32_t* dst, uint32_t bw, uint32_t bh,
+                               int32_t cx, int32_t cy, int32_t r, uint32_t argb) {
+    int32_t r2 = r * r;
+    for (int32_t dy = -r; dy <= r; ++dy) {
+        int32_t py = cy + dy;
+        if (py < 0 || py >= (int32_t)bh) continue;
+        uint32_t* row = dst + (size_t)py * bw;
+        for (int32_t dx = -r; dx <= r; ++dx) {
+            if (dx * dx + dy * dy <= r2) {
+                int32_t px = cx + dx;
+                if (px >= 0 && px < (int32_t)bw) row[px] = argb;
+            }
+        }
+    }
+}
+
+static int32_t measure_text(FT_Face face, uint32_t px_size, const char* text) {
+    if (!face || !text) return 0;
+    FT_Set_Pixel_Sizes(face, 0, px_size);
+    int32_t w = 0;
+    for (const char* p = text; *p != '\0'; ++p) {
+        if (FT_Load_Char(face, (FT_ULong)(uint8_t)*p, FT_LOAD_DEFAULT) == 0) {
+            w += (int32_t)(face->glyph->advance.x >> 6);
+        }
+    }
+    return w;
 }
 
 static void show_transition_screen_and_send(const char* message, uint32_t sys_opcode) {
@@ -252,15 +302,50 @@ static void show_transition_screen_and_send(const char* message, uint32_t sys_op
         shm_surface_destroy(&g_launcher);
         g_launcher_open = false;
     }
+
+    /* 12-position orbiting Light Metro spinner table (radius = 18px) */
+    static const int32_t k_dx[12] = {  0,  9, 16, 18, 16,  9,  0, -9, -16, -18, -16, -9 };
+    static const int32_t k_dy[12] = { -18, -16, -9, 0, 9, 16, 18, 16,  9,  0,  -9, -16 };
+
     shm_surface_t curtain;
+    bool is_power_off = (sys_opcode == IRIS_SYS_OP_SHUTDOWN || sys_opcode == IRIS_SYS_OP_REBOOT);
     if (shm_surface_create(&curtain, g_out_w, g_out_h, ZWLR_LAYER_OVERLAY,
                            ZWLR_ANCHOR_TOP | ZWLR_ANCHOR_LEFT, 0, "transition")) {
-        fill_rect(curtain.pixels, curtain.w, curtain.h, 0, 0, curtain.w, curtain.h, UI_COLOR_BG_SURFACE);
-        draw_text(curtain.pixels, curtain.w, curtain.h, g_face_disp ? g_face_disp : g_face_bold,
-                  UI_FONT_SIZE_DISPLAY, (int32_t)curtain.w / 2 - 120, (int32_t)curtain.h / 2 - 20,
-                  message, UI_COLOR_TEXT_PRIMARY);
-        shm_surface_commit(&curtain);
-        wl_display_roundtrip(g_dpy);
+        FT_Face title_face = g_face_disp ? g_face_disp : g_face_bold;
+        int32_t tw = measure_text(title_face, UI_FONT_SIZE_DISPLAY, message);
+        int32_t cx = (int32_t)curtain.w / 2;
+        int32_t cy = (int32_t)curtain.h / 2;
+
+        /* Spin Metro loading circle for 1.5s (power) or 1.0s (log off) at ~25 FPS */
+        int frames = is_power_off ? 38 : 25;
+        for (int f = 0; f < frames; ++f) {
+            fill_rect(curtain.backbuf, curtain.w, curtain.h, 0, 0, curtain.w, curtain.h, UI_COLOR_BG_SURFACE);
+            /* Draw 5 trailing dots orbiting around (cx, cy - 34) */
+            for (int d = 0; d < 5; ++d) {
+                int idx = (f - d + 120) % 12;
+                int32_t rad = (d == 0) ? 4 : ((d < 3) ? 3 : 2);
+                uint32_t col = (d == 0) ? UI_COLOR_ACCENT :
+                               (d == 1) ? 0xFF3385D0u :
+                               (d == 2) ? 0xFF66A3E0u :
+                               (d == 3) ? 0xFF99C2ECu : 0xFFCCDFF5u;
+                draw_filled_circle(curtain.backbuf, curtain.w, curtain.h,
+                                   cx + k_dx[idx], (cy - 34) + k_dy[idx], rad, col);
+            }
+            draw_text(curtain.backbuf, curtain.w, curtain.h, title_face,
+                      UI_FONT_SIZE_DISPLAY, cx - tw / 2, cy + 8,
+                      message, UI_COLOR_TEXT_PRIMARY);
+            shm_surface_commit(&curtain);
+            wl_display_roundtrip(g_dpy);
+            zx_nanosleep(zx_deadline_after(40000000ULL)); /* 40ms */
+        }
+
+        /* For Shut down / Restart, visually power off the display to solid black first */
+        if (is_power_off) {
+            fill_rect(curtain.backbuf, curtain.w, curtain.h, 0, 0, curtain.w, curtain.h, 0xFF000000u);
+            shm_surface_commit(&curtain);
+            wl_display_roundtrip(g_dpy);
+            zx_nanosleep(zx_deadline_after(350000000ULL)); /* 350ms black screen before ACPI off */
+        }
     }
 
     zx_handle_t sch = (iris_get_system_channel != NULL) ? iris_get_system_channel() : ZX_HANDLE_INVALID;
@@ -289,85 +374,87 @@ static void request_spawn_app(const char* app_id, const char* bin_path) {
  * ============================================================================== */
 
 static void render_bar(void) {
-    if (!g_bar.pixels) return;
+    if (!g_bar.backbuf) return;
     uint32_t w = g_bar.w;
     uint32_t h = g_bar.h;
+    uint32_t* buf = g_bar.backbuf;
 
     /* Flat Light Metro surface + crisp 1px top border */
-    fill_rect(g_bar.pixels, w, h, 0, 0, w, h, UI_COLOR_BG_SURFACE);
-    fill_rect(g_bar.pixels, w, h, 0, 0, w, UI_BORDER_PX, UI_COLOR_BORDER);
+    fill_rect(buf, w, h, 0, 0, w, h, UI_COLOR_BG_SURFACE);
+    fill_rect(buf, w, h, 0, 0, w, UI_BORDER_PX, UI_COLOR_BORDER);
 
     /* Left: Apps Launcher button (x = 0..84) */
-    bool hover_apps = (g_bar_hover_x >= 0 && g_bar_hover_x < 84);
+    bool hover_apps = (g_bar_hover_zone == 1);
     if (g_launcher_open || hover_apps) {
-        fill_rect(g_bar.pixels, w, h, 0, 1, 84, h - 1, g_launcher_open ? UI_COLOR_ACCENT : UI_COLOR_BG_HOVER);
+        fill_rect(buf, w, h, 0, 1, 84, h - 1, g_launcher_open ? UI_COLOR_ACCENT : UI_COLOR_BG_HOVER);
     }
     uint32_t apps_fg = g_launcher_open ? UI_COLOR_ACCENT_TEXT : UI_COLOR_TEXT_PRIMARY;
-    draw_icon(g_bar.pixels, w, h, ICON_APPS, 18, 12, 13, apps_fg);
-    draw_text(g_bar.pixels, w, h, g_face_bold ? g_face_bold : g_face_sans,
+    draw_icon(buf, w, h, ICON_APPS, 18, 12, 13, apps_fg);
+    draw_text(buf, w, h, g_face_bold ? g_face_bold : g_face_sans,
               UI_FONT_SIZE_BODY, 36, 14, "Apps", apps_fg);
 
     /* Center: Pinned Terminal button */
     int32_t term_x = (int32_t)(w / 2u) - 52;
-    bool hover_term = (g_bar_hover_x >= term_x && g_bar_hover_x < term_x + 104);
+    bool hover_term = (g_bar_hover_zone == 2);
     if (hover_term) {
-        fill_rect(g_bar.pixels, w, h, term_x, 1, 104, h - 1, UI_COLOR_BG_HOVER);
+        fill_rect(buf, w, h, term_x, 1, 104, h - 1, UI_COLOR_BG_HOVER);
     }
-    draw_icon(g_bar.pixels, w, h, ICON_TERMINAL, 18, term_x + 10, 13, UI_COLOR_TEXT_PRIMARY);
-    draw_text(g_bar.pixels, w, h, g_face_sans, UI_FONT_SIZE_BODY, term_x + 34, 14, "Terminal", UI_COLOR_TEXT_PRIMARY);
-    fill_rect(g_bar.pixels, w, h, term_x + 16, (int32_t)h - UI_ACCENT_BAR_H, 72, UI_ACCENT_BAR_H, UI_COLOR_ACCENT);
+    draw_icon(buf, w, h, ICON_TERMINAL, 18, term_x + 10, 13, UI_COLOR_TEXT_PRIMARY);
+    draw_text(buf, w, h, g_face_sans, UI_FONT_SIZE_BODY, term_x + 34, 14, "Terminal", UI_COLOR_TEXT_PRIMARY);
+    fill_rect(buf, w, h, term_x + 16, (int32_t)h - UI_ACCENT_BAR_H, 72, UI_ACCENT_BAR_H, UI_COLOR_ACCENT);
 
     /* Right: Live Network indicator + Clock & Date (Fira Sans Condensed) */
     int32_t net_x = (int32_t)w - 118;
-    draw_icon(g_bar.pixels, w, h, ICON_NETWORK, 18, net_x, 13,
+    draw_icon(buf, w, h, ICON_NETWORK, 18, net_x, 13,
               g_net_online ? UI_COLOR_TEXT_PRIMARY : UI_COLOR_DANGER);
-    fill_rect(g_bar.pixels, w, h, net_x + 15, 11, 5, 5,
+    fill_rect(buf, w, h, net_x + 15, 11, 5, 5,
               g_net_online ? UI_COLOR_SUCCESS : UI_COLOR_DANGER);
 
     int32_t clk_x = (int32_t)w - 84;
-    draw_text(g_bar.pixels, w, h, g_face_bold ? g_face_bold : g_face_cond,
+    draw_text(buf, w, h, g_face_bold ? g_face_bold : g_face_cond,
               UI_FONT_SIZE_CAPTION, clk_x, 8, g_time_str, UI_COLOR_TEXT_PRIMARY);
-    draw_text(g_bar.pixels, w, h, g_face_cond ? g_face_cond : g_face_sans,
+    draw_text(buf, w, h, g_face_cond ? g_face_cond : g_face_sans,
               11, clk_x, 23, g_date_str, UI_COLOR_TEXT_SECONDARY);
 
     shm_surface_commit(&g_bar);
 }
 
 static void render_launcher(void) {
-    if (!g_launcher_open || !g_launcher.pixels) return;
+    if (!g_launcher_open || !g_launcher.backbuf) return;
     uint32_t w = g_launcher.w;
     uint32_t h = g_launcher.h;
+    uint32_t* buf = g_launcher.backbuf;
 
-    fill_rect(g_launcher.pixels, w, h, 0, 0, w, h, UI_COLOR_BG_CANVAS);
-    fill_rect(g_launcher.pixels, w, h, 0, 0, w, 1, UI_COLOR_BORDER);
-    fill_rect(g_launcher.pixels, w, h, 0, (int32_t)h - 1, w, 1, UI_COLOR_BORDER);
-    fill_rect(g_launcher.pixels, w, h, 0, 0, 1, h, UI_COLOR_BORDER);
-    fill_rect(g_launcher.pixels, w, h, (int32_t)w - 1, 0, 1, h, UI_COLOR_BORDER);
+    fill_rect(buf, w, h, 0, 0, w, h, UI_COLOR_BG_CANVAS);
+    fill_rect(buf, w, h, 0, 0, w, 1, UI_COLOR_BORDER);
+    fill_rect(buf, w, h, 0, (int32_t)h - 1, w, 1, UI_COLOR_BORDER);
+    fill_rect(buf, w, h, 0, 0, 1, h, UI_COLOR_BORDER);
+    fill_rect(buf, w, h, (int32_t)w - 1, 0, 1, h, UI_COLOR_BORDER);
 
     /* Instrument Serif display title */
-    draw_text(g_launcher.pixels, w, h, g_face_disp ? g_face_disp : g_face_bold,
+    draw_text(buf, w, h, g_face_disp ? g_face_disp : g_face_bold,
               28, 20, 16, "Applications", UI_COLOR_TEXT_PRIMARY);
 
     /* Terminal app row (y = 68..108) */
-    fill_rect(g_launcher.pixels, w, h, 16, 68, w - 32, 40, UI_COLOR_BG_SURFACE);
-    draw_icon(g_launcher.pixels, w, h, ICON_TERMINAL, 20, 26, 78, UI_COLOR_ACCENT);
-    draw_text(g_launcher.pixels, w, h, g_face_bold ? g_face_bold : g_face_sans,
+    fill_rect(buf, w, h, 16, 68, w - 32, 40, UI_COLOR_BG_SURFACE);
+    draw_icon(buf, w, h, ICON_TERMINAL, 20, 26, 78, UI_COLOR_ACCENT);
+    draw_text(buf, w, h, g_face_bold ? g_face_bold : g_face_sans,
               UI_FONT_SIZE_BODY, 56, 74, "Terminal", UI_COLOR_TEXT_PRIMARY);
-    draw_text(g_launcher.pixels, w, h, g_face_sans,
+    draw_text(buf, w, h, g_face_sans,
               11, 56, 91, "Command line & shell", UI_COLOR_TEXT_SECONDARY);
 
     /* Bottom Power bar (y = h - 48..h) */
-    fill_rect(g_launcher.pixels, w, h, 1, (int32_t)h - 48, w - 2, 47, UI_COLOR_BG_SURFACE);
-    fill_rect(g_launcher.pixels, w, h, 1, (int32_t)h - 48, w - 2, 1, UI_COLOR_BORDER);
+    fill_rect(buf, w, h, 1, (int32_t)h - 48, w - 2, 47, UI_COLOR_BG_SURFACE);
+    fill_rect(buf, w, h, 1, (int32_t)h - 48, w - 2, 1, UI_COLOR_BORDER);
 
-    draw_icon(g_launcher.pixels, w, h, ICON_LOGOUT, 16, 16, (int32_t)h - 33, UI_COLOR_TEXT_PRIMARY);
-    draw_text(g_launcher.pixels, w, h, g_face_sans, 12, 36, (int32_t)h - 32, "Log off", UI_COLOR_TEXT_PRIMARY);
+    draw_icon(buf, w, h, ICON_LOGOUT, 16, 16, (int32_t)h - 33, UI_COLOR_TEXT_PRIMARY);
+    draw_text(buf, w, h, g_face_sans, 12, 36, (int32_t)h - 32, "Log off", UI_COLOR_TEXT_PRIMARY);
 
-    draw_icon(g_launcher.pixels, w, h, ICON_RESTART, 16, 108, (int32_t)h - 33, UI_COLOR_TEXT_PRIMARY);
-    draw_text(g_launcher.pixels, w, h, g_face_sans, 12, 128, (int32_t)h - 32, "Restart", UI_COLOR_TEXT_PRIMARY);
+    draw_icon(buf, w, h, ICON_RESTART, 16, 108, (int32_t)h - 33, UI_COLOR_TEXT_PRIMARY);
+    draw_text(buf, w, h, g_face_sans, 12, 128, (int32_t)h - 32, "Restart", UI_COLOR_TEXT_PRIMARY);
 
-    draw_icon(g_launcher.pixels, w, h, ICON_POWER, 16, 200, (int32_t)h - 33, UI_COLOR_DANGER);
-    draw_text(g_launcher.pixels, w, h, g_face_sans, 12, 220, (int32_t)h - 32, "Shut down", UI_COLOR_DANGER);
+    draw_icon(buf, w, h, ICON_POWER, 16, 200, (int32_t)h - 33, UI_COLOR_DANGER);
+    draw_text(buf, w, h, g_face_sans, 12, 220, (int32_t)h - 32, "Shut down", UI_COLOR_DANGER);
 
     shm_surface_commit(&g_launcher);
 }
@@ -400,8 +487,14 @@ static void on_output_mode(void* user, uint32_t w, uint32_t h) {
 
 static void on_pointer_motion(void* user, uint32_t sid, int32_t x, int32_t y) {
     (void)user; (void)y;
+    int new_zone = 0;
     if (sid == g_bar.surface_id) {
-        g_bar_hover_x = x;
+        int32_t term_x = (int32_t)(g_bar.w / 2u) - 52;
+        if (x >= 0 && x < 84) new_zone = 1;
+        else if (x >= term_x && x < term_x + 104) new_zone = 2;
+    }
+    if (new_zone != g_bar_hover_zone) {
+        g_bar_hover_zone = new_zone;
         render_bar();
     }
 }
@@ -484,8 +577,9 @@ int main(void) {
             if (pfd.revents & POLLHUP) break;
             if (wl_display_dispatch_nonblock(g_dpy) < 0) break;
         } else {
-            update_clock_and_net();
-            render_bar();
+            if (update_clock_and_net()) {
+                render_bar();
+            }
         }
     }
 

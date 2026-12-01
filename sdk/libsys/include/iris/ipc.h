@@ -540,6 +540,7 @@ typedef struct iris_crypt_status_resp {
 #define IRIS_COMPOSITOR_OP_COMMIT         0x0037u /**< Async fire-and-forget buffer swap + dirty damage notification */
 #define IRIS_COMPOSITOR_EVT_INPUT         0x0038u /**< Unsolicited push input event sent on window event_channel */
 #define IRIS_COMPOSITOR_OP_SHOW_PANIC     0x0039u /**< Render fatal OS X-style panic curtain overlay with crash collection progress */
+#define IRIS_COMPOSITOR_OP_SHOW_LOGIN     0x003Au /**< Transition compositor back to Light Metro login screen (e.g. on logout) */
 
 #pragma pack(push, 4)
 /**

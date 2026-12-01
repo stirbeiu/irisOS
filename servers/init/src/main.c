@@ -2224,8 +2224,12 @@ __attribute__((noreturn)) void _start(void* start_arg, void* vdso_base) {
 
                             if (has_display && pty_client != ZX_HANDLE_INVALID &&
                                 (opt_comp_cli != ZX_HANDLE_INVALID || comp_client != ZX_HANDLE_INVALID)) {
+                                if (opt_comp_cli != ZX_HANDLE_INVALID) {
+                                    g_zx_handle_close(opt_comp_cli);
+                                }
                                 /* Spawn standalone Wayland desktop shell (/System/Bin/shell) without
-                                 * calling back into displayd (shell connects via /tmp/wayland-0). */
+                                 * calling back into displayd (shell connects via /tmp/wayland-0).
+                                 * Terminal is no longer auto-launched on login; users open it from Apps. */
                                 {
                                     zx_handle_t sh_fs  = request_fs_client_channel(fshost_client);
                                     zx_handle_t sh_net = request_net_client_channel(net_client);
@@ -2241,24 +2245,12 @@ __attribute__((noreturn)) void _start(void* start_arg, void* vdso_base) {
                                                                        1, sh_argv, sh_hnds, num_sh_hnds, &spawned_shell);
                                     if (sst == ZX_OK) {
                                         track_session_app(spawned_shell, "Desktop Shell", "/System/Bin/shell");
-                                        log_status(STATUS_OKAY, "init", "Started standalone Wayland shell (/System/Bin/shell).");
+                                        log_status(STATUS_OKAY, "init", "Started standalone Wayland shell (user=%s).",
+                                                   session_is_guest ? "guest" : session_username);
                                     } else {
                                         if (spawned_shell != ZX_HANDLE_INVALID) g_zx_handle_close(spawned_shell);
                                         log_status(STATUS_WARN, "init", "Standalone /System/Bin/shell unavailable (status=%d).", sst);
                                     }
-                                }
-
-                                zx_handle_t spawned_term = ZX_HANDLE_INVALID;
-                                zx_status_t tst = spawn_session_app(term_job, fshost_client, pty_client, comp_client, sys_ctrl_cli,
-                                                                    net_client, opt_comp_cli, "terminal", "/System/Bin/terminal",
-                                                                    session_is_guest, session_username, &spawned_term);
-                                if (tst == ZX_OK) {
-                                    track_session_app(spawned_term, "Terminal", "/System/Bin/terminal");
-                                    log_status(STATUS_OKAY, "init", "Started session terminal (user=%s).",
-                                               session_is_guest ? "guest" : session_username);
-                                } else {
-                                    if (spawned_term != ZX_HANDLE_INVALID) g_zx_handle_close(spawned_term);
-                                    log_status(STATUS_FAIL, "init", "Failed to start /System/Bin/terminal (status=%d).", tst);
                                 }
                             } else if (opt_comp_cli != ZX_HANDLE_INVALID) {
                                 g_zx_handle_close(opt_comp_cli);
@@ -2423,6 +2415,11 @@ __attribute__((noreturn)) void _start(void* start_arg, void* vdso_base) {
                             session_is_guest = false;
                             iris_memset(session_username, 0, sizeof(session_username));
                             send_fshost_user_logout(fshost_client);
+                            if (comp_client != ZX_HANDLE_INVALID && g_zx_channel_write) {
+                                iris_msg_hdr_t lreq;
+                                iris_msg_hdr_init(&lreq, IRIS_PROTO_COMPOSITOR, IRIS_COMPOSITOR_OP_SHOW_LOGIN, 0x7100u, 0);
+                                g_zx_channel_write(comp_client, 0, &lreq, sizeof(lreq), NULL, 0);
+                            }
                             iris_msg_hdr_t rep;
                             iris_msg_hdr_init_reply(&rep, req, ZX_OK, 0);
                             g_zx_channel_write(active_srv, 0, &rep, sizeof(rep), NULL, 0);

@@ -1094,27 +1094,10 @@ void compositor_show_panic_overlay(const iris_compositor_panic_req_t* req) {
 bool     g_boot_splash_active = false;
 uint32_t g_boot_stage         = 0;
 
-static char*  g_boot_eye_svg_mem = NULL;
-static size_t g_boot_eye_svg_len = 0;
-
 void set_boot_splash_eye_svg(const char* data, size_t len) {
-    if (g_boot_eye_svg_mem) {
-        free(g_boot_eye_svg_mem);
-        g_boot_eye_svg_mem = NULL;
-        g_boot_eye_svg_len = 0;
-    }
-    if (data && len > 0) {
-        g_boot_eye_svg_mem = (char*)malloc(len + 1);
-        if (g_boot_eye_svg_mem) {
-            memcpy(g_boot_eye_svg_mem, data, len);
-            g_boot_eye_svg_mem[len] = '\0';
-            g_boot_eye_svg_len = len;
-        }
-    }
+    (void)data;
+    (void)len;
 }
-
-static void render_boot_logo_svg(uint32_t* dst_pixels, uint32_t fb_w, uint32_t fb_h,
-                                 int32_t dst_x, int32_t dst_y, uint32_t dst_w, uint32_t dst_h);
 
 static uint32_t g_last_full_boot_stage  = 0xFFFFFFFFu;
 static bool     g_suppress_screen_flush = false;
@@ -1124,49 +1107,29 @@ void render_boot_splash_ex(uint32_t stage, uint32_t stage_alpha) {
     g_boot_stage = stage;
     if (stage_alpha > 256u) stage_alpha = 256u;
 
-    const uint32_t card_w = 580u;
-    const uint32_t card_h = 390u;
-    const int32_t  card_x = ((int32_t)g_fb_width  - (int32_t)card_w) / 2;
-    const int32_t  card_y = ((int32_t)g_fb_height - (int32_t)card_h) / 2;
-    const uint32_t q1     = card_h / 4u;
-    const uint32_t q3     = (card_h * 3u) / 4u;
-
     static const uint32_t k_boot_icons[5] = {
         0xE322u, /* Stage 1: memory (Kernel/PCIe) */
         0xE30Cu, /* Stage 2: desktop_windows (GPU/Input/PTY) */
         0xE1DBu, /* Stage 3: storage (VirtIO Block) */
-        0xE32Au, /* Stage 4: security (iris_crypt + VFS) */
+        0xE32Au, /* Stage 4: security (cryptd + fsd) */
         0xEB9Bu  /* Stage 5: rocket_launch (Session Ready) */
     };
 
     const int32_t icon_size = 32;
     const int32_t spacing   = 68;
-    const int32_t start_x   = card_x + ((int32_t)card_w / 2) - (2 * spacing) - (icon_size / 2);
-    const int32_t icon_y    = card_y + 280;
+    const int32_t start_x   = ((int32_t)g_fb_width / 2) - (2 * spacing) - (icon_size / 2);
+    const int32_t icon_y    = ((int32_t)g_fb_height / 2) + 28;
 
     /* Fast-path 60 FPS partial update when only the active stage icon's fade-in alpha changes */
     if (stage == g_last_full_boot_stage && stage >= 1u && stage <= 5u) {
         uint32_t idx = stage - 1u;
         int32_t ix = start_x + (int32_t)(idx * (uint32_t)spacing);
-        for (int32_t row = 0; row < icon_size; row++) {
-            int32_t sy = icon_y + row;
-            uint32_t rel_y = (uint32_t)(sy - card_y);
-            uint32_t bg = 0xFFFFFFFFu;
-            if (rel_y > q3) {
-                uint32_t d = card_h - q3;
-                uint32_t t = ((rel_y - q3) * (255u - 0xCCu)) / (d ? d : 1u);
-                uint32_t c = 255u - t;
-                bg = 0xFF000000u | (c << 16) | (c << 8) | c;
-            }
-            uint32_t* dst_row = g_backbuf_pixels + (size_t)sy * g_fb_width + (size_t)ix;
-            for (int32_t col_x = 0; col_x < icon_size; col_x++) {
-                dst_row[col_x] = bg;
-            }
-        }
+        fill_rect_pixman(g_backbuf_surface, ix, icon_y, (uint32_t)icon_size, (uint32_t)icon_size,
+                         UI_COLOR_BG_SURFACE);
         uint32_t inv = 256u - stage_alpha;
-        uint32_t r = (0xB0u * inv + 0x11u * stage_alpha) >> 8;
-        uint32_t g = (0xB6u * inv + 0x11u * stage_alpha) >> 8;
-        uint32_t b = (0xC0u * inv + 0x11u * stage_alpha) >> 8;
+        uint32_t r = (0x8Au * inv + 0x00u * stage_alpha) >> 8;
+        uint32_t g = (0x93u * inv + 0x67u * stage_alpha) >> 8;
+        uint32_t b = (0xA0u * inv + 0xC0u * stage_alpha) >> 8;
         uint32_t col = 0xFF000000u | (r << 16) | (g << 8) | b;
         draw_material_icon(g_backbuf_pixels, g_fb_width, g_fb_height,
                            ix, icon_y, (uint32_t)icon_size, k_boot_icons[idx], col);
@@ -1176,39 +1139,27 @@ void render_boot_splash_ex(uint32_t stage, uint32_t stage_alpha) {
 
     g_last_full_boot_stage = stage;
 
-    /* 1. Pure black full-screen backdrop */
-    fill_rect_pixman(g_backbuf_surface, 0, 0, g_fb_width, g_fb_height, 0xFF000000u);
+    /* 1. Pure Light Metro full-screen surface */
+    fill_rect_pixman(g_backbuf_surface, 0, 0, g_fb_width, g_fb_height, UI_COLOR_BG_SURFACE);
 
-    /* 2. Centered frosted-white card matching the login window design (580x390) */
-    fill_rect_vgradient_over(g_backbuf_pixels, g_fb_width, g_fb_height, card_x, card_y,
-                             card_w, q1, 0xCCFFFFFFu, 0xFFFFFFFFu);
-    fill_rect_vgradient_over(g_backbuf_pixels, g_fb_width, g_fb_height, card_x, card_y + (int32_t)q1,
-                             card_w, q3 - q1, 0xFFFFFFFFu, 0xFFFFFFFFu);
-    fill_rect_vgradient_over(g_backbuf_pixels, g_fb_width, g_fb_height, card_x, card_y + (int32_t)q3,
-                             card_w, card_h - q3, 0xFFFFFFFFu, 0xCCFFFFFFu);
+    /* 2. Clean Instrument Serif wordmark (old logo scrapped) */
+    const char* wordmark = "irisOS";
+    int32_t wm_w = measure_text_ft_ex(FONT_FAMILY_INSTRUMENT_SERIF, FONT_WEIGHT_REGULAR, false, 56, wordmark);
+    draw_text_ft_ex(g_backbuf_pixels, g_fb_width, g_fb_height,
+                    ((int32_t)g_fb_width - wm_w) / 2, ((int32_t)g_fb_height / 2) - 84,
+                    56, FONT_FAMILY_INSTRUMENT_SERIF, FONT_WEIGHT_REGULAR, false,
+                    wordmark, UI_COLOR_TEXT_PRIMARY);
 
-    /* 3. irisOS vertical logo + wordmark (light_text_vertical.svg, 505:605) */
-    const uint32_t logo_w = 176u;
-    const uint32_t logo_h = 211u;
-    const int32_t  logo_x = card_x + ((int32_t)card_w - (int32_t)logo_w) / 2;
-    const int32_t  logo_y = card_y + 48;
-    if (g_boot_eye_svg_mem && g_boot_eye_svg_len > 0) {
-        render_boot_logo_svg(g_backbuf_pixels, g_fb_width, g_fb_height, logo_x, logo_y, logo_w, logo_h);
-    } else {
-        render_eye_svg(g_backbuf_pixels, g_fb_width, g_fb_height,
-                       card_x + ((int32_t)card_w - 190) / 2, card_y + 56, 190u, 124u, false);
-    }
-
-    /* 4. 5 Haiku-style Material Icons (smoothly fading from muted gray to black at 60 FPS) */
+    /* 3. 5 Material Icons transitioning from muted gray to Metro Cobalt */
     for (uint32_t i = 0; i < 5; i++) {
-        uint32_t col = 0xFFB0B6C0u;
+        uint32_t col = UI_COLOR_TEXT_MUTED;
         if (stage > 0 && i + 1u < stage) {
-            col = 0xFF111111u;
+            col = UI_COLOR_ACCENT;
         } else if (stage > 0 && i + 1u == stage) {
             uint32_t inv = 256u - stage_alpha;
-            uint32_t r = (0xB0u * inv + 0x11u * stage_alpha) >> 8;
-            uint32_t g = (0xB6u * inv + 0x11u * stage_alpha) >> 8;
-            uint32_t b = (0xC0u * inv + 0x11u * stage_alpha) >> 8;
+            uint32_t r = (0x8Au * inv + 0x00u * stage_alpha) >> 8;
+            uint32_t g = (0x93u * inv + 0x67u * stage_alpha) >> 8;
+            uint32_t b = (0xA0u * inv + 0xC0u * stage_alpha) >> 8;
             col = 0xFF000000u | (r << 16) | (g << 8) | b;
         }
         draw_material_icon(g_backbuf_pixels, g_fb_width, g_fb_height,
@@ -1216,21 +1167,21 @@ void render_boot_splash_ex(uint32_t stage, uint32_t stage_alpha) {
                            (uint32_t)icon_size, k_boot_icons[i], col);
     }
 
-    /* 5. Current boot process label below the icons in Inter Display 13px */
+    /* 4. Current boot stage caption in Fira Sans 13px */
     static const char* const k_boot_stage_labels[6] = {
-        "Starting Window Compositor...",
+        "Starting Display Server...",
         "Initializing VirtIO GPU & Display...",
-        "Starting Terminal & Input Subsystem...",
+        "Starting Input & Terminal Services...",
         "Probing VirtIO Block Storage...",
-        "Unlocking Encrypted Volume & Mounting VFS...",
-        "Preparing Login Session..."
+        "Unlocking Encrypted Volume & Mounting Filesystem...",
+        "Preparing Sign-In..."
     };
     const char* status_lbl = k_boot_stage_labels[(stage <= 5u) ? stage : 5u];
     int32_t lbl_w = measure_text_ft_ex(FONT_FAMILY_INTER_DISPLAY, FONT_WEIGHT_REGULAR, false, 13, status_lbl);
     draw_text_ft_ex(g_backbuf_pixels, g_fb_width, g_fb_height,
-                    card_x + ((int32_t)card_w - lbl_w) / 2, card_y + 334,
+                    ((int32_t)g_fb_width - lbl_w) / 2, icon_y + 52,
                     13, FONT_FAMILY_INTER_DISPLAY, FONT_WEIGHT_REGULAR, false,
-                    status_lbl, 0xFF374151u);
+                    status_lbl, UI_COLOR_TEXT_SECONDARY);
 
     update_screen(0, 0, g_fb_width, g_fb_height);
 }
@@ -1853,12 +1804,6 @@ static void render_svg_internal(uint32_t* dst_pixels, uint32_t fb_w, uint32_t fb
     }
 }
 
-static void render_boot_logo_svg(uint32_t* dst_pixels, uint32_t fb_w, uint32_t fb_h,
-                                 int32_t dst_x, int32_t dst_y, uint32_t dst_w, uint32_t dst_h) {
-    render_svg_internal(dst_pixels, fb_w, fb_h, dst_x, dst_y, dst_w, dst_h,
-                        g_boot_eye_svg_mem, false, 2u);
-}
-
 void render_eye_svg(uint32_t* dst_pixels, uint32_t fb_w, uint32_t fb_h,
                     int32_t dst_x, int32_t dst_y, uint32_t dst_w, uint32_t dst_h,
                     bool dark_mode) {
@@ -2429,12 +2374,9 @@ void composite_and_flush(int32_t dmg_x, int32_t dmg_y, uint32_t dmg_w, uint32_t 
     }
 
     if (login_is_active()) {
-        /* 25% black dim scrim via SIMD-accelerated Pixman solid fill (PIXMAN_OP_OVER) */
-        fill_rect_pixman_over(g_backbuf_surface, dmg_x, dmg_y, dmg_w, dmg_h, 0x40000000u);
+        /* Clean Light Metro full-screen login backdrop (no legacy taskbar flyouts) */
+        fill_rect_pixman(g_backbuf_surface, dmg_x, dmg_y, dmg_w, dmg_h, UI_COLOR_BG_SURFACE);
         login_render(g_backbuf_pixels, g_backbuf_surface, g_fb_width, g_fb_height);
-        if (taskbar_has_active_overlay()) {
-            taskbar_render_flyout(g_backbuf_pixels, g_backbuf_surface);
-        }
     } else {
         /* 2. Composite visible windows in Z-order starting from first non-occluded layer */
         for (size_t i = start_win_idx; i < g_num_windows; ++i) {
@@ -2442,24 +2384,14 @@ void composite_and_flush(int32_t dmg_x, int32_t dmg_y, uint32_t dmg_w, uint32_t 
             composite_window(&g_windows[i], is_top);
         }
 
-        /* 2b. Render standalone Wayland shell layers (zwlr_layer_shell_v1) if connected,
-         * otherwise fall back to built-in taskbar until /System/Bin/shell connects. */
-        if (g_num_wl_layers > 0) {
-            for (size_t li = 0; li < g_num_wl_layers; ++li) {
-                if (g_wl_layers[li].surface != NULL) {
-                    blit_surface_clamped(g_wl_layers[li].surface,
-                                         (int32_t)g_wl_layers[li].w, (int32_t)g_wl_layers[li].h,
-                                         g_backbuf_surface, (int32_t)g_fb_width, (int32_t)g_fb_height,
-                                         g_wl_layers[li].x, g_wl_layers[li].y, PIXMAN_OP_OVER);
-                }
-            }
-        } else {
-            int32_t tb_top = (int32_t)(g_fb_height - IRIS_TASKBAR_H);
-            if (dmg_y + (int32_t)dmg_h > tb_top) {
-                taskbar_render(g_backbuf_pixels, g_backbuf_surface);
-            }
-            if (taskbar_has_active_overlay()) {
-                taskbar_render_flyout(g_backbuf_pixels, g_backbuf_surface);
+        /* 2b. Render standalone Wayland shell layers (zwlr_layer_shell_v1).
+         * Legacy built-in taskbar has been removed — /System/Bin/shell owns all shell chrome. */
+        for (size_t li = 0; li < g_num_wl_layers; ++li) {
+            if (g_wl_layers[li].surface != NULL) {
+                blit_surface_clamped(g_wl_layers[li].surface,
+                                     (int32_t)g_wl_layers[li].w, (int32_t)g_wl_layers[li].h,
+                                     g_backbuf_surface, (int32_t)g_fb_width, (int32_t)g_fb_height,
+                                     g_wl_layers[li].x, g_wl_layers[li].y, PIXMAN_OP_OVER);
             }
         }
     }

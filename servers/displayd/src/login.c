@@ -358,26 +358,22 @@ void login_render(uint32_t* dst_pixels, pixman_image_t* dst_surface,
     int32_t card_x = ((int32_t)fb_w - (int32_t)LOGIN_CARD_W) / 2;
     int32_t card_y = ((int32_t)fb_h - (int32_t)LOGIN_CARD_H) / 2;
 
-    /* 4-stop vertical frosted gradient matching Figma 'loginwindow' (80% -> 100% -> 100% -> 80% white) */
-    uint32_t q1 = LOGIN_CARD_H / 4u;
-    uint32_t q3 = (LOGIN_CARD_H * 3u) / 4u;
+    /* Crisp Light Metro flat card with 1px structural hairline border (0px radius) */
+    fill_rect_vgradient_over(dst_pixels, fb_w, fb_h, card_x - 1, card_y - 1,
+                             LOGIN_CARD_W + 2, LOGIN_CARD_H + 2, UI_COLOR_BORDER, UI_COLOR_BORDER);
     fill_rect_vgradient_over(dst_pixels, fb_w, fb_h, card_x, card_y,
-                             LOGIN_CARD_W, q1, 0xCCFFFFFFu, 0xFFFFFFFFu);
-    fill_rect_vgradient_over(dst_pixels, fb_w, fb_h, card_x, card_y + (int32_t)q1,
-                             LOGIN_CARD_W, q3 - q1, 0xFFFFFFFFu, 0xFFFFFFFFu);
-    fill_rect_vgradient_over(dst_pixels, fb_w, fb_h, card_x, card_y + (int32_t)q3,
-                             LOGIN_CARD_W, LOGIN_CARD_H - q3, 0xFFFFFFFFu, 0xCCFFFFFFu);
+                             LOGIN_CARD_W, LOGIN_CARD_H, UI_COLOR_BG_CANVAS, UI_COLOR_BG_CANVAS);
 
     /* "Welcome" in Instrument Serif 48px */
     const char* title = "Welcome";
     int32_t tw = measure_text_ft_ex(FONT_FAMILY_INSTRUMENT_SERIF, FONT_WEIGHT_REGULAR, false, 48, title);
     draw_text_ft_ex(dst_pixels, fb_w, fb_h, card_x + ((int32_t)LOGIN_CARD_W - tw) / 2, card_y + 24,
-                    48, FONT_FAMILY_INSTRUMENT_SERIF, FONT_WEIGHT_REGULAR, false, title, 0xFF111111u);
+                    48, FONT_FAMILY_INSTRUMENT_SERIF, FONT_WEIGHT_REGULAR, false, title, UI_COLOR_TEXT_PRIMARY);
 
-    const char* sub = "Click on your user name to begin";
+    const char* sub = "Select your account to sign in";
     int32_t sw = measure_text_ft_ex(FONT_FAMILY_INTER_DISPLAY, FONT_WEIGHT_REGULAR, false, 13, sub);
     draw_text_ft_ex(dst_pixels, fb_w, fb_h, card_x + ((int32_t)LOGIN_CARD_W - sw) / 2, card_y + 82,
-                    13, FONT_FAMILY_INTER_DISPLAY, FONT_WEIGHT_REGULAR, false, sub, 0xFF374151u);
+                    13, FONT_FAMILY_INTER_DISPLAY, FONT_WEIGHT_REGULAR, false, sub, UI_COLOR_TEXT_SECONDARY);
 
     /* User avatars row */
     uint32_t cnt = g_user_list.count;
@@ -418,10 +414,10 @@ void login_render(uint32_t* dst_pixels, pixman_image_t* dst_surface,
         int32_t box_x = card_x + ((int32_t)LOGIN_CARD_W - box_w) / 2;
         int32_t box_y = card_y + 236;
 
-        fill_rounded_rect_over(dst_pixels, fb_w, fb_h, box_x - 1, box_y - 1,
-                               (uint32_t)box_w + 2, (uint32_t)box_h + 2, 6, 0xFF2563EBu);
-        fill_rounded_rect_over(dst_pixels, fb_w, fb_h, box_x, box_y,
-                               (uint32_t)box_w, (uint32_t)box_h, 5, 0xFFFFFFFFu);
+        fill_rect_vgradient_over(dst_pixels, fb_w, fb_h, box_x - 1, box_y - 1,
+                                 (uint32_t)box_w + 2, (uint32_t)box_h + 2, UI_COLOR_BORDER_FOCUS, UI_COLOR_BORDER_FOCUS);
+        fill_rect_vgradient_over(dst_pixels, fb_w, fb_h, box_x, box_y,
+                                 (uint32_t)box_w, (uint32_t)box_h, UI_COLOR_BG_CANVAS, UI_COLOR_BG_CANVAS);
 
         char masked[40];
         size_t vis = (g_pw_len < 36) ? g_pw_len : 36;
