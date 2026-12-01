@@ -352,6 +352,10 @@ void poll_input_devices(void) {
                 } else if (type == EV_KEY) {
                     if (code == BTN_LEFT) {
                         handle_mouse_button(val != 0);
+                    } else if (code == 0x111u /* BTN_RIGHT */) {
+                        if (!login_is_active() && g_num_wl_layers > 0) {
+                            wl_compositor_handle_right_click(g_cursor_x, g_cursor_y, val != 0);
+                        }
                     } else if (code == KEY_LEFTSHIFT) {
                         dev->shift_l = (val != 0);
                         dev->shift_down = (dev->shift_l || dev->shift_r);

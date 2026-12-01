@@ -32,6 +32,7 @@ static bool                    g_caret_visible = true;
 static uint64_t                g_last_caret_ns = 0;
 static int                     g_hover_btn = 0;
 static int                     g_pressed_btn = 0;
+static uint32_t                g_confirm_power_op = 0; /* 0=none, IRIS_SYS_OP_REBOOT or IRIS_SYS_OP_SHUTDOWN */
 static char                    g_status_msg[96] = "";
 static uint32_t                g_status_col = 0xFFFFFFFFu;
 
@@ -99,18 +100,18 @@ static void fetch_user_list(void) {
         g_user_list.count = 2;
         snprintf(g_user_list.users[0].username, sizeof(g_user_list.users[0].username), "admin");
         snprintf(g_user_list.users[0].display_name, sizeof(g_user_list.users[0].display_name), "Administrator");
-        snprintf(g_user_list.users[0].avatar_path, sizeof(g_user_list.users[0].avatar_path),
-                 "/System/Resources/avatar_admin.png");
+        g_user_list.users[0].avatar_path[0] = '\0';
         snprintf(g_user_list.users[0].wallpaper_path, sizeof(g_user_list.users[0].wallpaper_path),
-                 "/System/Resources/wallpaper_admin.png");
+                 "/System/Resources/wallpaper.png");
         snprintf(g_user_list.users[0].vault_path, sizeof(g_user_list.users[0].vault_path),
                  "/Vaults/admin.img");
         g_user_list.users[0].is_guest = 0;
 
         snprintf(g_user_list.users[1].username, sizeof(g_user_list.users[1].username), "guest");
         snprintf(g_user_list.users[1].display_name, sizeof(g_user_list.users[1].display_name), "Guest");
+        g_user_list.users[1].avatar_path[0] = '\0';
         snprintf(g_user_list.users[1].wallpaper_path, sizeof(g_user_list.users[1].wallpaper_path),
-                 "/System/Resources/wallpaper_guest.png");
+                 "/System/Resources/wallpaper.png");
         g_user_list.users[1].is_guest = 1;
     }
 
@@ -366,6 +367,15 @@ static int login_hit_test(int32_t mx, int32_t my, uint32_t fb_w, uint32_t fb_h) 
     const int32_t mid_x = (int32_t)fb_w / 2;
     const int32_t mid_y = (int32_t)fb_h / 2;
 
+    if (g_confirm_power_op != 0) {
+        int32_t dy = mid_y + 12;
+        if (my >= dy && my < dy + 34) {
+            if (mx >= mid_x - 116 && mx < mid_x - 8) return 5; /* Confirm */
+            if (mx >= mid_x + 8   && mx < mid_x + 116) return 6; /* Cancel */
+        }
+        return 0;
+    }
+
     if (my >= (int32_t)fb_h - 56 && my <= (int32_t)fb_h - 14) {
         if (mx >= (int32_t)fb_w - 96 && mx < (int32_t)fb_w - 56) return 3; /* Restart */
         if (mx >= (int32_t)fb_w - 56 && mx <= (int32_t)fb_w - 16) return 4; /* Shutdown */
@@ -523,9 +533,6 @@ void login_render(uint32_t* dst_pixels, pixman_image_t* dst_surface,
         }
     }
 
-    /* Bottom-left: subtle Network indicator */
-    draw_material_icon(dst_pixels, fb_w, fb_h, 28, (int32_t)fb_h - 46, 22, 0xE1BAu, 0xE0FFFFFFu);
-
     /* Bottom-right: crisp white Restart & Power icons with hover/active highlight */
     if (g_hover_btn == 3) {
         draw_metro_rect(dst_pixels, fb_w, fb_h, (int32_t)fb_w - 94, (int32_t)fb_h - 54, 38, 38,
@@ -538,6 +545,52 @@ void login_render(uint32_t* dst_pixels, pixman_image_t* dst_surface,
                         (g_pressed_btn == 4) ? 0xFF991B1Bu : UI_COLOR_DANGER);
     }
     draw_material_icon(dst_pixels, fb_w, fb_h, (int32_t)fb_w - 46, (int32_t)fb_h - 46, 22, 0xE8ACu, 0xFFFFFFFFu);
+
+    /* Hover Tooltips on login screen controls */
+    const char* tip = NULL;
+    int32_t tip_x = 0, tip_y = 0;
+    if (g_confirm_power_op == 0) {
+        if (g_hover_btn == 1)      { tip = "Switch account"; tip_x = mid_x - 270; tip_y = mid_y - 104; }
+        else if (g_hover_btn == 2) { tip = "Sign in";        tip_x = mid_x + 170; tip_y = mid_y - 54; }
+        else if (g_hover_btn == 3) { tip = "Restart";        tip_x = (int32_t)fb_w - 110; tip_y = (int32_t)fb_h - 84; }
+        else if (g_hover_btn == 4) { tip = "Shut down";      tip_x = (int32_t)fb_w - 90;  tip_y = (int32_t)fb_h - 84; }
+    }
+    if (tip) {
+        int32_t tw = measure_text_ft_ex(FONT_FAMILY_INTER_DISPLAY, FONT_WEIGHT_REGULAR, false, 11, tip);
+        draw_metro_rect(dst_pixels, fb_w, fb_h, tip_x, tip_y, tw + 16, 24, 0xFF1F242Du);
+        draw_text_ft_ex(dst_pixels, fb_w, fb_h, tip_x + 8, tip_y + 5, 11,
+                        FONT_FAMILY_INTER_DISPLAY, FONT_WEIGHT_REGULAR, false, tip, 0xFFFFFFFFu);
+    }
+
+    /* Inline Metro Power Confirmation Modal (prevents accidental instant poweroff) */
+    if (g_confirm_power_op != 0) {
+        int32_t mw = 340, mh = 128;
+        int32_t mx0 = mid_x - mw / 2, my0 = mid_y - mh / 2;
+        draw_metro_rect(dst_pixels, fb_w, fb_h, mx0 - 1, my0 - 1, mw + 2, mh + 2, 0xFFFFFFFFu);
+        draw_metro_rect(dst_pixels, fb_w, fb_h, mx0, my0, mw, mh, 0xFF171B22u);
+        const char* prompt = (g_confirm_power_op == IRIS_SYS_OP_REBOOT)
+                                 ? "Restart irisOS now?"
+                                 : "Shut down irisOS now?";
+        int32_t pw = measure_text_ft_ex(FONT_FAMILY_INTER_DISPLAY, FONT_WEIGHT_LIGHT, false, 18, prompt);
+        draw_text_ft_ex(dst_pixels, fb_w, fb_h, mid_x - pw / 2, my0 + 22, 18,
+                        FONT_FAMILY_INTER_DISPLAY, FONT_WEIGHT_LIGHT, false, prompt, 0xFFFFFFFFu);
+
+        int32_t by = mid_y + 12;
+        uint32_t c_bg = (g_pressed_btn == 5 && g_hover_btn == 5) ? 0xFF991B1Bu :
+                        (g_hover_btn == 5) ? 0xFFD93829u : UI_COLOR_DANGER;
+        draw_metro_rect(dst_pixels, fb_w, fb_h, mid_x - 116, by, 108, 34, c_bg);
+        const char* c_lbl = (g_confirm_power_op == IRIS_SYS_OP_REBOOT) ? "Restart" : "Shut down";
+        int32_t cw = measure_text_ft_ex(FONT_FAMILY_INTER_DISPLAY, FONT_WEIGHT_REGULAR, false, 13, c_lbl);
+        draw_text_ft_ex(dst_pixels, fb_w, fb_h, mid_x - 116 + (108 - cw) / 2, by + 9, 13,
+                        FONT_FAMILY_INTER_DISPLAY, FONT_WEIGHT_REGULAR, false, c_lbl, 0xFFFFFFFFu);
+
+        uint32_t x_bg = (g_pressed_btn == 6 && g_hover_btn == 6) ? 0xFF3A4252u :
+                        (g_hover_btn == 6) ? 0xFF2D3442u : 0xFF232832u;
+        draw_metro_rect(dst_pixels, fb_w, fb_h, mid_x + 8, by, 108, 34, x_bg);
+        int32_t xw = measure_text_ft_ex(FONT_FAMILY_INTER_DISPLAY, FONT_WEIGHT_REGULAR, false, 13, "Cancel");
+        draw_text_ft_ex(dst_pixels, fb_w, fb_h, mid_x + 8 + (108 - xw) / 2, by + 9, 13,
+                        FONT_FAMILY_INTER_DISPLAY, FONT_WEIGHT_REGULAR, false, "Cancel", 0xFFFFFFFFu);
+    }
 }
 
 void login_handle_hover(int32_t mx, int32_t my, uint32_t fb_w, uint32_t fb_h) {
@@ -575,9 +628,15 @@ void login_handle_mouse_up(int32_t mx, int32_t my, uint32_t fb_w, uint32_t fb_h)
     if (pressed == 0 || hit != pressed) return;
 
     if (hit == 3) {
-        send_sys_op(IRIS_SYS_OP_REBOOT, NULL, 0);
+        g_confirm_power_op = IRIS_SYS_OP_REBOOT;
     } else if (hit == 4) {
-        send_sys_op(IRIS_SYS_OP_SHUTDOWN, NULL, 0);
+        g_confirm_power_op = IRIS_SYS_OP_SHUTDOWN;
+    } else if (hit == 5 && g_confirm_power_op != 0) {
+        uint32_t op = g_confirm_power_op;
+        g_confirm_power_op = 0;
+        send_sys_op(op, NULL, 0);
+    } else if (hit == 6) {
+        g_confirm_power_op = 0;
     } else if (hit == 1) {
         g_selected_idx = -1;
         memset(g_pw, 0, sizeof(g_pw));

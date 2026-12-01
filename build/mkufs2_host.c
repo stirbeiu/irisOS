@@ -800,8 +800,8 @@ static int format_ufs2_file(int fd, uint64_t total_sectors, const char* volname,
         pwrite(fd, dir_blk, 4096, (off_t)blk_vaults * 4096);
 
         const char* accounts_txt =
-            "admin|Administrator|/System/Resources/avatar_admin.png|/System/Resources/wallpaper_admin.png|/Vaults/admin.img|0\n"
-            "guest|Guest||/System/Resources/wallpaper_guest.png||1\n";
+            "admin|Administrator||/System/Resources/wallpaper.png|/Vaults/admin.img|0\n"
+            "guest|Guest||/System/Resources/wallpaper.png||1\n";
         uint8_t acc_blk[4096];
         memset(acc_blk, 0, sizeof(acc_blk));
         memcpy(acc_blk, accounts_txt, strlen(accounts_txt));

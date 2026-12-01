@@ -143,6 +143,7 @@ _Static_assert(sizeof(iris_msg_hdr_t) == 24, "iris_msg_hdr_t ABI broken: must be
 #define IRIS_SYS_OP_KILL_APP     0x000Bu /**< Terminate a running application by PID */
 #define IRIS_SYS_OP_GET_MEM_STATS 0x000Cu/**< Query kernel physical memory statistics (total/free/low threshold) */
 #define IRIS_SYS_OP_LOG           0x000Du/**< Fire-and-forget structured status/log report from daemon/driver to init */
+#define IRIS_SYS_OP_GET_CPU_STATS 0x000Eu/**< Query real-time Zircon CPU core count, idle time, uptime, and scheduler counters */
 
 #define IRIS_LOG_LEVEL_OKAY 0u
 #define IRIS_LOG_LEVEL_INFO 1u
@@ -197,6 +198,18 @@ typedef struct iris_sys_mem_stats {
     uint64_t free_bytes;        /**< Free physical RAM currently available */
     uint64_t low_mem_threshold; /**< Threshold below which system warns of low memory */
 } iris_sys_mem_stats_t;
+
+/**
+ * @brief Reply payload for IRIS_SYS_OP_GET_CPU_STATS.
+ */
+typedef struct iris_sys_cpu_stats {
+    uint32_t num_cpus;          /**< Number of online CPU cores */
+    uint32_t reserved;
+    uint64_t monotonic_ns;      /**< Kernel monotonic clock uptime in nanoseconds */
+    uint64_t total_idle_ns;     /**< Sum of idle_time across all online CPU cores */
+    uint64_t context_switches;  /**< Cumulative kernel context switches */
+    uint64_t interrupts;        /**< Cumulative hardware + timer interrupts */
+} iris_sys_cpu_stats_t;
 
 /**
  * @brief Payload for IRIS_SYS_OP_LOG (fire-and-forget daemon status/log report to init).

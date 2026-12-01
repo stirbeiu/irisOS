@@ -155,15 +155,6 @@ SOURCE_CODE_VAR="${ROOT_DIR}/resources/fonts/SourceCodePro-Variable.ttf"
 SOURCE_CODE_IT_VAR="${ROOT_DIR}/resources/fonts/SourceCodePro-Italic-Variable.ttf"
 MATERIAL_ICONS_TTF="${ROOT_DIR}/resources/fonts/MaterialIcons-Regular.ttf"
 WALLPAPER_PNG="${ROOT_DIR}/resources/wallpaper/wallpaper.png"
-WALLPAPER_ADMIN_PNG="${ROOT_DIR}/resources/wallpaper/wallpaper_admin.png"
-WALLPAPER_GUEST_PNG="${ROOT_DIR}/resources/wallpaper/wallpaper_guest.png"
-AVATAR_ADMIN_PNG="${ROOT_DIR}/resources/avatars/avatar_admin.png"
-EYE_LIGHT_SVG="${ROOT_DIR}/resources/icons/eye_light.svg"
-EYE_DARK_SVG="${ROOT_DIR}/resources/icons/eye_dark.svg"
-LOGO_DARK_H_SVG="${ROOT_DIR}/resources/icons/dark_text_horizontal.svg"
-LOGO_DARK_V_SVG="${ROOT_DIR}/resources/icons/dark_text_vertical.svg"
-LOGO_LIGHT_H_SVG="${ROOT_DIR}/resources/icons/light_text_horizontal.svg"
-LOGO_LIGHT_V_SVG="${ROOT_DIR}/resources/icons/light_text_vertical.svg"
 
 if [[ ! -f "${OPEN_SANS_VAR}" || ! -f "${OPEN_SANS_IT_VAR}" || \
       ! -f "${SOURCE_CODE_VAR}" || ! -f "${SOURCE_CODE_IT_VAR}" || \
@@ -171,8 +162,8 @@ if [[ ! -f "${OPEN_SANS_VAR}" || ! -f "${OPEN_SANS_IT_VAR}" || \
     echo "==> Fetching Open Sans (Variable), Source Code Pro (Variable), and Material Icons..."
     bash "${ROOT_DIR}/scripts/fetch_fonts.sh"
 fi
-if [[ ! -f "${WALLPAPER_PNG}" || ! -f "${WALLPAPER_ADMIN_PNG}" || ! -f "${WALLPAPER_GUEST_PNG}" || ! -f "${AVATAR_ADMIN_PNG}" ]]; then
-    echo "==> Generating standard PNG wallpapers and user avatars..."
+if [[ ! -f "${WALLPAPER_PNG}" ]]; then
+    echo "==> Generating standard PNG desktop wallpaper..."
     python3 "${ROOT_DIR}/scripts/gen_user_assets.py"
 fi
 SYS_LIBS=(
@@ -198,15 +189,6 @@ SYS_LIBS=(
     "${SOURCE_CODE_IT_VAR}"
     "${MATERIAL_ICONS_TTF}"
     "${WALLPAPER_PNG}"
-    "${WALLPAPER_ADMIN_PNG}"
-    "${WALLPAPER_GUEST_PNG}"
-    "${AVATAR_ADMIN_PNG}"
-    "${EYE_LIGHT_SVG}"
-    "${EYE_DARK_SVG}"
-    "${LOGO_DARK_H_SVG}"
-    "${LOGO_DARK_V_SVG}"
-    "${LOGO_LIGHT_H_SVG}"
-    "${LOGO_LIGHT_V_SVG}"
 )
 echo "==> Formatting Partition 2 (System_A) & Partition 3 (System_B): 32 MB UFS2 with Toybox, /System/Libraries, Variable Fonts & Material Icons..."
 "${HOST_TOOLS}/mkufs2" "${SYS_A_IMG}" 65536 system System_A "${BUILD_DIR}/bin/toybox" "${SYS_LIBS[@]}"

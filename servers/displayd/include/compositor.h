@@ -269,6 +269,7 @@ extern size_t            g_num_wl_layers;
 
 void wl_compositor_try_init(void);
 bool wl_compositor_handle_pointer(int32_t mx, int32_t my, bool is_click, bool pressed);
+bool wl_compositor_handle_right_click(int32_t mx, int32_t my, bool pressed);
 void wl_compositor_send_window_pointer(comp_window_t* win, int32_t lx, int32_t ly, bool is_click, bool pressed);
 void wl_compositor_send_key(comp_window_t* win, char ch);
 

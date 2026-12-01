@@ -203,10 +203,19 @@ static void on_wl_surface_commit(void* user, const wl_srv_surface_info_t* surf,
         le->layer          = surf->layer;
         le->anchor         = surf->anchor;
         le->exclusive_zone = surf->exclusive_zone;
-        le->x = (surf->anchor & ZWLR_ANCHOR_LEFT) ? 0 : (int32_t)(g_fb_width - surf->width) / 2;
+        if (surf->exclusive_zone < 0) {
+            /* Negative exclusive_zone encodes explicit horizontal offset (-x) for popups/tooltips */
+            le->x = -surf->exclusive_zone;
+            if (le->x + (int32_t)surf->width > (int32_t)g_fb_width - 4) {
+                le->x = (int32_t)g_fb_width - (int32_t)surf->width - 4;
+            }
+            if (le->x < 4) le->x = 4;
+        } else {
+            le->x = (surf->anchor & ZWLR_ANCHOR_LEFT) ? 0 : (int32_t)(g_fb_width - surf->width) / 2;
+        }
         if (surf->anchor & ZWLR_ANCHOR_BOTTOM) {
-            /* Overlay layers anchored bottom (e.g. Start menu) sit cleanly ABOVE the taskbar */
-            int32_t bottom_offset = (surf->layer == ZWLR_LAYER_OVERLAY && surf->exclusive_zone == 0)
+            /* Overlay layers anchored bottom (e.g. Start menu, context menu, tooltips) sit cleanly ABOVE the taskbar */
+            int32_t bottom_offset = (surf->layer == ZWLR_LAYER_OVERLAY && surf->exclusive_zone <= 0)
                                         ? (int32_t)UI_TASKBAR_H
                                         : 0;
             le->y = (int32_t)g_fb_height - bottom_offset - (int32_t)surf->height;
@@ -395,6 +404,21 @@ bool wl_compositor_handle_pointer(int32_t mx, int32_t my, bool is_click, bool pr
         wl_server_send_pointer_motion(g_wl_server, s_wl_hover_fd, s_wl_hover_sid, -1, -1);
         s_wl_hover_fd  = -1;
         s_wl_hover_sid = 0;
+    }
+    return false;
+}
+
+bool wl_compositor_handle_right_click(int32_t mx, int32_t my, bool pressed) {
+    if (!g_wl_server) return false;
+    for (size_t i = g_num_wl_layers; i > 0; --i) {
+        wl_layer_entry_t* le = &g_wl_layers[i - 1];
+        if (mx >= le->x && mx < le->x + (int32_t)le->w &&
+            my >= le->y && my < le->y + (int32_t)le->h) {
+            wl_server_send_pointer_button(g_wl_server, le->client_fd, le->surface_id,
+                                          0x111u /* BTN_RIGHT */, pressed ? 1u : 0u,
+                                          mx - le->x, my - le->y);
+            return true;
+        }
     }
     return false;
 }

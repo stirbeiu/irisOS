@@ -132,6 +132,9 @@ static void on_draw(ui_window_t* win, void* user) {
         ui_draw_rect(win, 12, 8, 32, 32, up_act ? UI_COLOR_BG_ACTIVE : UI_COLOR_BG_HOVER);
     }
     ui_draw_icon(win, 19, 15, 18, ICON_ARROW_UP, UI_COLOR_TEXT_PRIMARY);
+    if (up_hov) {
+        ui_draw_tooltip(win, 12, 44, "Up one level");
+    }
 
     /* Path address bar (Source Code Pro) */
     ui_draw_rect(win, 54, 8, w - 68, 32, UI_COLOR_BG_CANVAS);

@@ -2,9 +2,10 @@
  * irisOS - Modern 64-bit Microkernel Operating System
  *
  * File: apps/sysmon/main.c
- * Purpose: Native Modern UI System Monitor (/System/Bin/sysmon) built on libui.
- *          Displays live Zircon kernel memory stats and running session apps
- *          from init, with real End Task (IRIS_SYS_OP_KILL_APP) support.
+ * Purpose: Native Windows 8-style Task Manager (/System/Bin/sysmon) built on libui.
+ *          Features Compact ("Fewer details") and Expanded ("More details") modes,
+ *          Processes tab with live app list & End task, and Performance tab with
+ *          real-time 60-sample scrolling CPU & Memory utilization graphs.
  *
  * Licensing: MIT License. Permissive Zone 1 system application.
  */
@@ -20,16 +21,47 @@
 
 extern zx_handle_t iris_get_system_channel(void) __attribute__((weak));
 
-typedef struct sysmon_app {
+#define HIST_LEN         60
+#define ICON_TERMINAL    0xEB8Eu
+#define ICON_FOLDER      0xE2C7u
+#define ICON_MONITOR     0xE8E5u
+#define ICON_APPS        0xE5C3u
+#define ICON_EXPAND      0xE5CFu
+#define ICON_COLLAPSE    0xE5CEu
+
+typedef struct taskmgr_app {
     iris_sys_mem_stats_t mem;
+    iris_sys_cpu_stats_t cpu;
+    uint64_t             prev_mono_ns;
+    uint64_t             prev_idle_ns;
+    bool                 has_prev_cpu;
+
+    uint32_t             cpu_pct;
+    uint32_t             mem_pct;
+    uint8_t              cpu_hist[HIST_LEN];
+    uint8_t              mem_hist[HIST_LEN];
+    size_t               hist_count;
+
     iris_sys_app_info_t  apps[32];
     uint32_t             num_apps;
-    int                  selected_idx;
-    int                  hover_id;   /* 1=End Task, 100+i=App row */
-    int                  pressed_id;
-} sysmon_app_t;
 
-static void refresh_stats(sysmon_app_t* app) {
+    bool                 expanded;      /* false = Compact (Fewer details), true = Expanded (More details) */
+    int                  active_tab;    /* 0 = Processes, 1 = Performance */
+    int                  perf_metric;   /* 0 = CPU, 1 = Memory */
+    int                  selected_idx;
+    int                  hover_id;      /* 1=End Task, 2=More/Fewer details, 10=Proc tab, 11=Perf tab, 20=CPU card, 21=Mem card, 100+i=Row */
+    int                  pressed_id;
+    int32_t              mouse_x;
+    int32_t              mouse_y;
+} taskmgr_app_t;
+
+static void push_sample(uint8_t* hist, uint32_t val) {
+    if (val > 100u) val = 100u;
+    memmove(hist, hist + 1, HIST_LEN - 1);
+    hist[HIST_LEN - 1] = (uint8_t)val;
+}
+
+static void refresh_stats(taskmgr_app_t* app) {
     zx_handle_t sch = (iris_get_system_channel != NULL) ? iris_get_system_channel() : ZX_HANDLE_INVALID;
     if (sch == ZX_HANDLE_INVALID) return;
     static uint32_t s_tx = 5100u;
@@ -44,28 +76,59 @@ static void refresh_stats(sysmon_app_t* app) {
             uint32_t ab = 0, ah = 0;
             if (zx_channel_read(sch, 0, rb, NULL, sizeof(rb), 0, &ab, &ah) == ZX_OK && ab >= sizeof(rb)) {
                 memcpy(&app->mem, rb + sizeof(iris_msg_hdr_t), sizeof(app->mem));
+                if (app->mem.total_bytes > 0) {
+                    uint64_t used = (app->mem.total_bytes >= app->mem.free_bytes)
+                                        ? (app->mem.total_bytes - app->mem.free_bytes)
+                                        : 0;
+                    app->mem_pct = (uint32_t)((used * 100ULL) / app->mem.total_bytes);
+                }
             }
         }
     }
 
-    /* 2. Query running session applications */
+    /* 2. Query real-time Zircon CPU stats */
+    iris_msg_hdr_init(&req, IRIS_PROTO_SYSTEM, IRIS_SYS_OP_GET_CPU_STATS, ++s_tx, 0);
+    if (zx_channel_write(sch, 0, &req, sizeof(req), NULL, 0) == ZX_OK) {
+        zx_signals_t obs = 0;
+        if (zx_object_wait_one(sch, ZX_CHANNEL_READABLE, zx_deadline_after(150000000ULL), &obs) == ZX_OK) {
+            uint8_t rb[sizeof(iris_msg_hdr_t) + sizeof(iris_sys_cpu_stats_t)] __attribute__((aligned(8)));
+            uint32_t ab = 0, ah = 0;
+            if (zx_channel_read(sch, 0, rb, NULL, sizeof(rb), 0, &ab, &ah) == ZX_OK && ab >= sizeof(rb)) {
+                memcpy(&app->cpu, rb + sizeof(iris_msg_hdr_t), sizeof(app->cpu));
+                if (app->has_prev_cpu && app->cpu.num_cpus > 0 && app->cpu.monotonic_ns > app->prev_mono_ns) {
+                    uint64_t dt = (app->cpu.monotonic_ns - app->prev_mono_ns) * (uint64_t)app->cpu.num_cpus;
+                    uint64_t di = (app->cpu.total_idle_ns >= app->prev_idle_ns)
+                                      ? (app->cpu.total_idle_ns - app->prev_idle_ns)
+                                      : 0;
+                    if (di > dt) di = dt;
+                    app->cpu_pct = (dt > 0) ? (uint32_t)(((dt - di) * 100ULL) / dt) : 0u;
+                }
+                app->prev_mono_ns = app->cpu.monotonic_ns;
+                app->prev_idle_ns = app->cpu.total_idle_ns;
+                app->has_prev_cpu = true;
+            }
+        }
+    }
+
+    push_sample(app->cpu_hist, app->cpu_pct);
+    push_sample(app->mem_hist, app->mem_pct);
+    if (app->hist_count < HIST_LEN) app->hist_count++;
+
+    /* 3. Query running session applications (payload is directly iris_sys_app_info_t[]) */
     iris_msg_hdr_init(&req, IRIS_PROTO_SYSTEM, IRIS_SYS_OP_LIST_APPS, ++s_tx, 0);
     if (zx_channel_write(sch, 0, &req, sizeof(req), NULL, 0) == ZX_OK) {
         zx_signals_t obs = 0;
         if (zx_object_wait_one(sch, ZX_CHANNEL_READABLE, zx_deadline_after(150000000ULL), &obs) == ZX_OK) {
-            uint8_t rb[sizeof(iris_msg_hdr_t) + sizeof(uint32_t) + 32 * sizeof(iris_sys_app_info_t)] __attribute__((aligned(8)));
+            uint8_t rb[sizeof(iris_msg_hdr_t) + 32 * sizeof(iris_sys_app_info_t)] __attribute__((aligned(8)));
             uint32_t ab = 0, ah = 0;
             if (zx_channel_read(sch, 0, rb, NULL, sizeof(rb), 0, &ab, &ah) == ZX_OK &&
-                ab >= sizeof(iris_msg_hdr_t) + sizeof(uint32_t)) {
-                uint32_t cnt = 0;
-                memcpy(&cnt, rb + sizeof(iris_msg_hdr_t), sizeof(cnt));
+                ab >= sizeof(iris_msg_hdr_t)) {
+                size_t payload_bytes = ab - sizeof(iris_msg_hdr_t);
+                uint32_t cnt = (uint32_t)(payload_bytes / sizeof(iris_sys_app_info_t));
                 if (cnt > 32u) cnt = 32u;
-                size_t avail = (ab - sizeof(iris_msg_hdr_t) - sizeof(uint32_t)) / sizeof(iris_sys_app_info_t);
-                if (cnt > (uint32_t)avail) cnt = (uint32_t)avail;
                 app->num_apps = cnt;
                 if (cnt > 0) {
-                    memcpy(app->apps, rb + sizeof(iris_msg_hdr_t) + sizeof(uint32_t),
-                           cnt * sizeof(iris_sys_app_info_t));
+                    memcpy(app->apps, rb + sizeof(iris_msg_hdr_t), cnt * sizeof(iris_sys_app_info_t));
                 }
                 if (app->selected_idx >= (int)cnt) app->selected_idx = -1;
             }
@@ -73,7 +136,7 @@ static void refresh_stats(sysmon_app_t* app) {
     }
 }
 
-static void kill_selected_app(sysmon_app_t* app) {
+static void kill_selected_app(taskmgr_app_t* app) {
     if (app->selected_idx < 0 || (uint32_t)app->selected_idx >= app->num_apps) return;
     zx_handle_t sch = (iris_get_system_channel != NULL) ? iris_get_system_channel() : ZX_HANDLE_INVALID;
     if (sch == ZX_HANDLE_INVALID) return;
@@ -87,88 +150,293 @@ static void kill_selected_app(sysmon_app_t* app) {
     refresh_stats(app);
 }
 
-static int hit_test(const sysmon_app_t* app, uint32_t w, uint32_t h, int32_t x, int32_t y) {
-    if (app->selected_idx >= 0 &&
-        x >= (int32_t)w - 116 && x < (int32_t)w - 16 &&
-        y >= (int32_t)h - 44 && y < (int32_t)h - 12) {
-        return 1; /* End Task */
+static uint32_t app_icon_for_path(const char* path) {
+    if (!path) return ICON_APPS;
+    if (strstr(path, "terminal")) return ICON_TERMINAL;
+    if (strstr(path, "files"))    return ICON_FOLDER;
+    if (strstr(path, "sysmon"))   return ICON_MONITOR;
+    return ICON_APPS;
+}
+
+static uint32_t app_color_for_path(const char* path) {
+    if (!path) return UI_COLOR_ACCENT;
+    if (strstr(path, "terminal")) return 0xFF0078D7u;
+    if (strstr(path, "files"))    return 0xFF008272u;
+    if (strstr(path, "sysmon"))   return 0xFF5C2D91u;
+    return 0xFF4A5568u;
+}
+
+static void draw_graph(ui_window_t* win, int32_t gx, int32_t gy, uint32_t gw, uint32_t gh,
+                       const uint8_t* hist, uint32_t line_col, uint32_t fill_col) {
+    ui_draw_rect(win, gx, gy, gw, gh, UI_COLOR_BG_CANVAS);
+    /* Grid lines (4 horizontal, 6 vertical) */
+    for (int i = 1; i < 4; ++i) {
+        int32_t ly = gy + (int32_t)((gh * (uint32_t)i) / 4u);
+        ui_draw_rect(win, gx, ly, gw, 1, 0xFFE5EAF0u);
     }
-    if (y >= 156 && y < (int32_t)h - 56) {
-        int row = (y - 156) / 32;
-        if (row >= 0 && (uint32_t)row < app->num_apps) return 100 + row;
+    for (int i = 1; i < 6; ++i) {
+        int32_t lx = gx + (int32_t)((gw * (uint32_t)i) / 6u);
+        ui_draw_rect(win, lx, gy, 1, gh, 0xFFE5EAF0u);
+    }
+    /* Filled area + polyline */
+    for (int i = 0; i < HIST_LEN; ++i) {
+        int32_t x0 = gx + (int32_t)(((uint32_t)i * gw) / (HIST_LEN - 1u));
+        int32_t y0 = gy + (int32_t)gh - (int32_t)(((uint32_t)hist[i] * (gh - 2u)) / 100u) - 1;
+        if (y0 < gy + 1) y0 = gy + 1;
+        uint32_t bar_w = (gw / (HIST_LEN - 1u)) + 1u;
+        uint32_t bar_h = (uint32_t)(gy + (int32_t)gh - y0);
+        if (bar_h > 0) {
+            ui_draw_rect_alpha(win, x0, y0, bar_w, bar_h, fill_col);
+        }
+        if (i > 0) {
+            int32_t px = gx + (int32_t)(((uint32_t)(i - 1) * gw) / (HIST_LEN - 1u));
+            int32_t py = gy + (int32_t)gh - (int32_t)(((uint32_t)hist[i - 1] * (gh - 2u)) / 100u) - 1;
+            if (py < gy + 1) py = gy + 1;
+            ui_draw_line(win, px, py, x0, y0, line_col);
+            ui_draw_line(win, px, py + 1, x0, y0 + 1, line_col);
+        }
+    }
+    ui_draw_border(win, gx, gy, gw, gh, line_col);
+}
+
+static int hit_test(const taskmgr_app_t* app, uint32_t w, uint32_t h, int32_t x, int32_t y) {
+    /* Footer: More/Fewer details (left) & End task (right) */
+    if (y >= (int32_t)h - 46 && y < (int32_t)h - 10) {
+        if (x >= 14 && x < 148) return 2; /* More/Fewer details */
+        if ((!app->expanded || app->active_tab == 0) &&
+            app->selected_idx >= 0 && x >= (int32_t)w - 116 && x < (int32_t)w - 16) {
+            return 1; /* End task */
+        }
+    }
+    if (app->expanded) {
+        /* Tabs bar (y = 0..34) */
+        if (y >= 0 && y < 34) {
+            if (x >= 8   && x < 104) return 10; /* Processes */
+            if (x >= 104 && x < 214) return 11; /* Performance */
+        }
+        if (app->active_tab == 0) {
+            /* Processes table rows start at y = 84 */
+            if (y >= 84 && y < (int32_t)h - 54) {
+                int row = (y - 84) / 30;
+                if (row >= 0 && (uint32_t)row < app->num_apps) return 100 + row;
+            }
+        } else {
+            /* Performance sidebar cards */
+            if (x >= 12 && x < 172) {
+                if (y >= 46 && y < 118)  return 20; /* CPU */
+                if (y >= 126 && y < 198) return 21; /* Memory */
+            }
+        }
+    } else {
+        /* Compact view app rows start at y = 12 */
+        if (y >= 12 && y < (int32_t)h - 54) {
+            int row = (y - 12) / 36;
+            if (row >= 0 && (uint32_t)row < app->num_apps) return 100 + row;
+        }
     }
     return 0;
 }
 
 static void on_draw(ui_window_t* win, void* user) {
-    sysmon_app_t* app = (sysmon_app_t*)user;
+    taskmgr_app_t* app = (taskmgr_app_t*)user;
     uint32_t w = ui_window_width(win);
     uint32_t h = ui_window_height(win);
 
     ui_draw_rect(win, 0, 0, w, h, UI_COLOR_BG_CANVAS);
 
-    /* Header */
-    ui_draw_text(win, 20, 14, 24, UI_FONT_WEIGHT_LIGHT, false, false, "System Monitor", UI_COLOR_TEXT_PRIMARY);
+    if (!app->expanded) {
+        /* Compact Windows 8 Task Manager view */
+        for (uint32_t i = 0; i < app->num_apps; ++i) {
+            int32_t ry = 12 + (int32_t)i * 36;
+            if (ry + 36 > (int32_t)h - 54) break;
+            int id = 100 + (int)i;
+            bool sel = ((int)i == app->selected_idx);
+            bool hov = (app->hover_id == id);
+            if (sel)      ui_draw_rect(win, 0, ry, w, 36, UI_COLOR_BG_ACTIVE);
+            else if (hov) ui_draw_rect(win, 0, ry, w, 36, UI_COLOR_BG_HOVER);
+            if (sel)      ui_draw_rect(win, 0, ry, 3, 36, UI_COLOR_ACCENT);
 
-    /* Live Memory Usage Bar */
-    uint64_t total_mb = app->mem.total_bytes / (1024ULL * 1024ULL);
-    uint64_t free_mb  = app->mem.free_bytes  / (1024ULL * 1024ULL);
-    uint64_t used_mb  = (total_mb >= free_mb) ? (total_mb - free_mb) : 0;
-    uint32_t pct      = (total_mb > 0) ? (uint32_t)((used_mb * 100ULL) / total_mb) : 0;
+            ui_draw_rect(win, 18, ry + 6, 24, 24, app_color_for_path(app->apps[i].path));
+            ui_draw_icon(win, 22, ry + 10, 16, app_icon_for_path(app->apps[i].path), 0xFFFFFFFFu);
+            ui_draw_text(win, 54, ry + 10, 14, sel ? UI_FONT_WEIGHT_SEMIBOLD : UI_FONT_WEIGHT_LIGHT,
+                         false, false, app->apps[i].name, UI_COLOR_TEXT_PRIMARY);
+        }
+    } else {
+        /* Expanded Windows 8 Task Manager: Tabs Bar */
+        ui_draw_rect(win, 0, 0, w, 34, UI_COLOR_BG_SURFACE);
+        ui_draw_rect(win, 0, 34, w, 1, UI_COLOR_BORDER);
 
-    char mem_lbl[96];
-    snprintf(mem_lbl, sizeof(mem_lbl), "Memory: %llu / %llu MB (%u%% used, %llu MB free)",
-             (unsigned long long)used_mb, (unsigned long long)total_mb, pct, (unsigned long long)free_mb);
-    ui_draw_text(win, 20, 56, 13, UI_FONT_WEIGHT_REGULAR, false, false, mem_lbl, UI_COLOR_TEXT_SECONDARY);
+        /* Processes Tab */
+        bool t0_act = (app->active_tab == 0);
+        if (t0_act) {
+            ui_draw_rect(win, 8, 4, 96, 31, UI_COLOR_BG_CANVAS);
+            ui_draw_border(win, 8, 4, 96, 31, UI_COLOR_BORDER);
+            ui_draw_rect(win, 9, 34, 94, 1, UI_COLOR_BG_CANVAS);
+        } else if (app->hover_id == 10) {
+            ui_draw_rect(win, 8, 4, 96, 30, UI_COLOR_BG_HOVER);
+        }
+        ui_draw_text(win, 24, 11, 13, t0_act ? UI_FONT_WEIGHT_SEMIBOLD : UI_FONT_WEIGHT_LIGHT,
+                     false, false, "Processes", UI_COLOR_TEXT_PRIMARY);
 
-    uint32_t bar_w = w - 40u;
-    uint32_t fill_w = (total_mb > 0) ? (uint32_t)((used_mb * bar_w) / total_mb) : 0;
-    if (fill_w > bar_w) fill_w = bar_w;
-    ui_draw_rect(win, 20, 80, bar_w, 12, UI_COLOR_BG_SURFACE);
-    ui_draw_border(win, 20, 80, bar_w, 12, UI_COLOR_BORDER);
-    if (fill_w > 0) {
-        uint32_t bar_col = (pct > 85u) ? UI_COLOR_DANGER : UI_COLOR_ACCENT;
-        ui_draw_rect(win, 20, 80, fill_w, 12, bar_col);
+        /* Performance Tab */
+        bool t1_act = (app->active_tab == 1);
+        if (t1_act) {
+            ui_draw_rect(win, 104, 4, 110, 31, UI_COLOR_BG_CANVAS);
+            ui_draw_border(win, 104, 4, 110, 31, UI_COLOR_BORDER);
+            ui_draw_rect(win, 105, 34, 108, 1, UI_COLOR_BG_CANVAS);
+        } else if (app->hover_id == 11) {
+            ui_draw_rect(win, 104, 4, 110, 30, UI_COLOR_BG_HOVER);
+        }
+        ui_draw_text(win, 120, 11, 13, t1_act ? UI_FONT_WEIGHT_SEMIBOLD : UI_FONT_WEIGHT_LIGHT,
+                     false, false, "Performance", UI_COLOR_TEXT_PRIMARY);
+
+        if (app->active_tab == 0) {
+            /* Processes Table Header with live % totals (Windows 8 style) */
+            ui_draw_rect(win, 0, 35, w, 48, UI_COLOR_BG_SURFACE);
+            ui_draw_rect(win, 0, 83, w, 1, UI_COLOR_BORDER);
+
+            char cpu_hdr[16], mem_hdr[16];
+            snprintf(cpu_hdr, sizeof(cpu_hdr), "%u%%", app->cpu_pct);
+            snprintf(mem_hdr, sizeof(mem_hdr), "%u%%", app->mem_pct);
+
+            ui_draw_text(win, 18, 60, 12, UI_FONT_WEIGHT_REGULAR, false, false, "Name", UI_COLOR_TEXT_SECONDARY);
+            ui_draw_text(win, 210, 60, 12, UI_FONT_WEIGHT_REGULAR, false, false, "PID", UI_COLOR_TEXT_SECONDARY);
+            ui_draw_text(win, 286, 40, 16, UI_FONT_WEIGHT_LIGHT, false, false, cpu_hdr, UI_COLOR_TEXT_PRIMARY);
+            ui_draw_text(win, 286, 62, 11, UI_FONT_WEIGHT_REGULAR, false, false, "CPU", UI_COLOR_TEXT_SECONDARY);
+            ui_draw_text(win, 360, 40, 16, UI_FONT_WEIGHT_LIGHT, false, false, mem_hdr, UI_COLOR_TEXT_PRIMARY);
+            ui_draw_text(win, 360, 62, 11, UI_FONT_WEIGHT_REGULAR, false, false, "Memory", UI_COLOR_TEXT_SECONDARY);
+            ui_draw_text(win, 444, 60, 12, UI_FONT_WEIGHT_REGULAR, false, false, "Path", UI_COLOR_TEXT_SECONDARY);
+
+            for (uint32_t i = 0; i < app->num_apps; ++i) {
+                int32_t ry = 84 + (int32_t)i * 30;
+                if (ry + 30 > (int32_t)h - 54) break;
+                int id = 100 + (int)i;
+                bool sel = ((int)i == app->selected_idx);
+                bool hov = (app->hover_id == id);
+
+                /* Windows 8 warm heat-tinted metric columns */
+                ui_draw_rect(win, 276, ry, 74, 30, 0xFFFFF8DCu);
+                ui_draw_rect(win, 350, ry, 84, 30, 0xFFFEF0B8u);
+
+                if (sel)      ui_draw_rect(win, 0, ry, w, 30, UI_COLOR_BG_ACTIVE);
+                else if (hov) ui_draw_rect(win, 0, ry, w, 30, UI_COLOR_BG_HOVER);
+                if (sel)      ui_draw_rect(win, 0, ry, 3, 30, UI_COLOR_ACCENT);
+
+                ui_draw_rect(win, 14, ry + 5, 20, 20, app_color_for_path(app->apps[i].path));
+                ui_draw_icon(win, 17, ry + 8, 14, app_icon_for_path(app->apps[i].path), 0xFFFFFFFFu);
+                ui_draw_text(win, 42, ry + 8, 13, sel ? UI_FONT_WEIGHT_SEMIBOLD : UI_FONT_WEIGHT_LIGHT,
+                             false, false, app->apps[i].name, UI_COLOR_TEXT_PRIMARY);
+
+                char pid_buf[24];
+                snprintf(pid_buf, sizeof(pid_buf), "%llu", (unsigned long long)app->apps[i].pid);
+                ui_draw_text(win, 210, ry + 8, 12, UI_FONT_WEIGHT_LIGHT, false, true, pid_buf, UI_COLOR_TEXT_SECONDARY);
+                ui_draw_text(win, 286, ry + 8, 12, UI_FONT_WEIGHT_LIGHT, false, false, "Active", UI_COLOR_TEXT_PRIMARY);
+                ui_draw_text(win, 360, ry + 8, 12, UI_FONT_WEIGHT_LIGHT, false, false, "Running", UI_COLOR_TEXT_PRIMARY);
+                ui_draw_text(win, 444, ry + 9, 11, UI_FONT_WEIGHT_LIGHT, false, true, app->apps[i].path, UI_COLOR_TEXT_SECONDARY);
+            }
+        } else {
+            /* Performance Tab: Left Metric Cards + Right Live 60s Scrolling Graph */
+            ui_draw_rect(win, 0, 35, 184, h - 89, UI_COLOR_BG_SURFACE);
+            ui_draw_rect(win, 184, 35, 1, h - 89, UI_COLOR_BORDER);
+
+            /* CPU Sidebar Card */
+            bool c_sel = (app->perf_metric == 0);
+            if (c_sel) ui_draw_rect(win, 12, 46, 160, 72, UI_COLOR_BG_ACTIVE);
+            else if (app->hover_id == 20) ui_draw_rect(win, 12, 46, 160, 72, UI_COLOR_BG_HOVER);
+            if (c_sel) ui_draw_rect(win, 12, 46, 3, 72, UI_COLOR_ACCENT);
+            draw_graph(win, 22, 58, 56, 48, app->cpu_hist, UI_COLOR_ACCENT, 0x380067C0u);
+            char c_sub[32];
+            snprintf(c_sub, sizeof(c_sub), "%u%% (%u cores)", app->cpu_pct, app->cpu.num_cpus ? app->cpu.num_cpus : 1u);
+            ui_draw_text(win, 86, 56, 14, UI_FONT_WEIGHT_REGULAR, false, false, "CPU", UI_COLOR_TEXT_PRIMARY);
+            ui_draw_text(win, 86, 78, 11, UI_FONT_WEIGHT_LIGHT, false, false, c_sub, UI_COLOR_TEXT_SECONDARY);
+
+            /* Memory Sidebar Card */
+            uint64_t total_mb = app->mem.total_bytes / (1024ULL * 1024ULL);
+            uint64_t free_mb  = app->mem.free_bytes  / (1024ULL * 1024ULL);
+            uint64_t used_mb  = (total_mb >= free_mb) ? (total_mb - free_mb) : 0;
+            bool m_sel = (app->perf_metric == 1);
+            if (m_sel) ui_draw_rect(win, 12, 126, 160, 72, UI_COLOR_BG_ACTIVE);
+            else if (app->hover_id == 21) ui_draw_rect(win, 12, 126, 160, 72, UI_COLOR_BG_HOVER);
+            if (m_sel) ui_draw_rect(win, 12, 126, 3, 72, 0xFF5C2D91u);
+            draw_graph(win, 22, 138, 56, 48, app->mem_hist, 0xFF5C2D91u, 0x385C2D91u);
+            char m_sub[32];
+            snprintf(m_sub, sizeof(m_sub), "%llu/%llu MB (%u%%)",
+                     (unsigned long long)used_mb, (unsigned long long)total_mb, app->mem_pct);
+            ui_draw_text(win, 86, 136, 14, UI_FONT_WEIGHT_REGULAR, false, false, "Memory", UI_COLOR_TEXT_PRIMARY);
+            ui_draw_text(win, 86, 158, 11, UI_FONT_WEIGHT_LIGHT, false, false, m_sub, UI_COLOR_TEXT_SECONDARY);
+
+            /* Main Right Performance Graph */
+            int32_t rx = 204;
+            uint32_t rw = w - 224u;
+            if (app->perf_metric == 0) {
+                ui_draw_text(win, rx, 44, 24, UI_FONT_WEIGHT_LIGHT, false, false, "CPU", UI_COLOR_TEXT_PRIMARY);
+                ui_draw_text(win, rx, 76, 12, UI_FONT_WEIGHT_LIGHT, false, false, "% Utilization (60 seconds)", UI_COLOR_TEXT_SECONDARY);
+                draw_graph(win, rx, 96, rw, 150, app->cpu_hist, UI_COLOR_ACCENT, 0x300067C0u);
+
+                uint64_t up_s = app->cpu.monotonic_ns / 1000000000ULL;
+                char stat1[64], stat2[64];
+                snprintf(stat1, sizeof(stat1), "Utilization: %u%%    Cores: %u    Uptime: %02llu:%02llu:%02llu",
+                         app->cpu_pct, app->cpu.num_cpus ? app->cpu.num_cpus : 1u,
+                         (unsigned long long)(up_s / 3600ULL),
+                         (unsigned long long)((up_s / 60ULL) % 60ULL),
+                         (unsigned long long)(up_s % 60ULL));
+                snprintf(stat2, sizeof(stat2), "Context switches: %llu    Interrupts: %llu",
+                         (unsigned long long)app->cpu.context_switches,
+                         (unsigned long long)app->cpu.interrupts);
+                ui_draw_text(win, rx, 260, 13, UI_FONT_WEIGHT_REGULAR, false, false, stat1, UI_COLOR_TEXT_PRIMARY);
+                ui_draw_text(win, rx, 286, 12, UI_FONT_WEIGHT_LIGHT, false, true, stat2, UI_COLOR_TEXT_SECONDARY);
+            } else {
+                ui_draw_text(win, rx, 44, 24, UI_FONT_WEIGHT_LIGHT, false, false, "Memory", UI_COLOR_TEXT_PRIMARY);
+                ui_draw_text(win, rx, 76, 12, UI_FONT_WEIGHT_LIGHT, false, false, "Memory usage (60 seconds)", UI_COLOR_TEXT_SECONDARY);
+                draw_graph(win, rx, 96, rw, 150, app->mem_hist, 0xFF5C2D91u, 0x305C2D91u);
+
+                char stat1[64], stat2[64];
+                snprintf(stat1, sizeof(stat1), "In use: %llu MB (%u%%)    Available: %llu MB",
+                         (unsigned long long)used_mb, app->mem_pct, (unsigned long long)free_mb);
+                snprintf(stat2, sizeof(stat2), "Total Physical RAM: %llu MB", (unsigned long long)total_mb);
+                ui_draw_text(win, rx, 260, 13, UI_FONT_WEIGHT_REGULAR, false, false, stat1, UI_COLOR_TEXT_PRIMARY);
+                ui_draw_text(win, rx, 286, 12, UI_FONT_WEIGHT_LIGHT, false, true, stat2, UI_COLOR_TEXT_SECONDARY);
+            }
+        }
     }
 
-    /* Running Applications Table */
-    ui_draw_text(win, 20, 114, 15, UI_FONT_WEIGHT_LIGHT, false, false, "Running Applications", UI_COLOR_TEXT_PRIMARY);
-    ui_draw_rect(win, 0, 142, w, 1, UI_COLOR_BORDER);
-
-    for (uint32_t i = 0; i < app->num_apps; ++i) {
-        int32_t ry = 156 + (int32_t)i * 32;
-        if (ry + 32 > (int32_t)h - 56) break;
-        int id = 100 + (int)i;
-        bool sel = ((int)i == app->selected_idx);
-        bool hov = (app->hover_id == id);
-        if (sel)      ui_draw_rect(win, 0, ry, w, 32, UI_COLOR_BG_ACTIVE);
-        else if (hov) ui_draw_rect(win, 0, ry, w, 32, UI_COLOR_BG_HOVER);
-        if (sel)      ui_draw_rect(win, 0, ry, 3, 32, UI_COLOR_ACCENT);
-
-        ui_draw_text(win, 20, ry + 8, 13, sel ? UI_FONT_WEIGHT_SEMIBOLD : UI_FONT_WEIGHT_LIGHT,
-                     false, false, app->apps[i].name, UI_COLOR_TEXT_PRIMARY);
-        ui_draw_text(win, 180, ry + 9, 12, UI_FONT_WEIGHT_LIGHT,
-                     false, true, app->apps[i].path, UI_COLOR_TEXT_SECONDARY);
-    }
-
-    /* Bottom Footer Bar + End Task button */
+    /* Footer Bar: More/Fewer details + End task */
     ui_draw_rect(win, 0, (int32_t)h - 54, w, 54, UI_COLOR_BG_SURFACE);
     ui_draw_rect(win, 0, (int32_t)h - 54, w, 1, UI_COLOR_BORDER);
 
-    bool enabled = (app->selected_idx >= 0);
-    bool btn_hov = enabled && (app->hover_id == 1);
-    bool btn_act = enabled && (app->pressed_id == 1 && btn_hov);
-    uint32_t btn_bg = !enabled ? UI_COLOR_BG_HOVER :
-                      btn_act  ? 0xFF991B1Bu :
-                      btn_hov  ? 0xFFD93829u : UI_COLOR_DANGER;
-    uint32_t btn_fg = enabled ? 0xFFFFFFFFu : UI_COLOR_TEXT_MUTED;
-    ui_draw_rect(win, (int32_t)w - 116, (int32_t)h - 44, 100, 32, btn_bg);
-    ui_draw_text(win, (int32_t)w - 94, (int32_t)h - 35, 13, UI_FONT_WEIGHT_REGULAR,
-                 false, false, "End Task", btn_fg);
+    bool det_hov = (app->hover_id == 2);
+    bool det_act = (app->pressed_id == 2 && det_hov);
+    if (det_hov) ui_draw_rect(win, 14, (int32_t)h - 44, 134, 32, det_act ? UI_COLOR_BG_ACTIVE : UI_COLOR_BG_HOVER);
+    ui_draw_icon(win, 20, (int32_t)h - 37, 18, app->expanded ? ICON_COLLAPSE : ICON_EXPAND, UI_COLOR_TEXT_PRIMARY);
+    ui_draw_text(win, 44, (int32_t)h - 35, 13, UI_FONT_WEIGHT_LIGHT, false, false,
+                 app->expanded ? "Fewer details" : "More details", UI_COLOR_TEXT_PRIMARY);
+
+    if (!app->expanded || app->active_tab == 0) {
+        bool enabled = (app->selected_idx >= 0);
+        bool btn_hov = enabled && (app->hover_id == 1);
+        bool btn_act = enabled && (app->pressed_id == 1 && btn_hov);
+        uint32_t btn_bg = !enabled ? UI_COLOR_BG_HOVER :
+                          btn_act  ? 0xFF991B1Bu :
+                          btn_hov  ? 0xFFD93829u : UI_COLOR_DANGER;
+        uint32_t btn_fg = enabled ? 0xFFFFFFFFu : UI_COLOR_TEXT_MUTED;
+        ui_draw_rect(win, (int32_t)w - 116, (int32_t)h - 44, 100, 32, btn_bg);
+        ui_draw_text(win, (int32_t)w - 94, (int32_t)h - 35, 13, UI_FONT_WEIGHT_REGULAR,
+                     false, false, "End task", btn_fg);
+    }
+
+    /* Hover Tooltips */
+    if (app->hover_id == 2) {
+        ui_draw_tooltip(win, app->mouse_x + 8, app->mouse_y - 28,
+                        app->expanded ? "Switch to compact view" : "Show processes and live performance graphs");
+    } else if (app->hover_id == 1) {
+        ui_draw_tooltip(win, app->mouse_x - 80, app->mouse_y - 28, "Terminate selected process");
+    }
 }
 
 static void on_pointer(ui_window_t* win, int32_t x, int32_t y, bool pressed, bool released, void* user) {
-    sysmon_app_t* app = (sysmon_app_t*)user;
+    taskmgr_app_t* app = (taskmgr_app_t*)user;
+    app->mouse_x = x;
+    app->mouse_y = y;
     int hit = hit_test(app, ui_window_width(win), ui_window_height(win), x, y);
     bool changed = (hit != app->hover_id);
     app->hover_id = hit;
@@ -183,6 +451,16 @@ static void on_pointer(ui_window_t* win, int32_t x, int32_t y, bool pressed, boo
         if (prev != 0 && hit == prev) {
             if (hit == 1) {
                 kill_selected_app(app);
+            } else if (hit == 2) {
+                app->expanded = !app->expanded;
+            } else if (hit == 10) {
+                app->active_tab = 0;
+            } else if (hit == 11) {
+                app->active_tab = 1;
+            } else if (hit == 20) {
+                app->perf_metric = 0;
+            } else if (hit == 21) {
+                app->perf_metric = 1;
             } else if (hit >= 100 && (uint32_t)(hit - 100) < app->num_apps) {
                 app->selected_idx = hit - 100;
             }
@@ -192,18 +470,19 @@ static void on_pointer(ui_window_t* win, int32_t x, int32_t y, bool pressed, boo
 }
 
 static void on_tick(ui_window_t* win, void* user) {
-    sysmon_app_t* app = (sysmon_app_t*)user;
+    taskmgr_app_t* app = (taskmgr_app_t*)user;
     refresh_stats(app);
     ui_window_invalidate(win);
 }
 
 int main(void) {
-    ui_window_t* win = ui_window_create("System Monitor", 560u, 420u);
+    ui_window_t* win = ui_window_create("Task Manager", 620u, 420u);
     if (!win) return 1;
 
-    sysmon_app_t app;
+    taskmgr_app_t app;
     memset(&app, 0, sizeof(app));
     app.selected_idx = -1;
+    app.expanded     = true; /* Open directly with Processes + Performance tabs ready */
     refresh_stats(&app);
 
     ui_callbacks_t cb;

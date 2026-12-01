@@ -2,9 +2,12 @@
  * irisOS - Modern 64-bit Microkernel Operating System
  *
  * File: apps/shell/main.c
- * Purpose: Standalone, restartable Desktop Shell (Light Metro taskbar, app launcher,
- *          live network/clock indicators, and shutdown/restart/logoff screens).
- *          Connects to displayd over standard Wayland (AF_UNIX + wl_shm + zwlr_layer_shell_v1).
+ * Purpose: Standalone, restartable Modern UI Desktop Shell (/System/Bin/shell).
+ *          - Dynamic taskbar synced with init running apps (running indicator only
+ *            when genuinely open), drag-to-reorder, right-click Pin/Unpin/Close menu,
+ *            and hover tooltips.
+ *          - Modern UI Start Menu with left rail + flat Metro Live Tiles.
+ *          - Full-screen Metro Cobalt Shutting down / Restarting / Logging off spinner.
  *
  * Licensing: MIT License. Permissive Zone 1 system application.
  */
@@ -35,7 +38,6 @@
 extern zx_handle_t iris_get_system_channel(void) __attribute__((weak));
 extern zx_handle_t iris_get_net_channel(void) __attribute__((weak));
 
-/* Material Icons codepoints */
 #define ICON_APPS       0xE5C3u
 #define ICON_TERMINAL   0xEB8Eu
 #define ICON_FOLDER     0xE2C7u
@@ -44,6 +46,14 @@ extern zx_handle_t iris_get_net_channel(void) __attribute__((weak));
 #define ICON_POWER      0xE8ACu
 #define ICON_RESTART    0xE5D5u
 #define ICON_LOGOUT     0xE9BAu
+
+#define METRO_BAR_BG      0xFF101216u
+#define METRO_BAR_HOVER   0xFF232832u
+#define METRO_MENU_BG     0xFF171B22u
+#define METRO_MENU_BORDER 0xFF2B313Cu
+#define METRO_TILE_COBALT 0xFF0078D7u
+#define METRO_TILE_TEAL   0xFF008272u
+#define METRO_TILE_PURPLE 0xFF5C2D91u
 
 typedef struct shm_surface {
     uint32_t  surface_id;
@@ -54,8 +64,18 @@ typedef struct shm_surface {
     uint32_t  w, h, stride, size;
     uint32_t* pixels;
     uint32_t* backbuf;
-    pixman_image_t* img;
 } shm_surface_t;
+
+typedef struct taskbar_item {
+    char     app_id[32];
+    char     name[32];
+    char     bin_path[128];
+    uint32_t icon;
+    uint32_t accent;
+    bool     pinned;
+    bool     running;
+    uint64_t running_pid;
+} taskbar_item_t;
 
 static wl_display_t* g_dpy         = NULL;
 static uint32_t      g_comp_id     = 0;
@@ -67,27 +87,50 @@ static bool          g_running     = true;
 
 static shm_surface_t g_bar         = {0};
 static shm_surface_t g_launcher    = {0};
+static shm_surface_t g_ctx_menu    = {0};
+static shm_surface_t g_tooltip     = {0};
 static bool          g_launcher_open = false;
+static bool          g_ctx_open    = false;
+static int           g_ctx_item_idx = -1;
+static int           g_ctx_hover   = 0;
+static int           g_ctx_pressed = 0;
 
-static int           g_bar_hover_zone  = 0; /* 0 = none, 1 = Start, 2 = Terminal */
-static int           g_bar_pressed_zone = 0;
-static int           g_menu_hover_id   = 0; /* 0 = none, 1 = list term, 2 = tile term, 3 = logoff, 4 = restart, 5 = shutdown */
+static taskbar_item_t g_tb_items[16];
+static size_t         g_tb_count   = 0;
+
+/* Bar hover/press/drag state:
+ *   0 = none, 1 = Start, 10+i = taskbar item i, 50 = Network, 51 = Clock */
+static int           g_bar_hover   = 0;
+static int           g_bar_pressed = 0;
+static int           g_drag_idx    = -1;
+static int32_t       g_drag_start_x = 0;
+static bool          g_drag_moved  = false;
+
+static int           g_menu_hover_id   = 0;
 static int           g_menu_pressed_id = 0;
+static char          g_tooltip_text[64] = "";
+
 static bool          g_net_online  = false;
 static char          g_time_str[16] = "00:00";
 static char          g_date_str[24] = "";
 
 static FT_Library    g_ft          = NULL;
-static FT_Face       g_face_sans   = NULL; /* Open Sans Variable (wght 300..800) */
-static FT_Face       g_face_italic = NULL; /* Open Sans Italic Variable */
-static FT_Face       g_face_icons  = NULL; /* Material Icons */
+static FT_Face       g_face_sans   = NULL;
+static FT_Face       g_face_icons  = NULL;
+static FT_Face       g_last_var_face = NULL;
+static uint32_t      g_last_var_w  = 0;
+static FT_Face       g_last_px_face = NULL;
+static uint32_t      g_last_px_sz  = 0;
 
 /* ==============================================================================
- * FreeType Variable Font & Flat Metro Drawing Helpers
+ * Cached FreeType Variable Font & Flat Metro Drawing Helpers
  * ============================================================================== */
 
 static void set_var_weight(FT_Face face, uint32_t weight) {
     if (!face || !g_ft) return;
+    if (g_last_var_face == face && g_last_var_w == weight) return;
+    g_last_var_face = face;
+    g_last_var_w    = weight;
     FT_MM_Var* mm = NULL;
     if (FT_Get_MM_Var(face, &mm) != 0 || !mm) return;
     FT_Fixed coords[4];
@@ -106,13 +149,19 @@ static void set_var_weight(FT_Face face, uint32_t weight) {
     FT_Done_MM_Var(g_ft, mm);
 }
 
+static void set_px_size(FT_Face face, uint32_t px) {
+    if (!face || px == 0) return;
+    if (g_last_px_face == face && g_last_px_sz == px) return;
+    g_last_px_face = face;
+    g_last_px_sz   = px;
+    FT_Set_Pixel_Sizes(face, 0, px);
+}
+
 static void init_fonts(void) {
     if (FT_Init_FreeType(&g_ft) != 0) return;
-    FT_New_Face(g_ft, UI_FONT_PATH_SANS,        0, &g_face_sans);
-    FT_New_Face(g_ft, UI_FONT_PATH_SANS_ITALIC, 0, &g_face_italic);
-    FT_New_Face(g_ft, UI_FONT_PATH_ICONS,       0, &g_face_icons);
-    if (g_face_sans)   set_var_weight(g_face_sans, UI_FONT_WEIGHT_LIGHT);
-    if (g_face_italic) set_var_weight(g_face_italic, UI_FONT_WEIGHT_LIGHT);
+    FT_New_Face(g_ft, UI_FONT_PATH_SANS,  0, &g_face_sans);
+    FT_New_Face(g_ft, UI_FONT_PATH_ICONS, 0, &g_face_icons);
+    if (g_face_sans) set_var_weight(g_face_sans, UI_FONT_WEIGHT_LIGHT);
 }
 
 static void fill_rect(uint32_t* dst, uint32_t bw, uint32_t bh,
@@ -124,9 +173,7 @@ static void fill_rect(uint32_t* dst, uint32_t bw, uint32_t bh,
     int32_t y1 = y + (int32_t)h; if (y1 > (int32_t)bh) y1 = (int32_t)bh;
     for (int32_t row = y0; row < y1; ++row) {
         uint32_t* p = dst + (size_t)row * bw;
-        for (int32_t col = x0; col < x1; ++col) {
-            p[col] = argb;
-        }
+        for (int32_t col = x0; col < x1; ++col) p[col] = argb;
     }
 }
 
@@ -134,7 +181,7 @@ static void blend_glyph(uint32_t* dst, uint32_t bw, uint32_t bh,
                         int32_t gx, int32_t gy, const FT_Bitmap* bm, uint32_t argb) {
     uint32_t sr = (argb >> 16) & 0xFFu;
     uint32_t sg = (argb >> 8)  & 0xFFu;
-    uint32_t sb = argb & 0xFFu;
+    uint32_t sb = (argb)       & 0xFFu;
     for (uint32_t r = 0; r < bm->rows; ++r) {
         int32_t py = gy + (int32_t)r;
         if (py < 0 || py >= (int32_t)bh) continue;
@@ -164,7 +211,7 @@ static void draw_text_w(uint32_t* dst, uint32_t bw, uint32_t bh,
                         const char* text, uint32_t argb) {
     if (!dst || !face || !text) return;
     set_var_weight(face, weight);
-    FT_Set_Pixel_Sizes(face, 0, px_size);
+    set_px_size(face, px_size);
     int32_t pen_x = x;
     int32_t baseline = y + (int32_t)px_size;
     for (const char* p = text; *p != '\0'; ++p) {
@@ -181,10 +228,23 @@ static void draw_text(uint32_t* dst, uint32_t bw, uint32_t bh,
     draw_text_w(dst, bw, bh, face, px_size, UI_FONT_WEIGHT_LIGHT, x, y, text, argb);
 }
 
+static int32_t measure_text(FT_Face face, uint32_t px_size, uint32_t weight, const char* text) {
+    if (!face || !text) return 0;
+    set_var_weight(face, weight);
+    set_px_size(face, px_size);
+    int32_t w = 0;
+    for (const char* p = text; *p != '\0'; ++p) {
+        if (FT_Load_Char(face, (FT_ULong)(uint8_t)*p, FT_LOAD_DEFAULT) == 0) {
+            w += (int32_t)(face->glyph->advance.x >> 6);
+        }
+    }
+    return w;
+}
+
 static void draw_icon(uint32_t* dst, uint32_t bw, uint32_t bh,
                       uint32_t codepoint, uint32_t px_size, int32_t x, int32_t y, uint32_t argb) {
     if (!dst || !g_face_icons) return;
-    FT_Set_Pixel_Sizes(g_face_icons, 0, px_size);
+    set_px_size(g_face_icons, px_size);
     if (FT_Load_Char(g_face_icons, codepoint, FT_LOAD_RENDER) != 0) return;
     FT_GlyphSlot g = g_face_icons->glyph;
     blend_glyph(dst, bw, bh, x + g->bitmap_left, y + (int32_t)px_size - g->bitmap_top, &g->bitmap, argb);
@@ -209,24 +269,17 @@ static bool shm_surface_create(shm_surface_t* s, uint32_t w, uint32_t h,
     s->shm_fd = shm_open(shm_name, O_RDWR | O_CREAT, 0600);
     if (s->shm_fd < 0) return false;
     if (ftruncate(s->shm_fd, (off_t)s->size) != 0) {
-        close(s->shm_fd);
-        s->shm_fd = -1;
-        return false;
+        close(s->shm_fd); s->shm_fd = -1; return false;
     }
     void* mem = mmap(NULL, s->size, PROT_READ | PROT_WRITE, MAP_SHARED, s->shm_fd, 0);
     if (mem == MAP_FAILED) {
-        close(s->shm_fd);
-        s->shm_fd = -1;
-        return false;
+        close(s->shm_fd); s->shm_fd = -1; return false;
     }
-    s->pixels     = (uint32_t*)mem;
-    s->backbuf    = (uint32_t*)malloc(s->size);
+    s->pixels  = (uint32_t*)mem;
+    s->backbuf = (uint32_t*)malloc(s->size);
     if (!s->backbuf) {
-        munmap(s->pixels, s->size);
-        close(s->shm_fd);
-        s->pixels = NULL;
-        s->shm_fd = -1;
-        return false;
+        munmap(s->pixels, s->size); close(s->shm_fd);
+        s->pixels = NULL; s->shm_fd = -1; return false;
     }
     s->surface_id = wl_compositor_create_surface(g_dpy, g_comp_id);
     s->layer_id   = zwlr_layer_shell_create_surface(g_dpy, g_lshell_id, s->surface_id,
@@ -259,12 +312,112 @@ static void shm_surface_commit(shm_surface_t* s) {
 }
 
 /* ==============================================================================
- * Live System Status (Clock, netd, init actions)
+ * Dynamic Taskbar Items & Live Sync with init
  * ============================================================================== */
 
+static void init_default_taskbar_items(void) {
+    g_tb_count = 0;
+    /* Default pinned apps: Terminal & Files (Task Manager appears dynamically when open, or can be pinned) */
+    taskbar_item_t* t = &g_tb_items[g_tb_count++];
+    memset(t, 0, sizeof(*t));
+    snprintf(t->app_id, sizeof(t->app_id), "terminal");
+    snprintf(t->name, sizeof(t->name), "Terminal");
+    snprintf(t->bin_path, sizeof(t->bin_path), "/System/Bin/terminal");
+    t->icon = ICON_TERMINAL; t->accent = METRO_TILE_COBALT; t->pinned = true;
+
+    taskbar_item_t* f = &g_tb_items[g_tb_count++];
+    memset(f, 0, sizeof(*f));
+    snprintf(f->app_id, sizeof(f->app_id), "files");
+    snprintf(f->name, sizeof(f->name), "Files");
+    snprintf(f->bin_path, sizeof(f->bin_path), "/System/Bin/files");
+    f->icon = ICON_FOLDER; f->accent = METRO_TILE_TEAL; f->pinned = true;
+}
+
+static bool sync_running_apps(void) {
+    zx_handle_t sch = (iris_get_system_channel != NULL) ? iris_get_system_channel() : ZX_HANDLE_INVALID;
+    if (sch == ZX_HANDLE_INVALID) return false;
+
+    static uint32_t s_tx = 7200u;
+    iris_msg_hdr_t req;
+    iris_msg_hdr_init(&req, IRIS_PROTO_SYSTEM, IRIS_SYS_OP_LIST_APPS, ++s_tx, 0);
+    if (zx_channel_write(sch, 0, &req, sizeof(req), NULL, 0) != ZX_OK) return false;
+    zx_signals_t obs = 0;
+    if (zx_object_wait_one(sch, ZX_CHANNEL_READABLE, zx_deadline_after(100000000ULL), &obs) != ZX_OK) return false;
+
+    uint8_t rb[sizeof(iris_msg_hdr_t) + 32 * sizeof(iris_sys_app_info_t)] __attribute__((aligned(8)));
+    uint32_t ab = 0, ah = 0;
+    if (zx_channel_read(sch, 0, rb, NULL, sizeof(rb), 0, &ab, &ah) != ZX_OK || ab < sizeof(iris_msg_hdr_t)) {
+        return false;
+    }
+
+    size_t count = (ab - sizeof(iris_msg_hdr_t)) / sizeof(iris_sys_app_info_t);
+    if (count > 32u) count = 32u;
+    const iris_sys_app_info_t* list = (const iris_sys_app_info_t*)(rb + sizeof(iris_msg_hdr_t));
+
+    bool changed = false;
+    bool prev_run[16];
+    for (size_t i = 0; i < g_tb_count; ++i) {
+        prev_run[i] = g_tb_items[i].running;
+        g_tb_items[i].running = false;
+        g_tb_items[i].running_pid = 0;
+    }
+
+    for (size_t a = 0; a < count; ++a) {
+        if (strcmp(list[a].path, "/System/Bin/shell") == 0) continue;
+        int found = -1;
+        for (size_t i = 0; i < g_tb_count; ++i) {
+            if (strcmp(g_tb_items[i].bin_path, list[a].path) == 0) {
+                found = (int)i;
+                break;
+            }
+        }
+        if (found >= 0) {
+            g_tb_items[found].running = true;
+            g_tb_items[found].running_pid = list[a].pid;
+        } else if (g_tb_count < 16u) {
+            taskbar_item_t* ni = &g_tb_items[g_tb_count++];
+            memset(ni, 0, sizeof(*ni));
+            snprintf(ni->bin_path, sizeof(ni->bin_path), "%s", list[a].path);
+            if (strstr(list[a].path, "sysmon")) {
+                snprintf(ni->app_id, sizeof(ni->app_id), "sysmon");
+                snprintf(ni->name, sizeof(ni->name), "Task Manager");
+                ni->icon = ICON_MONITOR; ni->accent = METRO_TILE_PURPLE;
+            } else if (strstr(list[a].path, "terminal")) {
+                snprintf(ni->app_id, sizeof(ni->app_id), "terminal");
+                snprintf(ni->name, sizeof(ni->name), "Terminal");
+                ni->icon = ICON_TERMINAL; ni->accent = METRO_TILE_COBALT;
+            } else if (strstr(list[a].path, "files")) {
+                snprintf(ni->app_id, sizeof(ni->app_id), "files");
+                snprintf(ni->name, sizeof(ni->name), "Files");
+                ni->icon = ICON_FOLDER; ni->accent = METRO_TILE_TEAL;
+            } else {
+                snprintf(ni->app_id, sizeof(ni->app_id), "%s", list[a].name);
+                snprintf(ni->name, sizeof(ni->name), "%s", list[a].name);
+                ni->icon = ICON_APPS; ni->accent = METRO_TILE_COBALT;
+            }
+            ni->pinned = false;
+            ni->running = true;
+            ni->running_pid = list[a].pid;
+            changed = true;
+        }
+    }
+
+    /* Remove unpinned apps that are no longer running */
+    for (size_t i = 0; i < g_tb_count; ) {
+        if (!g_tb_items[i].pinned && !g_tb_items[i].running) {
+            for (size_t j = i; j + 1 < g_tb_count; ++j) g_tb_items[j] = g_tb_items[j + 1];
+            g_tb_count--;
+            changed = true;
+        } else {
+            if (i < 16u && prev_run[i] != g_tb_items[i].running) changed = true;
+            ++i;
+        }
+    }
+    return changed;
+}
+
 static bool update_clock_and_net(void) {
-    char prev_time[16];
-    char prev_date[24];
+    char prev_time[16], prev_date[24];
     bool prev_net = g_net_online;
     memcpy(prev_time, g_time_str, sizeof(prev_time));
     memcpy(prev_date, g_date_str, sizeof(prev_date));
@@ -295,9 +448,32 @@ static bool update_clock_and_net(void) {
             }
         }
     }
-    return (prev_net != g_net_online) ||
-           (strcmp(prev_time, g_time_str) != 0) ||
-           (strcmp(prev_date, g_date_str) != 0);
+    bool apps_changed = sync_running_apps();
+    return apps_changed || (prev_net != g_net_online) ||
+           (strcmp(prev_time, g_time_str) != 0) || (strcmp(prev_date, g_date_str) != 0);
+}
+
+static void request_spawn_app(const char* app_id, const char* bin_path) {
+    zx_handle_t sch = (iris_get_system_channel != NULL) ? iris_get_system_channel() : ZX_HANDLE_INVALID;
+    if (sch == ZX_HANDLE_INVALID) return;
+    uint8_t buf[sizeof(iris_msg_hdr_t) + sizeof(iris_sys_spawn_app_req_t)] __attribute__((aligned(8)));
+    iris_sys_spawn_app_req_t* req = (iris_sys_spawn_app_req_t*)(buf + sizeof(iris_msg_hdr_t));
+    memset(req, 0, sizeof(*req));
+    snprintf(req->app_id, sizeof(req->app_id), "%s", app_id);
+    snprintf(req->bin_path, sizeof(req->bin_path), "%s", bin_path);
+    iris_msg_hdr_init((iris_msg_hdr_t*)buf, IRIS_PROTO_SYSTEM, IRIS_SYS_OP_SPAWN_APP, 9201u, sizeof(*req));
+    zx_channel_write(sch, 0, buf, sizeof(buf), NULL, 0);
+}
+
+static void request_kill_pid(uint64_t pid) {
+    if (pid == 0) return;
+    zx_handle_t sch = (iris_get_system_channel != NULL) ? iris_get_system_channel() : ZX_HANDLE_INVALID;
+    if (sch == ZX_HANDLE_INVALID) return;
+    uint8_t buf[sizeof(iris_msg_hdr_t) + sizeof(iris_sys_kill_app_req_t)] __attribute__((aligned(8)));
+    iris_sys_kill_app_req_t* kreq = (iris_sys_kill_app_req_t*)(buf + sizeof(iris_msg_hdr_t));
+    kreq->pid = pid;
+    iris_msg_hdr_init((iris_msg_hdr_t*)buf, IRIS_PROTO_SYSTEM, IRIS_SYS_OP_KILL_APP, 9202u, sizeof(*kreq));
+    zx_channel_write(sch, 0, buf, sizeof(buf), NULL, 0);
 }
 
 static void draw_filled_circle(uint32_t* dst, uint32_t bw, uint32_t bh,
@@ -316,25 +492,51 @@ static void draw_filled_circle(uint32_t* dst, uint32_t bw, uint32_t bh,
     }
 }
 
-static int32_t measure_text(FT_Face face, uint32_t px_size, const char* text) {
-    if (!face || !text) return 0;
-    FT_Set_Pixel_Sizes(face, 0, px_size);
-    int32_t w = 0;
-    for (const char* p = text; *p != '\0'; ++p) {
-        if (FT_Load_Char(face, (FT_ULong)(uint8_t)*p, FT_LOAD_DEFAULT) == 0) {
-            w += (int32_t)(face->glyph->advance.x >> 6);
-        }
+static void close_tooltip(void) {
+    if (g_tooltip.surface_id != 0) shm_surface_destroy(&g_tooltip);
+    g_tooltip_text[0] = '\0';
+}
+
+static void show_tooltip(int32_t anchor_x, const char* text) {
+    if (!text || text[0] == '\0') { close_tooltip(); return; }
+    if (strcmp(g_tooltip_text, text) == 0 && g_tooltip.surface_id != 0) return;
+    close_tooltip();
+    snprintf(g_tooltip_text, sizeof(g_tooltip_text), "%s", text);
+    int32_t tw = measure_text(g_face_sans, 11, UI_FONT_WEIGHT_REGULAR, text);
+    uint32_t bw = (uint32_t)(tw + 16);
+    uint32_t bh = 24u;
+    int32_t tx = anchor_x;
+    if (tx < 4) tx = 4;
+    if (shm_surface_create(&g_tooltip, bw, bh, ZWLR_LAYER_OVERLAY,
+                           ZWLR_ANCHOR_LEFT | ZWLR_ANCHOR_BOTTOM, -tx, "tooltip")) {
+        fill_rect(g_tooltip.backbuf, bw, bh, 0, 0, bw, bh, 0xFF1F242Du);
+        fill_rect(g_tooltip.backbuf, bw, bh, 0, 0, bw, 1, 0xFF3E4654u);
+        fill_rect(g_tooltip.backbuf, bw, bh, 0, (int32_t)bh - 1, bw, 1, 0xFF3E4654u);
+        fill_rect(g_tooltip.backbuf, bw, bh, 0, 0, 1, bh, 0xFF3E4654u);
+        fill_rect(g_tooltip.backbuf, bw, bh, (int32_t)bw - 1, 0, 1, bh, 0xFF3E4654u);
+        draw_text_w(g_tooltip.backbuf, bw, bh, g_face_sans, 11, UI_FONT_WEIGHT_REGULAR, 8, 5, text, 0xFFFFFFFFu);
+        shm_surface_commit(&g_tooltip);
     }
-    return w;
+}
+
+static void close_ctx_menu(void) {
+    if (g_ctx_open) {
+        shm_surface_destroy(&g_ctx_menu);
+        g_ctx_open = false;
+        g_ctx_item_idx = -1;
+        g_ctx_hover = 0;
+        g_ctx_pressed = 0;
+    }
 }
 
 static void show_transition_screen_and_send(const char* message, uint32_t sys_opcode) {
+    close_tooltip();
+    close_ctx_menu();
     if (g_launcher_open) {
         shm_surface_destroy(&g_launcher);
         g_launcher_open = false;
     }
 
-    /* 12-position orbiting Light Metro spinner table (radius = 18px) */
     static const int32_t k_dx[12] = {  0,  9, 16, 18, 16,  9,  0, -9, -16, -18, -16, -9 };
     static const int32_t k_dy[12] = { -18, -16, -9, 0, 9, 16, 18, 16,  9,  0,  -9, -16 };
 
@@ -342,17 +544,13 @@ static void show_transition_screen_and_send(const char* message, uint32_t sys_op
     bool is_power_off = (sys_opcode == IRIS_SYS_OP_SHUTDOWN || sys_opcode == IRIS_SYS_OP_REBOOT);
     if (shm_surface_create(&curtain, g_out_w, g_out_h, ZWLR_LAYER_OVERLAY,
                            ZWLR_ANCHOR_TOP | ZWLR_ANCHOR_LEFT, 0, "transition")) {
-        FT_Face title_face = g_face_sans;
-        set_var_weight(title_face, UI_FONT_WEIGHT_LIGHT);
-        int32_t tw = measure_text(title_face, UI_FONT_SIZE_DISPLAY, message);
+        int32_t tw = measure_text(g_face_sans, UI_FONT_SIZE_DISPLAY, UI_FONT_WEIGHT_LIGHT, message);
         int32_t cx = (int32_t)curtain.w / 2;
         int32_t cy = (int32_t)curtain.h / 2;
 
-        /* Spin Metro loading circle on full-screen Metro Cobalt for 1.5s (power) or 1.0s (log off) */
         int frames = is_power_off ? 38 : 25;
         for (int f = 0; f < frames; ++f) {
             fill_rect(curtain.backbuf, curtain.w, curtain.h, 0, 0, curtain.w, curtain.h, UI_COLOR_ACCENT);
-            /* Draw 5 trailing white dots orbiting around (cx, cy - 34) */
             for (int d = 0; d < 5; ++d) {
                 int idx = (f - d + 120) % 12;
                 int32_t rad = (d == 0) ? 4 : ((d < 3) ? 3 : 2);
@@ -363,20 +561,18 @@ static void show_transition_screen_and_send(const char* message, uint32_t sys_op
                 draw_filled_circle(curtain.backbuf, curtain.w, curtain.h,
                                    cx + k_dx[idx], (cy - 34) + k_dy[idx], rad, col);
             }
-            draw_text(curtain.backbuf, curtain.w, curtain.h, title_face,
-                      UI_FONT_SIZE_DISPLAY, cx - tw / 2, cy + 8,
-                      message, 0xFFFFFFFFu);
+            draw_text(curtain.backbuf, curtain.w, curtain.h, g_face_sans,
+                      UI_FONT_SIZE_DISPLAY, cx - tw / 2, cy + 8, message, 0xFFFFFFFFu);
             shm_surface_commit(&curtain);
             wl_display_roundtrip(g_dpy);
-            zx_nanosleep(zx_deadline_after(40000000ULL)); /* 40ms */
+            zx_nanosleep(zx_deadline_after(40000000ULL));
         }
 
-        /* For Shut down / Restart, visually power off the display to solid black first */
         if (is_power_off) {
             fill_rect(curtain.backbuf, curtain.w, curtain.h, 0, 0, curtain.w, curtain.h, 0xFF000000u);
             shm_surface_commit(&curtain);
             wl_display_roundtrip(g_dpy);
-            zx_nanosleep(zx_deadline_after(350000000ULL)); /* 350ms black screen before ACPI off */
+            zx_nanosleep(zx_deadline_after(350000000ULL));
         }
     }
 
@@ -389,29 +585,9 @@ static void show_transition_screen_and_send(const char* message, uint32_t sys_op
     g_running = false;
 }
 
-static void request_spawn_app(const char* app_id, const char* bin_path) {
-    zx_handle_t sch = (iris_get_system_channel != NULL) ? iris_get_system_channel() : ZX_HANDLE_INVALID;
-    if (sch == ZX_HANDLE_INVALID) return;
-    uint8_t buf[sizeof(iris_msg_hdr_t) + sizeof(iris_sys_spawn_app_req_t)] __attribute__((aligned(8)));
-    iris_sys_spawn_app_req_t* req = (iris_sys_spawn_app_req_t*)(buf + sizeof(iris_msg_hdr_t));
-    memset(req, 0, sizeof(*req));
-    snprintf(req->app_id, sizeof(req->app_id), "%s", app_id);
-    snprintf(req->bin_path, sizeof(req->bin_path), "%s", bin_path);
-    iris_msg_hdr_init((iris_msg_hdr_t*)buf, IRIS_PROTO_SYSTEM, IRIS_SYS_OP_SPAWN_APP, 9201u, sizeof(*req));
-    zx_channel_write(sch, 0, buf, sizeof(buf), NULL, 0);
-}
-
 /* ==============================================================================
- * Modern UI (Metro) Taskbar & Start Menu Rendering
+ * Taskbar, Context Menu & Start Menu Rendering
  * ============================================================================== */
-
-#define METRO_BAR_BG          0xFF101216u
-#define METRO_BAR_HOVER       0xFF232832u
-#define METRO_MENU_BG         0xFF171B22u
-#define METRO_MENU_BORDER     0xFF2B313Cu
-#define METRO_TILE_COBALT     0xFF0078D7u
-#define METRO_TILE_TEAL       0xFF008272u
-#define METRO_TILE_PURPLE     0xFF5C2D91u
 
 static void render_bar(void) {
     if (!g_bar.backbuf) return;
@@ -419,52 +595,91 @@ static void render_bar(void) {
     uint32_t h = g_bar.h;
     uint32_t* buf = g_bar.backbuf;
 
-    /* Authentic Modern UI flat dark taskbar */
     fill_rect(buf, w, h, 0, 0, w, h, METRO_BAR_BG);
 
-    /* Left: 48px Start button with Hover & Active (pressed) states */
-    bool hover_start = (g_bar_hover_zone == 1);
-    bool act_start   = (g_bar_pressed_zone == 1 && hover_start);
+    /* Left: 48px Start button */
+    bool hover_start = (g_bar_hover == 1);
+    bool act_start   = (g_bar_pressed == 1 && hover_start);
     if (g_launcher_open || hover_start) {
         uint32_t bg = act_start ? 0xFF005A9Eu : (g_launcher_open ? METRO_TILE_COBALT : METRO_BAR_HOVER);
         fill_rect(buf, w, h, 0, 0, 48, h, bg);
     }
     draw_icon(buf, w, h, ICON_APPS, 20, 14, act_start ? 13 : 12, 0xFFFFFFFFu);
 
-    /* Pinned Terminal (x = 52..100) */
-    bool hover_term = (g_bar_hover_zone == 2);
-    bool act_term   = (g_bar_pressed_zone == 2 && hover_term);
-    if (hover_term) fill_rect(buf, w, h, 52, 0, 48, h, act_term ? 0xFF333B48u : METRO_BAR_HOVER);
-    draw_icon(buf, w, h, ICON_TERMINAL, 20, 66, act_term ? 13 : 12, 0xFFFFFFFFu);
-    fill_rect(buf, w, h, 56, (int32_t)h - 2, 40, 2, METRO_TILE_COBALT);
+    /* Dynamic taskbar items (pinned + running, with running underline ONLY when open!) */
+    for (size_t i = 0; i < g_tb_count; ++i) {
+        int32_t ix = 52 + (int32_t)(i * 50u);
+        int id = 10 + (int)i;
+        bool hov = (g_bar_hover == id);
+        bool act = (g_bar_pressed == id && hov);
+        if (act)                     fill_rect(buf, w, h, ix, 0, 48, h, 0xFF333B48u);
+        else if (hov)                fill_rect(buf, w, h, ix, 0, 48, h, METRO_BAR_HOVER);
+        else if (g_tb_items[i].running) fill_rect(buf, w, h, ix, 0, 48, h, 0xFF1A1F28u);
 
-    /* Pinned Files (x = 104..152) */
-    bool hover_files = (g_bar_hover_zone == 3);
-    bool act_files   = (g_bar_pressed_zone == 3 && hover_files);
-    if (hover_files) fill_rect(buf, w, h, 104, 0, 48, h, act_files ? 0xFF333B48u : METRO_BAR_HOVER);
-    draw_icon(buf, w, h, ICON_FOLDER, 20, 118, act_files ? 13 : 12, 0xFFFFFFFFu);
-    fill_rect(buf, w, h, 108, (int32_t)h - 2, 40, 2, METRO_TILE_TEAL);
+        draw_icon(buf, w, h, g_tb_items[i].icon, 20, ix + 14, act ? 13 : 12, 0xFFFFFFFFu);
+        if (g_tb_items[i].running) {
+            fill_rect(buf, w, h, ix + 4, (int32_t)h - 2, 40, 2, g_tb_items[i].accent);
+        }
+    }
 
-    /* Pinned System Monitor (x = 156..204) */
-    bool hover_mon = (g_bar_hover_zone == 4);
-    bool act_mon   = (g_bar_pressed_zone == 4 && hover_mon);
-    if (hover_mon) fill_rect(buf, w, h, 156, 0, 48, h, act_mon ? 0xFF333B48u : METRO_BAR_HOVER);
-    draw_icon(buf, w, h, ICON_MONITOR, 20, 170, act_mon ? 13 : 12, 0xFFFFFFFFu);
-    fill_rect(buf, w, h, 160, (int32_t)h - 2, 40, 2, METRO_TILE_PURPLE);
-
-    /* Right: Live Network indicator + crisp 2-line white Clock & Date */
-    int32_t net_x = (int32_t)w - 114;
-    draw_icon(buf, w, h, ICON_NETWORK, 18, net_x, 13, 0xFFFFFFFFu);
-    fill_rect(buf, w, h, net_x + 15, 11, 5, 5,
-              g_net_online ? UI_COLOR_SUCCESS : UI_COLOR_DANGER);
-
-    int32_t clk_x = (int32_t)w - 82;
+    /* Right tray flushed cleanly to the right edge (no empty gap!) */
+    int32_t clk_x = (int32_t)w - 54;
+    if (g_bar_hover == 51) fill_rect(buf, w, h, clk_x - 6, 0, 60, h, METRO_BAR_HOVER);
     draw_text_w(buf, w, h, g_face_sans, UI_FONT_SIZE_CAPTION, UI_FONT_WEIGHT_SEMIBOLD,
                 clk_x, 8, g_time_str, 0xFFFFFFFFu);
     draw_text_w(buf, w, h, g_face_sans, 11, UI_FONT_WEIGHT_LIGHT,
                 clk_x, 23, g_date_str, 0xFFB8C0CCu);
 
+    int32_t net_x = clk_x - 36;
+    if (g_bar_hover == 50) fill_rect(buf, w, h, net_x - 6, 0, 30, h, METRO_BAR_HOVER);
+    draw_icon(buf, w, h, ICON_NETWORK, 18, net_x, 13, 0xFFFFFFFFu);
+    fill_rect(buf, w, h, net_x + 15, 11, 5, 5, g_net_online ? UI_COLOR_SUCCESS : UI_COLOR_DANGER);
+
     shm_surface_commit(&g_bar);
+}
+
+static void render_ctx_menu(void) {
+    if (!g_ctx_open || !g_ctx_menu.backbuf || g_ctx_item_idx < 0 || (size_t)g_ctx_item_idx >= g_tb_count) return;
+    uint32_t w = g_ctx_menu.w;
+    uint32_t h = g_ctx_menu.h;
+    uint32_t* buf = g_ctx_menu.backbuf;
+    const taskbar_item_t* it = &g_tb_items[g_ctx_item_idx];
+
+    fill_rect(buf, w, h, 0, 0, w, h, METRO_MENU_BG);
+    fill_rect(buf, w, h, 0, 0, w, 1, METRO_MENU_BORDER);
+    fill_rect(buf, w, h, 0, (int32_t)h - 1, w, 1, METRO_MENU_BORDER);
+    fill_rect(buf, w, h, 0, 0, 1, h, METRO_MENU_BORDER);
+    fill_rect(buf, w, h, (int32_t)w - 1, 0, 1, h, METRO_MENU_BORDER);
+
+    /* Row 1 (y = 4..36): Pin / Unpin */
+    if (g_ctx_hover == 1) fill_rect(buf, w, h, 1, 4, w - 2, 32, (g_ctx_pressed == 1) ? 0xFF303846u : METRO_BAR_HOVER);
+    draw_text(buf, w, h, g_face_sans, 13, 14, 12, it->pinned ? "Unpin from taskbar" : "Pin to taskbar", 0xFFFFFFFFu);
+
+    /* Row 2 (y = 36..68): Close window (if running) */
+    if (it->running) {
+        if (g_ctx_hover == 2) fill_rect(buf, w, h, 1, 36, w - 2, 32, (g_ctx_pressed == 2) ? 0xFF991B1Bu : UI_COLOR_DANGER);
+        draw_text(buf, w, h, g_face_sans, 13, 14, 44, "Close window", 0xFFFFFFFFu);
+    }
+    shm_surface_commit(&g_ctx_menu);
+}
+
+static void open_ctx_menu(int item_idx) {
+    close_tooltip();
+    close_ctx_menu();
+    if (item_idx < 0 || (size_t)item_idx >= g_tb_count) return;
+    if (g_launcher_open) {
+        shm_surface_destroy(&g_launcher);
+        g_launcher_open = false;
+        render_bar();
+    }
+    int32_t mx = 52 + item_idx * 50;
+    uint32_t mh = g_tb_items[item_idx].running ? 72u : 40u;
+    if (shm_surface_create(&g_ctx_menu, 170u, mh, ZWLR_LAYER_OVERLAY,
+                           ZWLR_ANCHOR_LEFT | ZWLR_ANCHOR_BOTTOM, -mx, "ctxmenu")) {
+        g_ctx_open = true;
+        g_ctx_item_idx = item_idx;
+        render_ctx_menu();
+    }
 }
 
 static void render_metro_tile(uint32_t* buf, uint32_t w, uint32_t h,
@@ -473,9 +688,7 @@ static void render_metro_tile(uint32_t* buf, uint32_t w, uint32_t h,
     bool hov = (g_menu_hover_id == id);
     bool act = (g_menu_pressed_id == id && hov);
     int32_t inset = act ? 3 : 0;
-    if (hov && !act) {
-        fill_rect(buf, w, h, tx - 2, ty - 2, 104, 104, 0xFFFFFFFFu);
-    }
+    if (hov && !act) fill_rect(buf, w, h, tx - 2, ty - 2, 104, 104, 0xFFFFFFFFu);
     fill_rect(buf, w, h, tx + inset, ty + inset, (uint32_t)(100 - inset * 2), (uint32_t)(100 - inset * 2),
               act ? press_color : color);
     draw_icon(buf, w, h, icon, 34, tx + 33, ty + 26, 0xFFFFFFFFu);
@@ -488,33 +701,27 @@ static void render_launcher(void) {
     uint32_t h = g_launcher.h;
     uint32_t* buf = g_launcher.backbuf;
 
-    /* Modern UI Start Menu (560x340) sitting cleanly ABOVE the taskbar */
     fill_rect(buf, w, h, 0, 0, w, h, METRO_MENU_BG);
     fill_rect(buf, w, h, 0, 0, w, 1, METRO_MENU_BORDER);
     fill_rect(buf, w, h, (int32_t)w - 1, 0, 1, h, METRO_MENU_BORDER);
 
-    /* Left Rail (x = 0..210): Most used + Power actions */
     draw_text(buf, w, h, g_face_sans, 12, 16, 18, "Most used", 0xFF9AA3B2u);
 
-    /* Terminal list row (y = 42..82) */
     if (g_menu_hover_id == 1) fill_rect(buf, w, h, 0, 42, 210, 40, (g_menu_pressed_id == 1) ? 0xFF303846u : METRO_BAR_HOVER);
     fill_rect(buf, w, h, 16, 48, 28, 28, METRO_TILE_COBALT);
     draw_icon(buf, w, h, ICON_TERMINAL, 16, 22, 54, 0xFFFFFFFFu);
     draw_text(buf, w, h, g_face_sans, UI_FONT_SIZE_BODY, 54, 55, "Terminal", 0xFFFFFFFFu);
 
-    /* Files list row (y = 82..122) */
     if (g_menu_hover_id == 6) fill_rect(buf, w, h, 0, 82, 210, 40, (g_menu_pressed_id == 6) ? 0xFF303846u : METRO_BAR_HOVER);
     fill_rect(buf, w, h, 16, 88, 28, 28, METRO_TILE_TEAL);
     draw_icon(buf, w, h, ICON_FOLDER, 16, 22, 94, 0xFFFFFFFFu);
     draw_text(buf, w, h, g_face_sans, UI_FONT_SIZE_BODY, 54, 95, "Files", 0xFFFFFFFFu);
 
-    /* System Monitor list row (y = 122..162) */
     if (g_menu_hover_id == 7) fill_rect(buf, w, h, 0, 122, 210, 40, (g_menu_pressed_id == 7) ? 0xFF303846u : METRO_BAR_HOVER);
     fill_rect(buf, w, h, 16, 128, 28, 28, METRO_TILE_PURPLE);
     draw_icon(buf, w, h, ICON_MONITOR, 16, 22, 134, 0xFFFFFFFFu);
-    draw_text(buf, w, h, g_face_sans, UI_FONT_SIZE_BODY, 54, 135, "System Monitor", 0xFFFFFFFFu);
+    draw_text(buf, w, h, g_face_sans, UI_FONT_SIZE_BODY, 54, 135, "Task Manager", 0xFFFFFFFFu);
 
-    /* Bottom Left Rail Power Actions */
     fill_rect(buf, w, h, 16, (int32_t)h - 124, 178, 1, METRO_MENU_BORDER);
 
     if (g_menu_hover_id == 3) fill_rect(buf, w, h, 0, (int32_t)h - 116, 210, 36, (g_menu_pressed_id == 3) ? 0xFF303846u : METRO_BAR_HOVER);
@@ -529,16 +736,17 @@ static void render_launcher(void) {
     draw_icon(buf, w, h, ICON_POWER, 18, 16, (int32_t)h - 36, 0xFFFFFFFFu);
     draw_text(buf, w, h, g_face_sans, UI_FONT_SIZE_BODY, 46, (int32_t)h - 34, "Shut down", 0xFFFFFFFFu);
 
-    /* Right Tile Grid (x = 228..w): Authentic Flat Metro Live Tiles */
     draw_text(buf, w, h, g_face_sans, 13, 228, 18, "Applications", 0xFFFFFFFFu);
-    render_metro_tile(buf, w, h, 228, 48, METRO_TILE_COBALT, 0xFF005A9Eu, ICON_TERMINAL, "Terminal", 2);
-    render_metro_tile(buf, w, h, 336, 48, METRO_TILE_TEAL,   0xFF006155u, ICON_FOLDER,   "Files",    8);
-    render_metro_tile(buf, w, h, 444, 48, METRO_TILE_PURPLE, 0xFF421F69u, ICON_MONITOR,  "Monitor",  9);
+    render_metro_tile(buf, w, h, 228, 48, METRO_TILE_COBALT, 0xFF005A9Eu, ICON_TERMINAL, "Terminal",     2);
+    render_metro_tile(buf, w, h, 336, 48, METRO_TILE_TEAL,   0xFF006155u, ICON_FOLDER,   "Files",        8);
+    render_metro_tile(buf, w, h, 444, 48, METRO_TILE_PURPLE, 0xFF421F69u, ICON_MONITOR,  "Task Manager", 9);
 
     shm_surface_commit(&g_launcher);
 }
 
 static void toggle_launcher(void) {
+    close_tooltip();
+    close_ctx_menu();
     if (g_launcher_open) {
         shm_surface_destroy(&g_launcher);
         g_launcher_open = false;
@@ -553,23 +761,24 @@ static void toggle_launcher(void) {
 }
 
 /* ==============================================================================
- * Wayland Client Callbacks
+ * Wayland Client Callbacks (Drag-to-Reorder, Right-Click Menu, Hover Tooltips)
  * ============================================================================== */
 
 static void on_output_mode(void* user, uint32_t w, uint32_t h) {
     (void)user;
-    if (w > 0 && h > 0) {
-        g_out_w = w;
-        g_out_h = h;
-    }
+    if (w > 0 && h > 0) { g_out_w = w; g_out_h = h; }
 }
 
 static int bar_hit_test(int32_t x, int32_t y) {
-    if (y < 0 || y >= (int32_t)g_bar.h) return 0;
-    if (x >= 0   && x < 48)  return 1; /* Start */
-    if (x >= 52  && x < 100) return 2; /* Terminal */
-    if (x >= 104 && x < 152) return 3; /* Files */
-    if (x >= 156 && x < 204) return 4; /* System Monitor */
+    if (y < 0 || y >= (int32_t)g_bar.h || x < 0 || x >= (int32_t)g_bar.w) return 0;
+    if (x < 48) return 1; /* Start */
+    for (size_t i = 0; i < g_tb_count; ++i) {
+        int32_t ix = 52 + (int32_t)(i * 50u);
+        if (x >= ix && x < ix + 48) return 10 + (int)i;
+    }
+    int32_t clk_x = (int32_t)g_bar.w - 54;
+    if (x >= clk_x - 6) return 51; /* Clock */
+    if (x >= clk_x - 42 && x < clk_x - 12) return 50; /* Network */
     return 0;
 }
 
@@ -577,27 +786,74 @@ static int menu_hit_test(int32_t x, int32_t y) {
     if (x < 0 || x >= (int32_t)g_launcher.w || y < 0 || y >= (int32_t)g_launcher.h) return 0;
     int32_t h = (int32_t)g_launcher.h;
     if (x < 210) {
-        if (y >= 42  && y < 82)  return 1; /* Terminal */
-        if (y >= 82  && y < 122) return 6; /* Files */
-        if (y >= 122 && y < 162) return 7; /* System Monitor */
-        if (y >= h - 116 && y < h - 80) return 3; /* Log off */
-        if (y >= h - 80  && y < h - 44) return 4; /* Restart */
-        if (y >= h - 44  && y < h - 8)  return 5; /* Shut down */
+        if (y >= 42  && y < 82)  return 1;
+        if (y >= 82  && y < 122) return 6;
+        if (y >= 122 && y < 162) return 7;
+        if (y >= h - 116 && y < h - 80) return 3;
+        if (y >= h - 80  && y < h - 44) return 4;
+        if (y >= h - 44  && y < h - 8)  return 5;
     } else if (y >= 48 && y < 148) {
-        if (x >= 228 && x < 328) return 2; /* Terminal tile */
-        if (x >= 336 && x < 436) return 8; /* Files tile */
-        if (x >= 444 && x < 544) return 9; /* System Monitor tile */
+        if (x >= 228 && x < 328) return 2;
+        if (x >= 336 && x < 436) return 8;
+        if (x >= 444 && x < 544) return 9;
     }
     return 0;
+}
+
+static void update_bar_tooltip(int hit) {
+    if (g_launcher_open || g_ctx_open || g_drag_idx >= 0 || hit == 0) {
+        close_tooltip();
+        return;
+    }
+    if (hit == 1) {
+        show_tooltip(4, "Start");
+    } else if (hit >= 10 && (size_t)(hit - 10) < g_tb_count) {
+        int idx = hit - 10;
+        show_tooltip(52 + idx * 50, g_tb_items[idx].name);
+    } else if (hit == 50) {
+        show_tooltip((int32_t)g_bar.w - 140, g_net_online ? "Network: Connected" : "Network: Offline");
+    } else if (hit == 51) {
+        show_tooltip((int32_t)g_bar.w - 90, g_date_str[0] ? g_date_str : g_time_str);
+    } else {
+        close_tooltip();
+    }
 }
 
 static void on_pointer_motion(void* user, uint32_t sid, int32_t x, int32_t y) {
     (void)user;
     if (sid == g_bar.surface_id) {
+        /* Drag-to-reorder taskbar items when holding left button */
+        if (g_drag_idx >= 0 && (size_t)g_drag_idx < g_tb_count) {
+            int32_t dx = x - g_drag_start_x;
+            if (dx >= 28 && (size_t)(g_drag_idx + 1) < g_tb_count) {
+                taskbar_item_t tmp = g_tb_items[g_drag_idx];
+                g_tb_items[g_drag_idx] = g_tb_items[g_drag_idx + 1];
+                g_tb_items[g_drag_idx + 1] = tmp;
+                g_drag_idx++;
+                g_bar_pressed = 10 + g_drag_idx;
+                g_bar_hover   = 10 + g_drag_idx;
+                g_drag_start_x = x;
+                g_drag_moved = true;
+                render_bar();
+                return;
+            } else if (dx <= -28 && g_drag_idx > 0) {
+                taskbar_item_t tmp = g_tb_items[g_drag_idx];
+                g_tb_items[g_drag_idx] = g_tb_items[g_drag_idx - 1];
+                g_tb_items[g_drag_idx - 1] = tmp;
+                g_drag_idx--;
+                g_bar_pressed = 10 + g_drag_idx;
+                g_bar_hover   = 10 + g_drag_idx;
+                g_drag_start_x = x;
+                g_drag_moved = true;
+                render_bar();
+                return;
+            }
+        }
         int nz = bar_hit_test(x, y);
-        if (nz != g_bar_hover_zone) {
-            g_bar_hover_zone = nz;
+        if (nz != g_bar_hover) {
+            g_bar_hover = nz;
             render_bar();
+            update_bar_tooltip(nz);
         }
     } else if (g_launcher_open && sid == g_launcher.surface_id) {
         int nh = menu_hit_test(x, y);
@@ -605,40 +861,91 @@ static void on_pointer_motion(void* user, uint32_t sid, int32_t x, int32_t y) {
             g_menu_hover_id = nh;
             render_launcher();
         }
+    } else if (g_ctx_open && sid == g_ctx_menu.surface_id) {
+        int ch = 0;
+        if (x >= 0 && x < (int32_t)g_ctx_menu.w) {
+            if (y >= 4 && y < 36) ch = 1;
+            else if (y >= 36 && y < 68 && g_ctx_item_idx >= 0 && g_tb_items[g_ctx_item_idx].running) ch = 2;
+        }
+        if (ch != g_ctx_hover) {
+            g_ctx_hover = ch;
+            render_ctx_menu();
+        }
     }
 }
 
 static void on_pointer_button(void* user, uint32_t sid, uint32_t button, uint32_t state,
                               int32_t x, int32_t y) {
-    (void)user; (void)button;
+    (void)user;
+    bool is_right = (button == 0x111u);
 
     if (sid == g_bar.surface_id) {
         int hit = bar_hit_test(x, y);
-        g_bar_hover_zone = hit;
+        if (is_right) {
+            if (state == 0u && hit >= 10 && (size_t)(hit - 10) < g_tb_count) {
+                open_ctx_menu(hit - 10);
+            }
+            return;
+        }
+        close_ctx_menu();
+        g_bar_hover = hit;
         if (state == 1u) {
-            g_bar_pressed_zone = hit;
+            g_bar_pressed = hit;
+            if (hit >= 10 && (size_t)(hit - 10) < g_tb_count) {
+                g_drag_idx = hit - 10;
+                g_drag_start_x = x;
+                g_drag_moved = false;
+            }
+            close_tooltip();
             render_bar();
         } else {
-            int pressed = g_bar_pressed_zone;
-            g_bar_pressed_zone = 0;
+            int pressed = g_bar_pressed;
+            bool was_drag = g_drag_moved;
+            g_bar_pressed = 0;
+            g_drag_idx = -1;
+            g_drag_moved = false;
             render_bar();
-            /* Only execute if released on the SAME button that was pressed */
-            if (pressed != 0 && hit == pressed) {
+            if (!was_drag && pressed != 0 && hit == pressed) {
                 if (hit == 1) {
                     toggle_launcher();
-                } else if (hit == 2) {
+                } else if (hit >= 10 && (size_t)(hit - 10) < g_tb_count) {
                     if (g_launcher_open) toggle_launcher();
-                    request_spawn_app("terminal", "/System/Bin/terminal");
-                } else if (hit == 3) {
-                    if (g_launcher_open) toggle_launcher();
-                    request_spawn_app("files", "/System/Bin/files");
-                } else if (hit == 4) {
-                    if (g_launcher_open) toggle_launcher();
-                    request_spawn_app("sysmon", "/System/Bin/sysmon");
+                    request_spawn_app(g_tb_items[hit - 10].app_id, g_tb_items[hit - 10].bin_path);
+                }
+            }
+        }
+    } else if (g_ctx_open && sid == g_ctx_menu.surface_id) {
+        if (is_right) return;
+        int hit = 0;
+        if (x >= 0 && x < (int32_t)g_ctx_menu.w) {
+            if (y >= 4 && y < 36) hit = 1;
+            else if (y >= 36 && y < 68 && g_ctx_item_idx >= 0 && g_tb_items[g_ctx_item_idx].running) hit = 2;
+        }
+        g_ctx_hover = hit;
+        if (state == 1u) {
+            g_ctx_pressed = hit;
+            render_ctx_menu();
+        } else {
+            int prev = g_ctx_pressed;
+            int idx  = g_ctx_item_idx;
+            close_ctx_menu();
+            if (prev != 0 && hit == prev && idx >= 0 && (size_t)idx < g_tb_count) {
+                if (hit == 1) {
+                    g_tb_items[idx].pinned = !g_tb_items[idx].pinned;
+                    if (!g_tb_items[idx].pinned && !g_tb_items[idx].running) {
+                        for (size_t j = (size_t)idx; j + 1 < g_tb_count; ++j) g_tb_items[j] = g_tb_items[j + 1];
+                        g_tb_count--;
+                    }
+                    render_bar();
+                } else if (hit == 2 && g_tb_items[idx].running_pid != 0) {
+                    request_kill_pid(g_tb_items[idx].running_pid);
+                    sync_running_apps();
+                    render_bar();
                 }
             }
         }
     } else if (g_launcher_open && sid == g_launcher.surface_id) {
+        if (is_right) return;
         int hit = menu_hit_test(x, y);
         g_menu_hover_id = hit;
         if (state == 1u) {
@@ -690,6 +997,7 @@ int main(void) {
     wl_display_roundtrip(g_dpy);
 
     init_fonts();
+    init_default_taskbar_items();
     update_clock_and_net();
 
     if (!shm_surface_create(&g_bar, g_out_w, UI_TASKBAR_H, ZWLR_LAYER_TOP,
@@ -700,7 +1008,7 @@ int main(void) {
         return 1;
     }
     render_bar();
-    log_status(STATUS_OKAY, "shell", "Standalone Light Metro shell active (%ux%u).", g_out_w, g_out_h);
+    log_status(STATUS_OKAY, "shell", "Standalone Modern UI shell active (%ux%u).", g_out_w, g_out_h);
 
     struct pollfd pfd;
     pfd.fd     = wl_display_get_fd(g_dpy);
@@ -708,7 +1016,7 @@ int main(void) {
 
     while (g_running) {
         pfd.revents = 0;
-        int rc = poll(&pfd, 1, 1000);
+        int rc = poll(&pfd, 1, 750);
         if (rc < 0) break;
         if (rc > 0) {
             if (pfd.revents & POLLHUP) break;
@@ -720,6 +1028,8 @@ int main(void) {
         }
     }
 
+    close_tooltip();
+    close_ctx_menu();
     if (g_launcher_open) shm_surface_destroy(&g_launcher);
     shm_surface_destroy(&g_bar);
     wl_display_disconnect(g_dpy);

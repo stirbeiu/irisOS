@@ -55,7 +55,9 @@ uint32_t ui_window_height(const ui_window_t* win);
 
 /* Flat Modern UI drawing primitives (write into double-buffered backbuffer) */
 void ui_draw_rect(ui_window_t* win, int32_t x, int32_t y, uint32_t w, uint32_t h, uint32_t argb);
+void ui_draw_rect_alpha(ui_window_t* win, int32_t x, int32_t y, uint32_t w, uint32_t h, uint32_t argb);
 void ui_draw_border(ui_window_t* win, int32_t x, int32_t y, uint32_t w, uint32_t h, uint32_t argb);
+void ui_draw_line(ui_window_t* win, int32_t x0, int32_t y0, int32_t x1, int32_t y1, uint32_t argb);
 void ui_draw_text(ui_window_t* win, int32_t x, int32_t y, uint32_t px_size,
                   uint32_t weight, bool italic, bool mono, const char* text, uint32_t argb);
 int32_t ui_measure_text(ui_window_t* win, uint32_t px_size, uint32_t weight,
@@ -63,6 +65,7 @@ int32_t ui_measure_text(ui_window_t* win, uint32_t px_size, uint32_t weight,
 void ui_draw_icon(ui_window_t* win, int32_t x, int32_t y, uint32_t px_size,
                   uint32_t codepoint, uint32_t argb);
 void ui_draw_image(ui_window_t* win, int32_t x, int32_t y, const ui_image_t* img);
+void ui_draw_tooltip(ui_window_t* win, int32_t anchor_x, int32_t anchor_y, const char* text);
 
 /**
  * @brief Run the blocking Wayland poll() event loop until ui_window_quit() or disconnect.

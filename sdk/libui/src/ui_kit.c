@@ -44,6 +44,10 @@ struct ui_window {
     FT_Face       face_mono;
     FT_Face       face_mono_it;
     FT_Face       face_icons;
+    FT_Face       last_var_face;
+    uint32_t      last_var_weight;
+    FT_Face       last_px_face;
+    uint32_t      last_px_size;
 
     bool          running;
     bool          dirty;
@@ -51,8 +55,11 @@ struct ui_window {
     void*         user;
 };
 
-static void set_var_weight(FT_Library ft, FT_Face face, uint32_t weight) {
-    if (!ft || !face) return;
+static void set_var_weight(ui_window_t* win, FT_Face face, uint32_t weight) {
+    if (!win || !win->ft || !face) return;
+    if (win->last_var_face == face && win->last_var_weight == weight) return;
+    win->last_var_face   = face;
+    win->last_var_weight = weight;
     FT_MM_Var* mm = NULL;
     if (FT_Get_MM_Var(face, &mm) != 0 || !mm) return;
     FT_Fixed coords[4];
@@ -68,7 +75,15 @@ static void set_var_weight(FT_Library ft, FT_Face face, uint32_t weight) {
         coords[i] = v;
     }
     FT_Set_Var_Design_Coordinates(face, count, coords);
-    FT_Done_MM_Var(ft, mm);
+    FT_Done_MM_Var(win->ft, mm);
+}
+
+static void set_px_size(ui_window_t* win, FT_Face face, uint32_t px) {
+    if (!win || !face || px == 0) return;
+    if (win->last_px_face == face && win->last_px_size == px) return;
+    win->last_px_face = face;
+    win->last_px_size = px;
+    FT_Set_Pixel_Sizes(face, 0, px);
 }
 
 static FT_Face select_face(ui_window_t* win, bool italic, bool mono) {
@@ -243,6 +258,31 @@ void ui_draw_rect(ui_window_t* win, int32_t x, int32_t y, uint32_t w, uint32_t h
     }
 }
 
+void ui_draw_rect_alpha(ui_window_t* win, int32_t x, int32_t y, uint32_t w, uint32_t h, uint32_t argb) {
+    if (!win || !win->backbuf || w == 0 || h == 0) return;
+    uint32_t a = (argb >> 24) & 0xFFu;
+    if (a == 0) return;
+    if (a == 255) { ui_draw_rect(win, x, y, w, h, argb); return; }
+    uint32_t sr = (argb >> 16) & 0xFFu;
+    uint32_t sg = (argb >> 8)  & 0xFFu;
+    uint32_t sb = argb & 0xFFu;
+    uint32_t ia = 255u - a;
+    int32_t x0 = (x < 0) ? 0 : x;
+    int32_t y0 = (y < 0) ? 0 : y;
+    int32_t x1 = x + (int32_t)w; if (x1 > (int32_t)win->w) x1 = (int32_t)win->w;
+    int32_t y1 = y + (int32_t)h; if (y1 > (int32_t)win->h) y1 = (int32_t)win->h;
+    for (int32_t row = y0; row < y1; ++row) {
+        uint32_t* p = win->backbuf + (size_t)row * win->w;
+        for (int32_t col = x0; col < x1; ++col) {
+            uint32_t d = p[col];
+            uint32_t dr = ((sr * a) + (((d >> 16) & 0xFFu) * ia)) / 255u;
+            uint32_t dg = ((sg * a) + (((d >> 8)  & 0xFFu) * ia)) / 255u;
+            uint32_t db = ((sb * a) + ((d & 0xFFu) * ia)) / 255u;
+            p[col] = 0xFF000000u | (dr << 16) | (dg << 8) | db;
+        }
+    }
+}
+
 void ui_draw_border(ui_window_t* win, int32_t x, int32_t y, uint32_t w, uint32_t h, uint32_t argb) {
     if (!win || w < 2 || h < 2) return;
     ui_draw_rect(win, x, y, w, 1, argb);
@@ -251,13 +291,31 @@ void ui_draw_border(ui_window_t* win, int32_t x, int32_t y, uint32_t w, uint32_t
     ui_draw_rect(win, x + (int32_t)w - 1, y, 1, h, argb);
 }
 
+void ui_draw_line(ui_window_t* win, int32_t x0, int32_t y0, int32_t x1, int32_t y1, uint32_t argb) {
+    if (!win || !win->backbuf) return;
+    int32_t dx = (x1 > x0) ? (x1 - x0) : (x0 - x1);
+    int32_t dy = (y1 > y0) ? (y1 - y0) : (y0 - y1);
+    int32_t sx = (x0 < x1) ? 1 : -1;
+    int32_t sy = (y0 < y1) ? 1 : -1;
+    int32_t err = dx - dy;
+    for (;;) {
+        if (x0 >= 0 && x0 < (int32_t)win->w && y0 >= 0 && y0 < (int32_t)win->h) {
+            win->backbuf[(size_t)y0 * win->w + (size_t)x0] = argb;
+        }
+        if (x0 == x1 && y0 == y1) break;
+        int32_t e2 = err * 2;
+        if (e2 > -dy) { err -= dy; x0 += sx; }
+        if (e2 <  dx) { err += dx; y0 += sy; }
+    }
+}
+
 void ui_draw_text(ui_window_t* win, int32_t x, int32_t y, uint32_t px_size,
                   uint32_t weight, bool italic, bool mono, const char* text, uint32_t argb) {
     if (!win || !win->backbuf || !text) return;
     FT_Face face = select_face(win, italic, mono);
     if (!face) return;
-    set_var_weight(win->ft, face, weight);
-    FT_Set_Pixel_Sizes(face, 0, px_size);
+    set_var_weight(win, face, weight);
+    set_px_size(win, face, px_size);
     int32_t pen_x = x;
     int32_t baseline = y + (int32_t)px_size;
     for (const char* p = text; *p != '\0'; ++p) {
@@ -274,8 +332,8 @@ int32_t ui_measure_text(ui_window_t* win, uint32_t px_size, uint32_t weight,
     if (!win || !text) return 0;
     FT_Face face = select_face(win, italic, mono);
     if (!face) return 0;
-    set_var_weight(win->ft, face, weight);
-    FT_Set_Pixel_Sizes(face, 0, px_size);
+    set_var_weight(win, face, weight);
+    set_px_size(win, face, px_size);
     int32_t w = 0;
     for (const char* p = text; *p != '\0'; ++p) {
         if (FT_Load_Char(face, (FT_ULong)(uint8_t)*p, FT_LOAD_DEFAULT) == 0) {
@@ -288,11 +346,27 @@ int32_t ui_measure_text(ui_window_t* win, uint32_t px_size, uint32_t weight,
 void ui_draw_icon(ui_window_t* win, int32_t x, int32_t y, uint32_t px_size,
                   uint32_t codepoint, uint32_t argb) {
     if (!win || !win->backbuf || !win->face_icons) return;
-    FT_Set_Pixel_Sizes(win->face_icons, 0, px_size);
+    set_px_size(win, win->face_icons, px_size);
     if (FT_Load_Char(win->face_icons, codepoint, FT_LOAD_RENDER) != 0) return;
     FT_GlyphSlot g = win->face_icons->glyph;
     blend_glyph(win->backbuf, win->w, win->h,
                 x + g->bitmap_left, y + (int32_t)px_size - g->bitmap_top, &g->bitmap, argb);
+}
+
+void ui_draw_tooltip(ui_window_t* win, int32_t anchor_x, int32_t anchor_y, const char* text) {
+    if (!win || !text || text[0] == '\0') return;
+    int32_t tw = ui_measure_text(win, 11, UI_FONT_WEIGHT_REGULAR, false, false, text);
+    int32_t bw = tw + 16;
+    int32_t bh = 24;
+    int32_t bx = anchor_x;
+    int32_t by = anchor_y;
+    if (bx + bw > (int32_t)win->w - 4) bx = (int32_t)win->w - bw - 4;
+    if (bx < 4) bx = 4;
+    if (by + bh > (int32_t)win->h - 4) by = (int32_t)win->h - bh - 4;
+    if (by < 4) by = 4;
+    ui_draw_rect(win, bx, by, (uint32_t)bw, (uint32_t)bh, 0xFF1F242Du);
+    ui_draw_border(win, bx, by, (uint32_t)bw, (uint32_t)bh, 0xFF3E4654u);
+    ui_draw_text(win, bx + 8, by + 5, 11, UI_FONT_WEIGHT_REGULAR, false, false, text, 0xFFFFFFFFu);
 }
 
 void ui_draw_image(ui_window_t* win, int32_t x, int32_t y, const ui_image_t* img) {
