@@ -21,6 +21,7 @@
 #include <string.h>
 #include <sys/mman.h>
 #include <unistd.h>
+#include <zircon/syscalls.h>
 
 struct ui_window {
     wl_display_t* dpy;
@@ -413,6 +414,9 @@ int ui_window_run(ui_window_t* win, const ui_callbacks_t* cb, void* user, int ti
     pfd.fd     = wl_display_get_fd(win->dpy);
     pfd.events = POLLIN;
 
+    uint64_t interval_ns = (uint64_t)((tick_ms > 0) ? tick_ms : 1000) * 1000000ULL;
+    uint64_t next_tick_ns = (uint64_t)zx_clock_get_monotonic() + interval_ns;
+
     while (win->running) {
         if (win->dirty) {
             win->dirty = false;
@@ -420,14 +424,25 @@ int ui_window_run(ui_window_t* win, const ui_callbacks_t* cb, void* user, int ti
             ui_window_present(win);
         }
 
+        uint64_t now_ns = (uint64_t)zx_clock_get_monotonic();
+        int timeout_ms = 0;
+        if (now_ns < next_tick_ns) {
+            uint64_t rem_ms = (next_tick_ns - now_ns + 999999ULL) / 1000000ULL;
+            timeout_ms = (rem_ms > 1000ULL) ? 1000 : (int)rem_ms;
+        }
+
         pfd.revents = 0;
-        int rc = poll(&pfd, 1, (tick_ms > 0) ? tick_ms : 500);
+        int rc = poll(&pfd, 1, timeout_ms);
         if (rc < 0) break;
         if (rc > 0) {
             if (pfd.revents & POLLHUP) break;
             if (wl_display_dispatch_nonblock(win->dpy) < 0) break;
-        } else if (win->cb.on_tick) {
-            win->cb.on_tick(win, win->user);
+        }
+
+        now_ns = (uint64_t)zx_clock_get_monotonic();
+        if (now_ns >= next_tick_ns) {
+            next_tick_ns = now_ns + interval_ns;
+            if (win->cb.on_tick) win->cb.on_tick(win, win->user);
         }
     }
     return 0;

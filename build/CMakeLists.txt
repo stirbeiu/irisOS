@@ -860,8 +860,6 @@ endif()
 # Target: libiris_gui (Client Windowing Library - Zone 1 Permissive MIT)
 # ==============================================================================
 file(MAKE_DIRECTORY "${SYSROOT_INC_DIR}/iris" "${SYSROOT_INC_DIR}/ui")
-file(COPY_FILE "${IRIS_ROOT}/sdk/libui/include/iris/gui.h"
-               "${SYSROOT_INC_DIR}/iris/gui.h" ONLY_IF_DIFFERENT)
 file(COPY_FILE "${IRIS_ROOT}/sdk/libui/include/ui/theme.h"
                "${SYSROOT_INC_DIR}/ui/theme.h" ONLY_IF_DIFFERENT)
 file(COPY_FILE "${IRIS_ROOT}/sdk/libui/include/ui/image.h"
@@ -895,64 +893,38 @@ set_target_properties(ui_static PROPERTIES
     ARCHIVE_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/lib"
 )
 
-set(LIBIRIS_GUI_SRCS
-    "${IRIS_ROOT}/sdk/libui/src/gui.c"
-)
-
-add_library(iris_gui_static STATIC ${LIBIRIS_GUI_SRCS})
-add_dependencies(iris_gui_static zircon_syscall_headers mlibc_target pixman)
-target_link_libraries(iris_gui_static PRIVATE iris_userland_common)
-
-target_include_directories(iris_gui_static PUBLIC
-    "${IRIS_ROOT}/sdk/libui/include"
-    "${IRIS_ROOT}/sdk/libsys/include"
-    "${SYSROOT_INC_DIR}"
-)
-
-target_compile_options(iris_gui_static PRIVATE
-    -fPIC
-    -O2
-    -Wall
-    -Wextra
-    -Wno-unused-parameter
-)
-
-set_target_properties(iris_gui_static PROPERTIES
-    OUTPUT_NAME "iris_gui"
-    ARCHIVE_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/lib"
-)
-
 add_custom_command(
-    OUTPUT "${CMAKE_BINARY_DIR}/lib/libiris_gui.so"
+    OUTPUT "${CMAKE_BINARY_DIR}/lib/libui.so"
     COMMAND ${CMAKE_COMMAND} -E make_directory "${CMAKE_BINARY_DIR}/lib" "${SYSROOT_LIB_DIR}"
     COMMAND "${CMAKE_C_COMPILER}"
         "--target=${CMAKE_C_COMPILER_TARGET}"
         "-Wl,-shared"
         "-nostdlib"
         "-fuse-ld=${CMAKE_LINKER}"
-        "-Wl,-soname,libiris_gui.so"
+        "-Wl,-soname,libui.so"
         "-Wl,--allow-shlib-undefined"
-        $<TARGET_OBJECTS:iris_gui_static>
+        $<TARGET_OBJECTS:ui_static>
         "-L${CMAKE_BINARY_DIR}/lib"
         "-Wl,-Bdynamic"
-        "-liris"
+        "-lwayland-client"
+        "-lfreetype"
         "-lpixman-1"
         "-lzircon"
         "${BUILTINS_LIB}"
-        "-o" "${CMAKE_BINARY_DIR}/lib/libiris_gui.so"
+        "-o" "${CMAKE_BINARY_DIR}/lib/libui.so"
     COMMAND ${CMAKE_COMMAND} -E copy_if_different
-        "${CMAKE_BINARY_DIR}/lib/libiris_gui.a"
-        "${SYSROOT_LIB_DIR}/libiris_gui.a"
+        "${CMAKE_BINARY_DIR}/lib/libui.a"
+        "${SYSROOT_LIB_DIR}/libui.a"
     COMMAND ${CMAKE_COMMAND} -E copy_if_different
-        "${CMAKE_BINARY_DIR}/lib/libiris_gui.so"
-        "${SYSROOT_LIB_DIR}/libiris_gui.so"
-    DEPENDS iris_gui_static iris_shared pixman_shared zircon_shared compiler_rt_target
-    COMMENT "Linking dynamic shared library (libiris_gui.so) and installing into sysroot"
+        "${CMAKE_BINARY_DIR}/lib/libui.so"
+        "${SYSROOT_LIB_DIR}/libui.so"
+    DEPENDS ui_static wayland_client_shared freetype_shared pixman_shared zircon_shared compiler_rt_target
+    COMMENT "Linking dynamic shared library (libui.so) and installing into sysroot"
     COMMAND_EXPAND_LISTS
     VERBATIM
 )
 
-add_custom_target(iris_gui_shared ALL DEPENDS "${CMAKE_BINARY_DIR}/lib/libiris_gui.so")
+add_custom_target(ui_shared ALL DEPENDS "${CMAKE_BINARY_DIR}/lib/libui.so")
 
 # ==============================================================================
 # Targets: libwayland-client & libwayland-server (Zone 1 Permissive MIT)
@@ -1085,10 +1057,13 @@ iris_add_userland_executable(iris_net
     SOURCES "${IRIS_ROOT}/apps/sysutils/net/main.c"
 )
 
-# 1d. Graphical Terminal Emulator Application (Step 6.4)
+# 1d. Graphical Terminal Emulator Application (Pure Wayland)
 iris_add_userland_executable(terminal
     SOURCES "${IRIS_ROOT}/apps/terminal/main.c"
-    LIBRARIES iris_gui_static pixman freetype
+    LIBRARIES wayland_client_static pixman freetype
+    INCLUDES
+        "${IRIS_ROOT}/sdk/libwayland/include"
+        "${IRIS_ROOT}/sdk/libui/include"
 )
 
 # 2. VirtIO Block Driver Daemon

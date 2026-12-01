@@ -2417,7 +2417,10 @@ __attribute__((noreturn)) void _start(void* start_arg, void* vdso_base) {
                                 if (qst == ZX_OK && actual > 0) {
                                     uint32_t online = 0;
                                     for (size_t ci = 0; ci < actual && ci < 32u; ++ci) {
-                                        if (!(s_cpu_raw[ci].flags & ZX_INFO_CPU_STATS_FLAG_ONLINE)) continue;
+                                        bool active = (s_cpu_raw[ci].flags & ZX_INFO_CPU_STATS_FLAG_ONLINE) != 0 ||
+                                                      s_cpu_raw[ci].context_switches > 0 ||
+                                                      s_cpu_raw[ci].idle_time > 0;
+                                        if (!active) continue;
                                         online++;
                                         cs->total_idle_ns    += (uint64_t)s_cpu_raw[ci].idle_time;
                                         cs->context_switches += s_cpu_raw[ci].context_switches;

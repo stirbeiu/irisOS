@@ -265,24 +265,12 @@ void handle_mouse_button(bool pressed) {
                         break;
                     }
                     if (g_cursor_x >= btn_cls_x - 2 && g_cursor_x < btn_cls_x + 28) {
-                        /* Close and destroy the window cleanly:
-                         * - Wayland windows: disconnect client socket (triggers POLLHUP -> clean exit)
-                         * - Legacy windows: close event_channel (triggers PEER_CLOSED -> clean exit) */
+                        /* Close Wayland window by disconnecting its client socket (POLLHUP -> clean exit) */
                         if (g_drag_window_id == w->window_id) {
                             g_drag_window_id = 0;
                         }
-                        if (w->is_wayland && g_wl_server != NULL) {
-                            int wfd = w->wl_client_fd;
-                            wl_server_close_client(g_wl_server, wfd);
-                        } else {
-                            size_t widx = 0;
-                            if (find_window(w->window_id, &widx) != NULL) {
-                                release_window_resources(&g_windows[widx]);
-                                for (size_t j = widx; j + 1 < g_num_windows; ++j) {
-                                    g_windows[j] = g_windows[j + 1];
-                                }
-                                g_num_windows--;
-                            }
+                        if (g_wl_server != NULL && w->wl_client_fd >= 0) {
+                            wl_server_close_client(g_wl_server, w->wl_client_fd);
                         }
                         dirty_rect_union(0, 0, g_fb_width, g_fb_height);
                         break;

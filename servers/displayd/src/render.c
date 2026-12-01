@@ -1063,11 +1063,11 @@ void render_boot_splash_ex(uint32_t stage, uint32_t stage_alpha) {
         uint32_t idx = stage - 1u;
         int32_t ix = start_x + (int32_t)(idx * (uint32_t)spacing);
         fill_rect_pixman(g_backbuf_surface, ix, icon_y, (uint32_t)icon_size, (uint32_t)icon_size,
-                         UI_COLOR_BG_SURFACE);
+                         0xFF000000u);
         uint32_t inv = 256u - stage_alpha;
-        uint32_t r = (0x8Au * inv + 0x00u * stage_alpha) >> 8;
-        uint32_t g = (0x93u * inv + 0x67u * stage_alpha) >> 8;
-        uint32_t b = (0xA0u * inv + 0xC0u * stage_alpha) >> 8;
+        uint32_t r = (0x4Au * inv + 0x00u * stage_alpha) >> 8;
+        uint32_t g = (0x52u * inv + 0x78u * stage_alpha) >> 8;
+        uint32_t b = (0x5Eu * inv + 0xD7u * stage_alpha) >> 8;
         uint32_t col = 0xFF000000u | (r << 16) | (g << 8) | b;
         draw_material_icon(g_backbuf_pixels, g_fb_width, g_fb_height,
                            ix, icon_y, (uint32_t)icon_size, k_boot_icons[idx], col);
@@ -1077,27 +1077,27 @@ void render_boot_splash_ex(uint32_t stage, uint32_t stage_alpha) {
 
     g_last_full_boot_stage = stage;
 
-    /* 1. Pure Light Metro full-screen surface */
-    fill_rect_pixman(g_backbuf_surface, 0, 0, g_fb_width, g_fb_height, UI_COLOR_BG_SURFACE);
+    /* 1. Pure black full-screen boot backdrop (no flashbang!) */
+    fill_rect_pixman(g_backbuf_surface, 0, 0, g_fb_width, g_fb_height, 0xFF000000u);
 
-    /* 2. Clean Open Sans Light wordmark (authentic Modern UI) */
+    /* 2. Clean Open Sans Light white wordmark */
     const char* wordmark = "irisOS";
     int32_t wm_w = measure_text_ft_ex(FONT_FAMILY_INTER_DISPLAY, FONT_WEIGHT_LIGHT, false, 56, wordmark);
     draw_text_ft_ex(g_backbuf_pixels, g_fb_width, g_fb_height,
                     ((int32_t)g_fb_width - wm_w) / 2, ((int32_t)g_fb_height / 2) - 84,
                     56, FONT_FAMILY_INTER_DISPLAY, FONT_WEIGHT_LIGHT, false,
-                    wordmark, UI_COLOR_TEXT_PRIMARY);
+                    wordmark, 0xFFFFFFFFu);
 
-    /* 3. 5 Material Icons transitioning from muted gray to Metro Cobalt */
+    /* 3. 5 Material Icons transitioning from dim slate to Metro Cobalt */
     for (uint32_t i = 0; i < 5; i++) {
-        uint32_t col = UI_COLOR_TEXT_MUTED;
+        uint32_t col = 0xFF4A525Eu;
         if (stage > 0 && i + 1u < stage) {
-            col = UI_COLOR_ACCENT;
+            col = 0xFF0078D7u;
         } else if (stage > 0 && i + 1u == stage) {
             uint32_t inv = 256u - stage_alpha;
-            uint32_t r = (0x8Au * inv + 0x00u * stage_alpha) >> 8;
-            uint32_t g = (0x93u * inv + 0x67u * stage_alpha) >> 8;
-            uint32_t b = (0xA0u * inv + 0xC0u * stage_alpha) >> 8;
+            uint32_t r = (0x4Au * inv + 0x00u * stage_alpha) >> 8;
+            uint32_t g = (0x52u * inv + 0x78u * stage_alpha) >> 8;
+            uint32_t b = (0x5Eu * inv + 0xD7u * stage_alpha) >> 8;
             col = 0xFF000000u | (r << 16) | (g << 8) | b;
         }
         draw_material_icon(g_backbuf_pixels, g_fb_width, g_fb_height,
@@ -1105,7 +1105,7 @@ void render_boot_splash_ex(uint32_t stage, uint32_t stage_alpha) {
                            (uint32_t)icon_size, k_boot_icons[i], col);
     }
 
-    /* 4. Current boot stage caption in Fira Sans 13px */
+    /* 4. Current boot stage caption in Open Sans Light 13px */
     static const char* const k_boot_stage_labels[6] = {
         "Starting Display Server...",
         "Initializing VirtIO GPU & Display...",
@@ -1115,11 +1115,11 @@ void render_boot_splash_ex(uint32_t stage, uint32_t stage_alpha) {
         "Preparing Sign-In..."
     };
     const char* status_lbl = k_boot_stage_labels[(stage <= 5u) ? stage : 5u];
-    int32_t lbl_w = measure_text_ft_ex(FONT_FAMILY_INTER_DISPLAY, FONT_WEIGHT_REGULAR, false, 13, status_lbl);
+    int32_t lbl_w = measure_text_ft_ex(FONT_FAMILY_INTER_DISPLAY, FONT_WEIGHT_LIGHT, false, 13, status_lbl);
     draw_text_ft_ex(g_backbuf_pixels, g_fb_width, g_fb_height,
                     ((int32_t)g_fb_width - lbl_w) / 2, icon_y + 52,
-                    13, FONT_FAMILY_INTER_DISPLAY, FONT_WEIGHT_REGULAR, false,
-                    status_lbl, UI_COLOR_TEXT_SECONDARY);
+                    13, FONT_FAMILY_INTER_DISPLAY, FONT_WEIGHT_LIGHT, false,
+                    status_lbl, 0xFF9AA3B2u);
 
     update_screen(0, 0, g_fb_width, g_fb_height);
 }

@@ -12,7 +12,7 @@
  * Licensing: MIT License (Zone 1/2 compatible).
  */
 
-#include <iris/gui.h>
+#include <wayland-client.h>
 #include <iris/ipc.h>
 #include <iris/pty.h>
 #include <iris/fd_table.h>
@@ -26,6 +26,7 @@
 #include FT_MULTIPLE_MASTERS_H
 
 #include <fcntl.h>
+#include <poll.h>
 #include <signal.h>
 #include <spawn.h>
 #include <stdbool.h>
@@ -33,6 +34,105 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/mman.h>
+#include <unistd.h>
+
+typedef struct term_wl_window {
+    wl_display_t* dpy;
+    uint32_t      comp_id;
+    uint32_t      shm_id;
+    uint32_t      xdg_id;
+    uint32_t      surface_id;
+    uint32_t      toplevel_id;
+    uint32_t      pool_id;
+    uint32_t      buf_id;
+    int           shm_fd;
+    uint32_t      width;
+    uint32_t      height;
+    uint32_t      stride;
+    uint32_t      size;
+    uint32_t*     pixels;
+} iris_window_t;
+
+static zx_handle_t g_term_pty_ch = ZX_HANDLE_INVALID;
+static bool        g_term_got_key = false;
+
+static void term_reset_grid(bool show_banner);
+
+static void on_term_wl_key(void* user, uint32_t sid, uint32_t key, uint32_t state) {
+    (void)user; (void)sid;
+    if (state != 1u || g_term_pty_ch == ZX_HANDLE_INVALID) return;
+    g_term_got_key = true;
+    uint8_t ch = (uint8_t)(key & 0xFFu);
+    if (ch == 0x0Cu) { /* Ctrl+L clears screen */
+        term_reset_grid(false);
+        iris_pty_inject(g_term_pty_ch, "\n", 1);
+    } else if (ch != 0) {
+        char c = (char)ch;
+        iris_pty_inject(g_term_pty_ch, &c, 1);
+    }
+}
+
+static iris_window_t* term_wl_window_create(const char* title, uint32_t width, uint32_t height) {
+    iris_window_t* win = (iris_window_t*)calloc(1, sizeof(iris_window_t));
+    if (!win) return NULL;
+    win->shm_fd = -1;
+    win->width  = width;
+    win->height = height;
+    win->stride = width * 4u;
+    win->size   = win->stride * height;
+
+    win->dpy = wl_display_connect("wayland-0");
+    if (!win->dpy) { free(win); return NULL; }
+
+    wl_client_callbacks_t cb;
+    memset(&cb, 0, sizeof(cb));
+    cb.on_keyboard_key = on_term_wl_key;
+    wl_display_set_callbacks(win->dpy, &cb, win);
+
+    win->comp_id = wl_display_bind_global(win->dpy, WL_GLOBAL_COMPOSITOR);
+    win->shm_id  = wl_display_bind_global(win->dpy, WL_GLOBAL_SHM);
+    win->xdg_id  = wl_display_bind_global(win->dpy, WL_GLOBAL_XDG_WM_BASE);
+    wl_display_roundtrip(win->dpy);
+
+    static uint32_t s_seq = 0;
+    char shm_name[64];
+    snprintf(shm_name, sizeof(shm_name), "/term-wl-%u", ++s_seq);
+    win->shm_fd = shm_open(shm_name, O_RDWR | O_CREAT, 0600);
+    if (win->shm_fd < 0 || ftruncate(win->shm_fd, (off_t)win->size) != 0) {
+        if (win->shm_fd >= 0) close(win->shm_fd);
+        wl_display_disconnect(win->dpy);
+        free(win);
+        return NULL;
+    }
+    void* mem = mmap(NULL, win->size, PROT_READ | PROT_WRITE, MAP_SHARED, win->shm_fd, 0);
+    if (mem == MAP_FAILED) {
+        close(win->shm_fd);
+        wl_display_disconnect(win->dpy);
+        free(win);
+        return NULL;
+    }
+    win->pixels      = (uint32_t*)mem;
+    win->surface_id  = wl_compositor_create_surface(win->dpy, win->comp_id);
+    win->toplevel_id = xdg_wm_base_create_toplevel(win->dpy, win->xdg_id, win->surface_id, title);
+    win->pool_id     = wl_shm_create_pool(win->dpy, win->shm_id, win->shm_fd, win->size);
+    win->buf_id      = wl_shm_pool_create_buffer(win->dpy, win->pool_id, 0, win->width, win->height,
+                                                 win->stride, WL_SHM_FORMAT_ARGB8888);
+    return win;
+}
+
+static void term_wl_window_destroy(iris_window_t* win) {
+    if (!win) return;
+    if (win->dpy) {
+        if (win->surface_id) wl_surface_destroy(win->dpy, win->surface_id);
+        if (win->buf_id)     wl_buffer_destroy(win->dpy, win->buf_id);
+        if (win->pool_id)    wl_shm_pool_destroy(win->dpy, win->pool_id);
+        wl_display_disconnect(win->dpy);
+    }
+    if (win->pixels && win->size > 0) munmap(win->pixels, win->size);
+    if (win->shm_fd >= 0) close(win->shm_fd);
+    free(win);
+}
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -871,8 +971,10 @@ static bool render_terminal_surface(iris_window_t* win, bool force_full) {
     if (any_dirty && max_dirty_y > min_dirty_y) {
         if (min_dirty_y < 0) min_dirty_y = 0;
         if ((uint32_t)max_dirty_y > win->height) max_dirty_y = (int32_t)win->height;
-        iris_window_damage(win, 0u, (uint32_t)min_dirty_y,
-                           win->width, (uint32_t)(max_dirty_y - min_dirty_y));
+        wl_surface_attach(win->dpy, win->surface_id, win->buf_id, 0, 0);
+        wl_surface_damage(win->dpy, win->surface_id, 0, min_dirty_y,
+                          (int32_t)win->width, max_dirty_y - min_dirty_y);
+        wl_surface_commit(win->dpy, win->surface_id);
     }
 
     return any_dirty;
@@ -1065,13 +1167,8 @@ int main(int argc, char** argv) {
 
     char win_title[64];
     snprintf(win_title, sizeof(win_title), "TTY%u - toybox (~)", tty_id);
-    int32_t cascade = (int32_t)((tty_id > 0 ? (tty_id - 1u) : 0u) % 6u) * 28;
-    iris_window_t* win = iris_window_create_ex(win_title,
-                                               TERM_WIN_W,
-                                               TERM_WIN_H,
-                                               IRIS_WIN_FLAG_TRANSLUCENT,
-                                               TERM_WIN_X + cascade,
-                                               TERM_WIN_Y + cascade);
+    g_term_pty_ch = pty_ch;
+    iris_window_t* win = term_wl_window_create(win_title, TERM_WIN_W, TERM_WIN_H);
     if (!win) {
         return 1;
     }
@@ -1082,32 +1179,21 @@ int main(int argc, char** argv) {
     /* Launch interactive Toybox shell `/bin/sh -is` */
     pid_t sh_pid = spawn_interactive_shell(pty_ch);
 
+    struct pollfd pfd;
+    pfd.fd     = wl_display_get_fd(win->dpy);
+    pfd.events = POLLIN;
+
     bool running = true;
     while (running) {
         bool did_work = false;
+        g_term_got_key = false;
 
-        /* 1. Drain pushed compositor input events directly from win->event_channel (zero RPCs) */
-        iris_compositor_poll_event_resp_t ev;
-        memset(&ev, 0, sizeof(ev));
-        zx_status_t ev_st = iris_window_read_event(win, &ev);
-        if (ev_st == ZX_ERR_PEER_CLOSED) {
+        /* 1. Drain Wayland keyboard events (non-blocking) */
+        if (wl_display_dispatch_nonblock(win->dpy) < 0) {
             running = false;
             break;
         }
-        if (ev_st == ZX_OK && ev.num_chars > 0) {
-            did_work = true;
-            if (pty_ch != ZX_HANDLE_INVALID) {
-                for (uint32_t i = 0; i < ev.num_chars && i < sizeof(ev.chars); ++i) {
-                    uint8_t ch = (uint8_t)ev.chars[i];
-                    if (ch == 0x0Cu) { /* Ctrl+L clears screen */
-                        term_reset_grid(false);
-                        iris_pty_inject(pty_ch, "\n", 1);
-                    } else {
-                        iris_pty_inject(pty_ch, &ev.chars[i], 1);
-                    }
-                }
-            }
-        }
+        if (g_term_got_key) did_work = true;
 
         /* 2. Drain any PTY output produced by Toybox `sh` or child commands */
         if (pty_ch != ZX_HANDLE_INVALID) {
@@ -1125,7 +1211,7 @@ int main(int argc, char** argv) {
             }
         }
 
-        /* 3. Re-render any dirty rows and flush damage to iris_compositor */
+        /* 3. Re-render any dirty rows and commit to Wayland */
         if (render_terminal_surface(win, false)) {
             did_work = true;
         }
@@ -1135,23 +1221,15 @@ int main(int argc, char** argv) {
             int wstatus = 0;
             pid_t w = waitpid(sh_pid, &wstatus, WNOHANG);
             if (w == sh_pid) {
-                /* Respawn shell so the terminal window stays usable */
                 sh_pid = spawn_interactive_shell(pty_ch);
             }
         }
 
         if (!did_work) {
-            if (win->event_channel != ZX_HANDLE_INVALID) {
-                zx_signals_t obs = 0;
-                zx_status_t wst = zx_object_wait_one(win->event_channel,
-                                                     ZX_CHANNEL_READABLE | ZX_CHANNEL_PEER_CLOSED,
-                                                     zx_deadline_after(ZX_MSEC(8)),
-                                                     &obs);
-                if (wst == ZX_OK && (obs & ZX_CHANNEL_PEER_CLOSED) && !(obs & ZX_CHANNEL_READABLE)) {
-                    running = false;
-                }
-            } else {
-                zx_nanosleep(zx_deadline_after(ZX_MSEC(8)));
+            pfd.revents = 0;
+            int rc = poll(&pfd, 1, 8);
+            if (rc < 0 || (rc > 0 && (pfd.revents & POLLHUP))) {
+                running = false;
             }
         }
     }
@@ -1160,6 +1238,6 @@ int main(int argc, char** argv) {
         kill(sh_pid, SIGKILL);
         (void)waitpid(sh_pid, NULL, WNOHANG);
     }
-    iris_window_destroy(win);
+    term_wl_window_destroy(win);
     return 0;
 }

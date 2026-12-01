@@ -63,8 +63,8 @@ fi
 echo "==> Building host mkufs2 formatter (creates /System/Bin symlinks: reboot -> toybox, help -> toybox, poweroff -> toybox, etc.)..."
 make -C "${ROOT_DIR}/build" mkufs2
 
-# 2. Ensure iris_init, terminal, passphrase, virtio_blk, virtio_input, virtio_gpu, gop_fb, iris_compositor, iris_crypt, iris_fshost, iris_pty, pixman, freetype, libiris_gui, and toybox exist
-if [[ ! -f "${BUILD_DIR}/bin/iris_init" || ! -f "${BUILD_DIR}/bin/terminal" || ! -f "${BUILD_DIR}/bin/iris_shell" || ! -f "${BUILD_DIR}/bin/passphrase" || ! -f "${BUILD_DIR}/bin/virtio_blk" || ! -f "${BUILD_DIR}/bin/virtio_input" || ! -f "${BUILD_DIR}/bin/virtio_gpu" || ! -f "${BUILD_DIR}/bin/virtio_net" || ! -f "${BUILD_DIR}/bin/iris_netstack" || ! -f "${BUILD_DIR}/bin/gop_fb" || ! -f "${BUILD_DIR}/bin/iris_compositor" || ! -f "${BUILD_DIR}/bin/iris_crypt" || ! -f "${BUILD_DIR}/bin/iris_fshost" || ! -f "${BUILD_DIR}/bin/iris_pty" || ! -f "${BUILD_DIR}/lib/libpixman-1.a" || ! -f "${BUILD_DIR}/lib/libfreetype.a" || ! -f "${BUILD_DIR}/lib/libiris_gui.a" ]]; then
+# 2. Ensure core binaries and libraries exist
+if [[ ! -f "${BUILD_DIR}/bin/iris_init" || ! -f "${BUILD_DIR}/bin/terminal" || ! -f "${BUILD_DIR}/bin/iris_shell" || ! -f "${BUILD_DIR}/bin/passphrase" || ! -f "${BUILD_DIR}/bin/virtio_blk" || ! -f "${BUILD_DIR}/bin/virtio_input" || ! -f "${BUILD_DIR}/bin/virtio_gpu" || ! -f "${BUILD_DIR}/bin/virtio_net" || ! -f "${BUILD_DIR}/bin/iris_netstack" || ! -f "${BUILD_DIR}/bin/gop_fb" || ! -f "${BUILD_DIR}/bin/iris_compositor" || ! -f "${BUILD_DIR}/bin/iris_crypt" || ! -f "${BUILD_DIR}/bin/iris_fshost" || ! -f "${BUILD_DIR}/bin/iris_pty" || ! -f "${BUILD_DIR}/lib/libpixman-1.a" || ! -f "${BUILD_DIR}/lib/libfreetype.a" || ! -f "${BUILD_DIR}/lib/libui.a" ]]; then
     echo "==> Building server binaries and SDK libraries for ${ARCH_NAME}..."
     make -C "${ROOT_DIR}/build" "build-${ARCH_NAME}"
 fi
@@ -169,11 +169,11 @@ fi
 SYS_LIBS=(
     "${BUILD_DIR}/lib/libzircon.so"
     "${BUILD_DIR}/lib/libiris.so"
-    "${BUILD_DIR}/lib/libiris_gui.so"
+    "${BUILD_DIR}/lib/libui.so"
     "${BUILD_DIR}/lib/libwayland-client.so"
     "${BUILD_DIR}/lib/libpixman-1.so"
     "${BUILD_DIR}/lib/libfreetype.so"
-    "${BUILD_DIR}/lib/libiris_gui.a"
+    "${BUILD_DIR}/lib/libui.a"
     "${BUILD_DIR}/lib/libwayland-client.a"
     "${BUILD_DIR}/lib/libpixman-1.a"
     "${BUILD_DIR}/lib/libfreetype.a"
