@@ -33,14 +33,13 @@ irisOS adopts a **Light Metro** visual language grounded in **KISS** and **conte
 ### 2.2 Typography Scale
 All fonts are bundled in `/System/Resources/Fonts/` (SIL OFL 1.1 / Apache 2.0):
 
-| Role | Font Family | Size | Styles Bundled | Header Token (`<ui/theme.h>`) |
+| Role | Font Family | Size | Variable Weight (`wght`) | Header Token (`<ui/theme.h>`) |
 | :--- | :--- | :--- | :--- | :--- |
-| **Display / Hero Title** | **Instrument Serif** | `32px` | Regular, Italic | `UI_FONT_PATH_DISPLAY` / `_ITALIC` |
-| **Section Header** | **Instrument Serif** | `24px` | Regular, Italic | `UI_FONT_PATH_DISPLAY` / `_ITALIC` |
-| **Window Title / Subhead** | **Fira Sans** | `15px` | SemiBold, SemiBold Italic | `UI_FONT_PATH_SANS_BOLD` / `_ITALIC` |
-| **Body / UI Control** | **Fira Sans** | `13px` | Regular, Italic | `UI_FONT_PATH_SANS` / `_ITALIC` |
-| **Dense Label / Tray / Tab** | **Fira Sans Condensed** | `12px` | Medium, Medium Italic | `UI_FONT_PATH_CONDENSED` / `_ITALIC` |
-| **Code / Terminal / Paths** | **Fira Mono** | `13px` | Regular, Bold | `UI_FONT_PATH_MONO` / `_BOLD` |
+| **Display / Hero Title** | **Open Sans (Variable)** | `32–56px` | Light (`300`) | `UI_FONT_PATH_SANS` + `UI_FONT_WEIGHT_LIGHT` |
+| **Section / Sign-In Header** | **Open Sans (Variable)** | `24–28px` | Light (`300`) | `UI_FONT_PATH_SANS` + `UI_FONT_WEIGHT_LIGHT` |
+| **Body / UI Control** | **Open Sans (Variable)** | `13px` | Light (`300`) / Regular (`400`) | `UI_FONT_PATH_SANS` / `UI_FONT_PATH_SANS_ITALIC` |
+| **Emphasis / Clock** | **Open Sans (Variable)** | `12–13px` | SemiBold (`600`) | `UI_FONT_PATH_SANS` + `UI_FONT_WEIGHT_SEMIBOLD` |
+| **Code / Terminal / Paths** | **Source Code Pro (Variable)** | `13px` | Regular (`400`) / Bold (`700`) | `UI_FONT_PATH_MONO` / `UI_FONT_PATH_MONO_ITALIC` |
 | **System Icons** | **Material Icons** | `16–24px` | Regular | `UI_FONT_PATH_ICONS` |
 
 ### 2.3 Spacing & Geometry (8px Grid)

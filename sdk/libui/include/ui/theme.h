@@ -43,30 +43,32 @@
 #define UI_COLOR_PANIC_BG        0xFF0A0A0Eu /* Solid dark center box for fatal panic */
 
 /* ==============================================================================
- * System Typography Scale & Asset Paths (Single Source of Truth)
- * Apps pull system fonts and icons from here unless they bundle custom assets.
+ * System Variable Typography & Asset Paths (Single Source of Truth)
+ * Apps pull Open Sans (variable wght 300..800), Source Code Pro (variable wght
+ * 200..900), and Material Icons from here unless they bundle custom assets.
  * ============================================================================== */
 
 #define UI_FONT_DIR                     "/System/Resources/Fonts"
 
-#define UI_FONT_PATH_DISPLAY            UI_FONT_DIR "/InstrumentSerif-Regular.ttf"
-#define UI_FONT_PATH_DISPLAY_ITALIC     UI_FONT_DIR "/InstrumentSerif-Italic.ttf"
-#define UI_FONT_PATH_SANS               UI_FONT_DIR "/FiraSans-Regular.ttf"
-#define UI_FONT_PATH_SANS_ITALIC        UI_FONT_DIR "/FiraSans-Italic.ttf"
-#define UI_FONT_PATH_SANS_BOLD          UI_FONT_DIR "/FiraSans-SemiBold.ttf"
-#define UI_FONT_PATH_SANS_BOLD_ITALIC   UI_FONT_DIR "/FiraSans-SemiBoldItalic.ttf"
-#define UI_FONT_PATH_CONDENSED          UI_FONT_DIR "/FiraSansCondensed-Medium.ttf"
-#define UI_FONT_PATH_CONDENSED_ITALIC   UI_FONT_DIR "/FiraSansCondensed-MediumItalic.ttf"
-#define UI_FONT_PATH_MONO               UI_FONT_DIR "/FiraMono-Regular.ttf"
-#define UI_FONT_PATH_MONO_BOLD          UI_FONT_DIR "/FiraMono-Bold.ttf"
+#define UI_FONT_PATH_SANS               UI_FONT_DIR "/OpenSans-Variable.ttf"
+#define UI_FONT_PATH_SANS_ITALIC        UI_FONT_DIR "/OpenSans-Italic-Variable.ttf"
+#define UI_FONT_PATH_MONO               UI_FONT_DIR "/SourceCodePro-Variable.ttf"
+#define UI_FONT_PATH_MONO_ITALIC        UI_FONT_DIR "/SourceCodePro-Italic-Variable.ttf"
 #define UI_FONT_PATH_ICONS              UI_FONT_DIR "/MaterialIcons-Regular.ttf"
 
-#define UI_FONT_SIZE_DISPLAY     32u /* Instrument Serif hero/launcher titles */
-#define UI_FONT_SIZE_HEADING     24u /* Instrument Serif dialog/section headers */
-#define UI_FONT_SIZE_SUBHEAD     15u /* Fira Sans SemiBold window/panel titles */
-#define UI_FONT_SIZE_BODY        13u /* Fira Sans Regular body & controls */
-#define UI_FONT_SIZE_CAPTION     12u /* Fira Sans Condensed dense tray/tabs */
-#define UI_FONT_SIZE_MONO        13u /* Fira Mono terminal & paths */
+/* Variable Font Weight Axis (wght) Tokens — Light (300) is primary Metro weight */
+#define UI_FONT_WEIGHT_LIGHT            300u
+#define UI_FONT_WEIGHT_REGULAR          400u
+#define UI_FONT_WEIGHT_MEDIUM           500u
+#define UI_FONT_WEIGHT_SEMIBOLD         600u
+#define UI_FONT_WEIGHT_BOLD             700u
+
+#define UI_FONT_SIZE_DISPLAY            32u /* Open Sans Light hero/transition titles */
+#define UI_FONT_SIZE_HEADING            24u /* Open Sans Light dialog/section headers */
+#define UI_FONT_SIZE_SUBHEAD            15u /* Open Sans Light/Regular panel titles */
+#define UI_FONT_SIZE_BODY               13u /* Open Sans Light body & controls */
+#define UI_FONT_SIZE_CAPTION            12u /* Open Sans Regular/SemiBold tray & labels */
+#define UI_FONT_SIZE_MONO               13u /* Source Code Pro terminal & paths */
 
 /* ==============================================================================
  * Spacing & Geometry (8px Metro Grid, Sharp 0px Radius)

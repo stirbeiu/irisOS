@@ -17,6 +17,7 @@
 #include <pixman.h>
 #include <ft2build.h>
 #include FT_FREETYPE_H
+#include FT_MULTIPLE_MASTERS_H
 
 #include <sys/mman.h>
 #include <fcntl.h>
@@ -75,23 +76,41 @@ static char          g_time_str[16] = "00:00";
 static char          g_date_str[24] = "";
 
 static FT_Library    g_ft          = NULL;
-static FT_Face       g_face_disp   = NULL; /* Instrument Serif */
-static FT_Face       g_face_sans   = NULL; /* Fira Sans Regular */
-static FT_Face       g_face_bold   = NULL; /* Fira Sans SemiBold */
-static FT_Face       g_face_cond   = NULL; /* Fira Sans Condensed */
+static FT_Face       g_face_sans   = NULL; /* Open Sans Variable (wght 300..800) */
+static FT_Face       g_face_italic = NULL; /* Open Sans Italic Variable */
 static FT_Face       g_face_icons  = NULL; /* Material Icons */
 
 /* ==============================================================================
- * FreeType & Flat Metro Drawing Helpers
+ * FreeType Variable Font & Flat Metro Drawing Helpers
  * ============================================================================== */
+
+static void set_var_weight(FT_Face face, uint32_t weight) {
+    if (!face || !g_ft) return;
+    FT_MM_Var* mm = NULL;
+    if (FT_Get_MM_Var(face, &mm) != 0 || !mm) return;
+    FT_Fixed coords[4];
+    FT_UInt count = (mm->num_axis < 4u) ? mm->num_axis : 4u;
+    for (FT_UInt i = 0; i < count; ++i) {
+        FT_Fixed v = mm->axis[i].def;
+        if (mm->axis[i].tag == FT_MAKE_TAG('w', 'g', 'h', 't')) {
+            FT_Fixed req = (FT_Fixed)((FT_Long)weight << 16);
+            if (req < mm->axis[i].minimum) req = mm->axis[i].minimum;
+            if (req > mm->axis[i].maximum) req = mm->axis[i].maximum;
+            v = req;
+        }
+        coords[i] = v;
+    }
+    FT_Set_Var_Design_Coordinates(face, count, coords);
+    FT_Done_MM_Var(g_ft, mm);
+}
 
 static void init_fonts(void) {
     if (FT_Init_FreeType(&g_ft) != 0) return;
-    FT_New_Face(g_ft, UI_FONT_PATH_DISPLAY,   0, &g_face_disp);
-    FT_New_Face(g_ft, UI_FONT_PATH_SANS,      0, &g_face_sans);
-    FT_New_Face(g_ft, UI_FONT_PATH_SANS_BOLD, 0, &g_face_bold);
-    FT_New_Face(g_ft, UI_FONT_PATH_CONDENSED, 0, &g_face_cond);
-    FT_New_Face(g_ft, UI_FONT_PATH_ICONS,     0, &g_face_icons);
+    FT_New_Face(g_ft, UI_FONT_PATH_SANS,        0, &g_face_sans);
+    FT_New_Face(g_ft, UI_FONT_PATH_SANS_ITALIC, 0, &g_face_italic);
+    FT_New_Face(g_ft, UI_FONT_PATH_ICONS,       0, &g_face_icons);
+    if (g_face_sans)   set_var_weight(g_face_sans, UI_FONT_WEIGHT_LIGHT);
+    if (g_face_italic) set_var_weight(g_face_italic, UI_FONT_WEIGHT_LIGHT);
 }
 
 static void fill_rect(uint32_t* dst, uint32_t bw, uint32_t bh,
@@ -138,10 +157,11 @@ static void blend_glyph(uint32_t* dst, uint32_t bw, uint32_t bh,
     }
 }
 
-static void draw_text(uint32_t* dst, uint32_t bw, uint32_t bh,
-                      FT_Face face, uint32_t px_size, int32_t x, int32_t y,
-                      const char* text, uint32_t argb) {
+static void draw_text_w(uint32_t* dst, uint32_t bw, uint32_t bh,
+                        FT_Face face, uint32_t px_size, uint32_t weight, int32_t x, int32_t y,
+                        const char* text, uint32_t argb) {
     if (!dst || !face || !text) return;
+    set_var_weight(face, weight);
     FT_Set_Pixel_Sizes(face, 0, px_size);
     int32_t pen_x = x;
     int32_t baseline = y + (int32_t)px_size;
@@ -151,6 +171,12 @@ static void draw_text(uint32_t* dst, uint32_t bw, uint32_t bh,
         blend_glyph(dst, bw, bh, pen_x + g->bitmap_left, baseline - g->bitmap_top, &g->bitmap, argb);
         pen_x += (int32_t)(g->advance.x >> 6);
     }
+}
+
+static void draw_text(uint32_t* dst, uint32_t bw, uint32_t bh,
+                      FT_Face face, uint32_t px_size, int32_t x, int32_t y,
+                      const char* text, uint32_t argb) {
+    draw_text_w(dst, bw, bh, face, px_size, UI_FONT_WEIGHT_LIGHT, x, y, text, argb);
 }
 
 static void draw_icon(uint32_t* dst, uint32_t bw, uint32_t bh,
@@ -314,7 +340,8 @@ static void show_transition_screen_and_send(const char* message, uint32_t sys_op
     bool is_power_off = (sys_opcode == IRIS_SYS_OP_SHUTDOWN || sys_opcode == IRIS_SYS_OP_REBOOT);
     if (shm_surface_create(&curtain, g_out_w, g_out_h, ZWLR_LAYER_OVERLAY,
                            ZWLR_ANCHOR_TOP | ZWLR_ANCHOR_LEFT, 0, "transition")) {
-        FT_Face title_face = g_face_disp ? g_face_disp : g_face_bold;
+        FT_Face title_face = g_face_sans;
+        set_var_weight(title_face, UI_FONT_WEIGHT_LIGHT);
         int32_t tw = measure_text(title_face, UI_FONT_SIZE_DISPLAY, message);
         int32_t cx = (int32_t)curtain.w / 2;
         int32_t cy = (int32_t)curtain.h / 2;
@@ -416,10 +443,10 @@ static void render_bar(void) {
               g_net_online ? UI_COLOR_SUCCESS : UI_COLOR_DANGER);
 
     int32_t clk_x = (int32_t)w - 82;
-    draw_text(buf, w, h, g_face_bold ? g_face_bold : g_face_cond,
-              UI_FONT_SIZE_CAPTION, clk_x, 8, g_time_str, 0xFFFFFFFFu);
-    draw_text(buf, w, h, g_face_cond ? g_face_cond : g_face_sans,
-              11, clk_x, 23, g_date_str, 0xFFB8C0CCu);
+    draw_text_w(buf, w, h, g_face_sans, UI_FONT_SIZE_CAPTION, UI_FONT_WEIGHT_SEMIBOLD,
+                clk_x, 8, g_time_str, 0xFFFFFFFFu);
+    draw_text_w(buf, w, h, g_face_sans, 11, UI_FONT_WEIGHT_LIGHT,
+                clk_x, 23, g_date_str, 0xFFB8C0CCu);
 
     shm_surface_commit(&g_bar);
 }

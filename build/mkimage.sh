@@ -118,8 +118,7 @@ fi
             -e "bin/iris_crypt=${BUILD_DIR}/bin/iris_crypt" \
             -e "bin/iris_fshost=${BUILD_DIR}/bin/iris_fshost" \
             -e "bin/iris_pty=${BUILD_DIR}/bin/iris_pty" \
-            -e "resources/FiraSans-Regular.ttf=${ROOT_DIR}/resources/fonts/FiraSans-Regular.ttf" \
-            -e "resources/InstrumentSerif-Regular.ttf=${ROOT_DIR}/resources/fonts/InstrumentSerif-Regular.ttf" \
+            -e "resources/OpenSans-Variable.ttf=${ROOT_DIR}/resources/fonts/OpenSans-Variable.ttf" \
             -e "resources/MaterialIcons-Regular.ttf=${ROOT_DIR}/resources/fonts/MaterialIcons-Regular.ttf"
 
 cp -f "${IRIS_ZBI_A}" "${IRIS_ZBI_B}"
@@ -150,16 +149,10 @@ dd if=/dev/zero of="${PART1_ESP}" bs=512 count=65536 status=none
 # 7. Construct Partition 2 (System_A) & Partition 3 (System_B): 32 MB UFS2 each (65536 sectors)
 SYS_A_IMG="${IMAGES_DIR}/system_a_${ARCH_NAME}.ufs2"
 SYS_B_IMG="${IMAGES_DIR}/system_b_${ARCH_NAME}.ufs2"
-FIRA_SANS_REG="${ROOT_DIR}/resources/fonts/FiraSans-Regular.ttf"
-FIRA_SANS_IT="${ROOT_DIR}/resources/fonts/FiraSans-Italic.ttf"
-FIRA_SANS_BOLD="${ROOT_DIR}/resources/fonts/FiraSans-SemiBold.ttf"
-FIRA_SANS_BOLD_IT="${ROOT_DIR}/resources/fonts/FiraSans-SemiBoldItalic.ttf"
-FIRA_COND_MED="${ROOT_DIR}/resources/fonts/FiraSansCondensed-Medium.ttf"
-FIRA_COND_MED_IT="${ROOT_DIR}/resources/fonts/FiraSansCondensed-MediumItalic.ttf"
-FIRA_MONO_REG="${ROOT_DIR}/resources/fonts/FiraMono-Regular.ttf"
-FIRA_MONO_BOLD="${ROOT_DIR}/resources/fonts/FiraMono-Bold.ttf"
-INSTRUMENT_SERIF_REG="${ROOT_DIR}/resources/fonts/InstrumentSerif-Regular.ttf"
-INSTRUMENT_SERIF_IT="${ROOT_DIR}/resources/fonts/InstrumentSerif-Italic.ttf"
+OPEN_SANS_VAR="${ROOT_DIR}/resources/fonts/OpenSans-Variable.ttf"
+OPEN_SANS_IT_VAR="${ROOT_DIR}/resources/fonts/OpenSans-Italic-Variable.ttf"
+SOURCE_CODE_VAR="${ROOT_DIR}/resources/fonts/SourceCodePro-Variable.ttf"
+SOURCE_CODE_IT_VAR="${ROOT_DIR}/resources/fonts/SourceCodePro-Italic-Variable.ttf"
 MATERIAL_ICONS_TTF="${ROOT_DIR}/resources/fonts/MaterialIcons-Regular.ttf"
 WALLPAPER_QOI="${ROOT_DIR}/resources/wallpaper/wallpaper.qoi"
 WALLPAPER_ADMIN_QOI="${ROOT_DIR}/resources/wallpaper/wallpaper_admin.qoi"
@@ -172,13 +165,10 @@ LOGO_DARK_V_SVG="${ROOT_DIR}/resources/icons/dark_text_vertical.svg"
 LOGO_LIGHT_H_SVG="${ROOT_DIR}/resources/icons/light_text_horizontal.svg"
 LOGO_LIGHT_V_SVG="${ROOT_DIR}/resources/icons/light_text_vertical.svg"
 
-if [[ ! -f "${FIRA_SANS_REG}" || ! -f "${FIRA_SANS_IT}" || \
-      ! -f "${FIRA_SANS_BOLD}" || ! -f "${FIRA_SANS_BOLD_IT}" || \
-      ! -f "${FIRA_COND_MED}" || ! -f "${FIRA_COND_MED_IT}" || \
-      ! -f "${FIRA_MONO_REG}" || ! -f "${FIRA_MONO_BOLD}" || \
-      ! -f "${INSTRUMENT_SERIF_REG}" || ! -f "${INSTRUMENT_SERIF_IT}" || \
+if [[ ! -f "${OPEN_SANS_VAR}" || ! -f "${OPEN_SANS_IT_VAR}" || \
+      ! -f "${SOURCE_CODE_VAR}" || ! -f "${SOURCE_CODE_IT_VAR}" || \
       ! -f "${MATERIAL_ICONS_TTF}" ]]; then
-    echo "==> Fetching Mozilla Fira, Instrument Serif, and Material Icons..."
+    echo "==> Fetching Open Sans (Variable), Source Code Pro (Variable), and Material Icons..."
     bash "${ROOT_DIR}/scripts/fetch_fonts.sh"
 fi
 if [[ ! -f "${WALLPAPER_QOI}" ]]; then
@@ -204,16 +194,10 @@ SYS_LIBS=(
     "${BUILD_DIR}/bin/shell"
     "${BUILD_DIR}/bin/terminal"
     "${BUILD_DIR}/bin/iris_net"
-    "${FIRA_SANS_REG}"
-    "${FIRA_SANS_IT}"
-    "${FIRA_SANS_BOLD}"
-    "${FIRA_SANS_BOLD_IT}"
-    "${FIRA_COND_MED}"
-    "${FIRA_COND_MED_IT}"
-    "${FIRA_MONO_REG}"
-    "${FIRA_MONO_BOLD}"
-    "${INSTRUMENT_SERIF_REG}"
-    "${INSTRUMENT_SERIF_IT}"
+    "${OPEN_SANS_VAR}"
+    "${OPEN_SANS_IT_VAR}"
+    "${SOURCE_CODE_VAR}"
+    "${SOURCE_CODE_IT_VAR}"
     "${MATERIAL_ICONS_TTF}"
     "${WALLPAPER_QOI}"
     "${WALLPAPER_ADMIN_QOI}"

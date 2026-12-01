@@ -1080,12 +1080,12 @@ void render_boot_splash_ex(uint32_t stage, uint32_t stage_alpha) {
     /* 1. Pure Light Metro full-screen surface */
     fill_rect_pixman(g_backbuf_surface, 0, 0, g_fb_width, g_fb_height, UI_COLOR_BG_SURFACE);
 
-    /* 2. Clean Instrument Serif wordmark (old logo scrapped) */
+    /* 2. Clean Open Sans Light wordmark (authentic Modern UI) */
     const char* wordmark = "irisOS";
-    int32_t wm_w = measure_text_ft_ex(FONT_FAMILY_INSTRUMENT_SERIF, FONT_WEIGHT_REGULAR, false, 56, wordmark);
+    int32_t wm_w = measure_text_ft_ex(FONT_FAMILY_INTER_DISPLAY, FONT_WEIGHT_LIGHT, false, 56, wordmark);
     draw_text_ft_ex(g_backbuf_pixels, g_fb_width, g_fb_height,
                     ((int32_t)g_fb_width - wm_w) / 2, ((int32_t)g_fb_height / 2) - 84,
-                    56, FONT_FAMILY_INSTRUMENT_SERIF, FONT_WEIGHT_REGULAR, false,
+                    56, FONT_FAMILY_INTER_DISPLAY, FONT_WEIGHT_LIGHT, false,
                     wordmark, UI_COLOR_TEXT_PRIMARY);
 
     /* 3. 5 Material Icons transitioning from muted gray to Metro Cobalt */

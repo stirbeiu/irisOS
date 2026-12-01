@@ -439,7 +439,7 @@ void login_render(uint32_t* dst_pixels, pixman_image_t* dst_surface,
         int32_t right_x = av_x + av_sz + 24;
         const char* dname = g_user_list.users[g_selected_idx].display_name;
         draw_text_ft_ex(dst_pixels, fb_w, fb_h, right_x, av_y + 2,
-                        28, FONT_FAMILY_INTER_DISPLAY, FONT_WEIGHT_REGULAR, false, dname, 0xFFFFFFFFu);
+                        28, FONT_FAMILY_INTER_DISPLAY, FONT_WEIGHT_LIGHT, false, dname, 0xFFFFFFFFu);
 
         int32_t box_w = 240;
         int32_t box_h = 34;
@@ -516,9 +516,9 @@ void login_render(uint32_t* dst_pixels, pixman_image_t* dst_surface,
                     draw_material_icon(dst_pixels, fb_w, fb_h, tx + 28, tile_y + 28, 56, 0xE7FDu, 0xFFFFFFFFu);
                 }
                 const char* dname = g_user_list.users[i].display_name;
-                int32_t nw = measure_text_ft_ex(FONT_FAMILY_INTER_DISPLAY, FONT_WEIGHT_REGULAR, false, 16, dname);
+                int32_t nw = measure_text_ft_ex(FONT_FAMILY_INTER_DISPLAY, FONT_WEIGHT_LIGHT, false, 16, dname);
                 draw_text_ft_ex(dst_pixels, fb_w, fb_h, tx + (tile_sz - nw) / 2, tile_y + tile_sz + 14,
-                                16, FONT_FAMILY_INTER_DISPLAY, FONT_WEIGHT_REGULAR, false, dname, 0xFFFFFFFFu);
+                                16, FONT_FAMILY_INTER_DISPLAY, FONT_WEIGHT_LIGHT, false, dname, 0xFFFFFFFFu);
             }
         }
     }

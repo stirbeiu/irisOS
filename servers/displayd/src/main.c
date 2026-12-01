@@ -46,17 +46,16 @@ static void load_boot_splash_assets_from_vmo(void) {
             uint32_t rec_sz = (uint32_t)((sizeof(iris_bootfs_dirent_t) + de->name_len + 3u) & ~3u);
             if (rec_sz == 0 || off + rec_sz > end) break;
             if (de->data_off + de->data_len <= bsize) {
-                if (strcmp(de->name, "resources/FiraSans-Regular.ttf") == 0) {
+                if (strcmp(de->name, "resources/OpenSans-Variable.ttf") == 0) {
                     uint8_t* copy = (uint8_t*)malloc(de->data_len);
                     if (copy) {
                         memcpy(copy, base + de->data_off, de->data_len);
                         init_ui_font_from_memory(copy, de->data_len);
                     }
-                } else if (strcmp(de->name, "resources/InstrumentSerif-Regular.ttf") == 0) {
-                    uint8_t* copy = (uint8_t*)malloc(de->data_len);
-                    if (copy) {
-                        memcpy(copy, base + de->data_off, de->data_len);
-                        init_display_font_from_memory(copy, de->data_len);
+                    uint8_t* copy2 = (uint8_t*)malloc(de->data_len);
+                    if (copy2) {
+                        memcpy(copy2, base + de->data_off, de->data_len);
+                        init_display_font_from_memory(copy2, de->data_len);
                     }
                 } else if (strcmp(de->name, "resources/MaterialIcons-Regular.ttf") == 0) {
                     uint8_t* ttf_copy = (uint8_t*)malloc(de->data_len);
