@@ -204,16 +204,54 @@ void build_extra_cursors(void) {
         memset(m, 0, sizeof(m));
 
         if (s == WL_CURSOR_HAND) {
-            /* Pointing hand (index finger at x=8, y=2..12; palm x=6..15, y=10..19) */
-            for (int y = 2; y <= 13; ++y) { m[y][7] = m[y][8] = m[y][9] = 1; }
-            for (int y = 8; y <= 14; ++y) { m[y][10] = m[y][11] = 1; }
-            for (int y = 9; y <= 14; ++y) { m[y][12] = m[y][13] = 1; }
-            for (int y = 10; y <= 15; ++y) { m[y][14] = m[y][15] = 1; }
-            for (int y = 11; y <= 18; ++y) {
-                for (int x = 6; x <= 15; ++x) m[y][x] = 1;
+            /* Classic crisp white pointing hand with 1px black outline & finger creases */
+            static const char* const k_hand[22] = {
+                "......XX..........",
+                ".....X..X.........",
+                ".....X..X.........",
+                ".....X..X.........",
+                ".....X..X.........",
+                ".....X..XXX.......",
+                ".....X..X..XXX....",
+                ".....X..X..X..XX..",
+                "..XXX.X..X..X..X..",
+                ".X..XX.X..X..X..X.",
+                ".X...X..........X.",
+                "..X..X..........X.",
+                "..X.............X.",
+                "...X............X.",
+                "...X...........X..",
+                "....X..........X..",
+                "....X.........X...",
+                ".....X........X...",
+                ".....X........X...",
+                ".....XXXXXXXXXX...",
+                "..................",
+                "..................",
+            };
+            /* Fill interior white where enclosed, outline black on 'X' */
+            for (int y = 0; y < 22 && y < CURSOR_SPRITE_H; ++y) {
+                int first_x = -1, last_x = -1;
+                for (int x = 0; x < 18 && x < CURSOR_SPRITE_W; ++x) {
+                    if (k_hand[y][x] == 'X') {
+                        if (first_x < 0) first_x = x;
+                        last_x = x;
+                    }
+                }
+                for (int x = 0; x < 18 && x < CURSOR_SPRITE_W; ++x) {
+                    if (k_hand[y][x] == 'X') {
+                        cursor_put_px(px, x + 2, y + 1, 0xFF111111u);
+                    } else if (first_x >= 0 && x > first_x && x < last_x) {
+                        /* Only fill inside the hand silhouette (not gap between thumb and index) */
+                        bool gap = (y == 8 && x == 5) || (y == 9 && x == 6);
+                        if (!gap) cursor_put_px(px, x + 2, y + 1, 0xFFFFFFFFu);
+                    }
+                }
             }
-            for (int y = 12; y <= 16; ++y) { m[y][4] = m[y][5] = 1; }
-            for (int x = 7; x <= 14; ++x) m[19][x] = 1;
+            g_cursor_bank_px[s] = px;
+            g_cursor_bank[s]    = pixman_image_create_bits(PIXMAN_a8r8g8b8, CURSOR_SPRITE_W, CURSOR_SPRITE_H,
+                                                           px, CURSOR_SPRITE_W * 4);
+            continue;
         } else if (s == WL_CURSOR_RESIZE_EW) {
             for (int x = 4; x <= 19; ++x) m[11][x] = m[12][x] = 1;
             for (int i = 0; i <= 4; ++i) {
