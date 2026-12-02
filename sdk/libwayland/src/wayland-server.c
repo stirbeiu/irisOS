@@ -180,6 +180,18 @@ static void handle_client_msg(wl_server_t* srv, wl_srv_client_t* c,
         return;
     }
 
+    if (oid == c->comp_id && op == WL_COMPOSITOR_ACTIVATE_APP && plen >= 1u) {
+        char name[64];
+        size_t n = (plen < sizeof(name) - 1u) ? plen : (sizeof(name) - 1u);
+        memcpy(name, payload, n);
+        name[n] = '\0';
+        if (srv->cb.on_activate_app) {
+            srv->cb.on_activate_app(srv->user, c->fd, name);
+        }
+        if (in_fd >= 0) close(in_fd);
+        return;
+    }
+
     if (oid == c->comp_id && op == WL_COMPOSITOR_CREATE_SURFACE && plen >= 4u) {
         uint32_t sid = 0;
         memcpy(&sid, payload, 4);

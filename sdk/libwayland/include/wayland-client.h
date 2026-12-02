@@ -45,6 +45,7 @@ uint32_t      wl_display_bind_global(wl_display_t* dpy, uint32_t global_name);
 
 /* Surfaces & SHM buffers (zero-copy VMO via SCM_RIGHTS) */
 uint32_t      wl_compositor_create_surface(wl_display_t* dpy, uint32_t comp_id);
+void          wl_compositor_activate_app(wl_display_t* dpy, uint32_t comp_id, const char* app_name);
 uint32_t      wl_shm_create_pool(wl_display_t* dpy, uint32_t shm_id, int shm_fd, uint32_t size);
 uint32_t      wl_shm_pool_create_buffer(wl_display_t* dpy, uint32_t pool_id,
                                         uint32_t offset, uint32_t width, uint32_t height,

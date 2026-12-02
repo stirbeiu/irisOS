@@ -363,6 +363,39 @@ static void on_wl_cursor_change(void* user, int client_fd, uint32_t surface_id, 
     }
 }
 
+static void on_wl_activate_app(void* user, int client_fd, const char* app_name) {
+    (void)user; (void)client_fd;
+    if (!app_name || app_name[0] == '\0' || g_num_windows == 0) return;
+
+    const char* key = app_name;
+    if (strcmp(app_name, "Terminal") == 0 || strcmp(app_name, "terminal") == 0) {
+        key = "TTY";
+    }
+    int found = -1;
+    for (int i = (int)g_num_windows - 1; i >= 0; --i) {
+        comp_window_t* w = &g_windows[i];
+        if (g_active_session_id != 0u && w->session_id != g_active_session_id) continue;
+        if (strstr(w->title, key) != NULL || strstr(w->title, app_name) != NULL) {
+            found = i;
+            break;
+        }
+    }
+    if (found < 0) return;
+
+    comp_window_t target = g_windows[found];
+    for (size_t k = (size_t)found; k + 1 < g_num_windows; ++k) {
+        g_windows[k] = g_windows[k + 1];
+    }
+    if (target.is_minimized) {
+        target.is_minimized  = false;
+        target.anim_kind     = 1u;
+        target.anim_start_ns = zx_clock_get_monotonic();
+        target.anim_from_y   = target.y + 18;
+    }
+    g_windows[g_num_windows - 1] = target;
+    dirty_rect_union(0, 0, g_fb_width, g_fb_height);
+}
+
 void wl_compositor_try_init(void) {
     if (g_wl_server != NULL) return;
     wl_server_callbacks_t cb;
@@ -371,6 +404,7 @@ void wl_compositor_try_init(void) {
     cb.on_surface_destroy   = on_wl_surface_destroy;
     cb.on_client_disconnect = on_wl_client_disconnect;
     cb.on_cursor_change     = on_wl_cursor_change;
+    cb.on_activate_app      = on_wl_activate_app;
     g_wl_server = wl_server_create(g_fb_width, g_fb_height, &cb, NULL);
     if (g_wl_server && wl_server_add_socket(g_wl_server, "wayland-0") == 0) {
         log_status(STATUS_OKAY, "displayd", "Wayland server listening on /tmp/wayland-0 (xdg_shell + wlr_layer_shell).");
@@ -1183,6 +1217,7 @@ static void run_compositor_loop(void) {
         if (now >= next_frame_deadline) {
             if (login_is_active()) {
                 login_tick_caret();
+            } else {
                 compositor_tick_window_animations();
             }
             if (g_dirty_active) {

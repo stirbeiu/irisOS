@@ -43,6 +43,7 @@ typedef struct wl_server_callbacks {
     void (*on_surface_destroy)(void* user, int client_fd, uint32_t surface_id);
     void (*on_client_disconnect)(void* user, int client_fd);
     void (*on_cursor_change)(void* user, int client_fd, uint32_t surface_id, uint32_t cursor_shape);
+    void (*on_activate_app)(void* user, int client_fd, const char* app_name);
 } wl_server_callbacks_t;
 
 wl_server_t* wl_server_create(uint32_t output_w, uint32_t output_h,

@@ -1423,7 +1423,12 @@ static void on_pointer_button(void* user, uint32_t sid, uint32_t button, uint32_
                     toggle_launcher();
                 } else if (hit >= 10 && (size_t)(hit - 10) < g_tb_count) {
                     if (g_launcher_open) toggle_launcher();
-                    request_spawn_app(g_tb_items[hit - 10].app_id, g_tb_items[hit - 10].bin_path);
+                    int idx = hit - 10;
+                    if (g_tb_items[idx].running) {
+                        wl_compositor_activate_app(g_dpy, g_comp_id, g_tb_items[idx].name);
+                    } else {
+                        request_spawn_app(g_tb_items[idx].app_id, g_tb_items[idx].bin_path);
+                    }
                 } else if (g_launcher_open) {
                     toggle_launcher();
                 }

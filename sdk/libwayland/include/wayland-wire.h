@@ -67,6 +67,7 @@ static inline uint32_t wl_wire_pack(uint16_t size, uint16_t opcode) {
 
 /* wl_compositor requests */
 #define WL_COMPOSITOR_CREATE_SURFACE  0u
+#define WL_COMPOSITOR_ACTIVATE_APP    1u
 
 /* wl_shm requests */
 #define WL_SHM_CREATE_POOL            0u

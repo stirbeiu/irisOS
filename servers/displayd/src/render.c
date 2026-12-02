@@ -263,6 +263,9 @@ void build_extra_cursors(void) {
     }
 }
 
+static int32_t g_last_cursor_hx = CURSOR_HOTSPOT_X;
+static int32_t g_last_cursor_hy = CURSOR_HOTSPOT_Y;
+
 void compositor_set_cursor_shape(uint32_t shape) {
     if (shape >= WL_CURSOR_COUNT) shape = WL_CURSOR_ARROW;
     if (shape == g_cursor_shape && g_cursor_surface == g_cursor_bank[shape]) return;
@@ -289,7 +292,7 @@ bool compositor_tick_window_animations(void) {
             } else if (finished_kind == 2u && w->pending_close) {
                 w->pending_close = false;
                 if (g_wl_server != NULL && w->wl_client_fd >= 0) {
-                    wl_server_close_client(g_wl_server, w->wl_client_fd);
+                    wl_server_send_toplevel_close(g_wl_server, w->wl_client_fd, w->wl_surface_id);
                 }
             }
             dirty_rect_union(0, 0, g_fb_width, g_fb_height);
@@ -2118,8 +2121,8 @@ void update_screen(int32_t dmg_x, int32_t dmg_y, uint32_t dmg_w, uint32_t dmg_h)
     int32_t sw = (int32_t)g_fb_width;
     int32_t sh = (int32_t)g_fb_height;
 
-    int32_t ox = g_last_cursor_x - g_cursor_hx;
-    int32_t oy = g_last_cursor_y - g_cursor_hy;
+    int32_t ox = g_last_cursor_x - g_last_cursor_hx;
+    int32_t oy = g_last_cursor_y - g_last_cursor_hy;
     int32_t ow = CURSOR_SPRITE_W;
     int32_t oh = CURSOR_SPRITE_H;
     bool has_old_cursor = false;
@@ -2194,6 +2197,8 @@ void update_screen(int32_t dmg_x, int32_t dmg_y, uint32_t dmg_w, uint32_t dmg_h)
         g_cursor_visible = true;
         g_last_cursor_x  = g_cursor_x;
         g_last_cursor_y  = g_cursor_y;
+        g_last_cursor_hx = g_cursor_hx;
+        g_last_cursor_hy = g_cursor_hy;
     }
 
     /* 4. Flush dirty region(s) to VirtIO GPU scanout */
@@ -2262,7 +2267,7 @@ void composite_and_flush(int32_t dmg_x, int32_t dmg_y, uint32_t dmg_w, uint32_t 
         for (size_t i = g_num_windows; i > 0; --i) {
             const comp_window_t* w = &g_windows[i - 1];
             if (g_active_session_id != 0u && w->session_id != g_active_session_id) continue;
-            if (w->is_minimized || (w->flags & IRIS_WIN_FLAG_TRANSLUCENT)) {
+            if (w->is_minimized || w->anim_kind != 0u || (w->flags & IRIS_WIN_FLAG_TRANSLUCENT)) {
                 continue;
             }
             if (rect_contains(w->x + IRIS_WIN_BORDER_PX,

@@ -54,7 +54,7 @@ extern "C" [[gnu::weak]] uintptr_t *entryStack;
 
 extern char **environ;
 
-extern "C" __attribute__((visibility("hidden"))) char __ehdr_start[];
+extern "C" __attribute__((weak, visibility("hidden"))) char __ehdr_start[];
 extern "C" __attribute__((weak, visibility("hidden"))) Elf64_Dyn _DYNAMIC[];
 extern "C" __attribute__((weak, visibility("hidden"))) void (*__init_array_start[])(void);
 extern "C" __attribute__((weak, visibility("hidden"))) void (*__init_array_end[])(void);

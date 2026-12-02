@@ -86,18 +86,21 @@ typedef struct dir_item {
     const char* name;
 } dir_item_t;
 
-static uint32_t build_dir_block(uint8_t block[4096], uint32_t self_ino, uint32_t parent_ino,
-                                const dir_item_t* items, size_t num_items) {
-    memset(block, 0, 4096);
+static uint32_t build_dir_blocks(uint8_t* blocks, size_t max_blocks,
+                                 uint32_t self_ino, uint32_t parent_ino,
+                                 const dir_item_t* items, size_t num_items,
+                                 uint32_t* out_num_blks) {
+    memset(blocks, 0, max_blocks * 4096u);
 
-    dir_item_t all_items[160];
+    dir_item_t all_items[258];
     size_t total = 0;
     all_items[total++] = (dir_item_t){ self_ino, DT_DIR, "." };
     all_items[total++] = (dir_item_t){ parent_ino, DT_DIR, ".." };
-    for (size_t i = 0; i < num_items && total < 160; ++i) {
+    for (size_t i = 0; i < num_items && total < 258; ++i) {
         all_items[total++] = items[i];
     }
 
+    size_t max_chunks = max_blocks * (4096u / DIRBLKSIZ);
     size_t chunk_idx = 0;
     size_t offset = 0;
     struct direct* prev_dp = NULL;
@@ -111,7 +114,7 @@ static uint32_t build_dir_block(uint8_t block[4096], uint32_t self_ino, uint32_t
                 prev_dp->d_reclen = (uint16_t)(prev_dp->d_reclen + (DIRBLKSIZ - offset));
             }
             chunk_idx++;
-            if (chunk_idx >= (4096 / DIRBLKSIZ)) {
+            if (chunk_idx >= max_chunks) {
                 fprintf(stderr, "mkufs2: warning: directory block overflow, truncating entries.\n");
                 break;
             }
@@ -119,7 +122,7 @@ static uint32_t build_dir_block(uint8_t block[4096], uint32_t self_ino, uint32_t
             prev_dp = NULL;
         }
 
-        uint8_t* chunk = block + (chunk_idx * DIRBLKSIZ);
+        uint8_t* chunk = blocks + (chunk_idx * DIRBLKSIZ);
         struct direct* dp = (struct direct*)(chunk + offset);
         dp->d_ino    = all_items[i].ino;
         dp->d_reclen = reclen;
@@ -135,15 +138,23 @@ static uint32_t build_dir_block(uint8_t block[4096], uint32_t self_ino, uint32_t
     }
 
     uint32_t used_chunks = (uint32_t)(chunk_idx + 1);
-    for (size_t c = used_chunks; c < 4096 / DIRBLKSIZ; ++c) {
-        struct direct* dp = (struct direct*)(block + c * DIRBLKSIZ);
+    uint32_t used_blks   = (used_chunks + (4096u / DIRBLKSIZ) - 1u) / (4096u / DIRBLKSIZ);
+    size_t   total_chunks_in_used_blks = (size_t)used_blks * (4096u / DIRBLKSIZ);
+    for (size_t c = used_chunks; c < total_chunks_in_used_blks; ++c) {
+        struct direct* dp = (struct direct*)(blocks + c * DIRBLKSIZ);
         dp->d_ino    = 0;
         dp->d_reclen = DIRBLKSIZ;
         dp->d_type   = DT_UNKNOWN;
         dp->d_namlen = 0;
     }
 
+    if (out_num_blks) *out_num_blks = used_blks;
     return used_chunks * DIRBLKSIZ;
+}
+
+static uint32_t build_dir_block(uint8_t block[4096], uint32_t self_ino, uint32_t parent_ino,
+                                const dir_item_t* items, size_t num_items) {
+    return build_dir_blocks(block, 1, self_ino, parent_ino, items, num_items, NULL);
 }
 
 static void write_inode_entry(int fd, struct fs* sblock, uint32_t ino, const struct ufs2_dinode* di) {
@@ -261,9 +272,10 @@ enum {
 typedef struct inc_dir_node {
     uint32_t    ino;
     uint32_t    parent_ino;
-    uint32_t    blk;
+    uint32_t    blks[4];
+    uint32_t    num_blks;
     char        name[64];
-    dir_item_t  items[160];
+    dir_item_t  items[256];
     size_t      num_items;
     uint16_t    sub_dirs;
 } inc_dir_node_t;
@@ -287,7 +299,7 @@ static void scan_include_tree(const char* host_dir, uint32_t parent_dir_idx,
         struct stat st;
         if (stat(full, &st) != 0) continue;
         if (S_ISDIR(st.st_mode)) {
-            if (*num_dirs >= max_dirs || dirs[parent_dir_idx].num_items >= 96) continue;
+            if (*num_dirs >= max_dirs || dirs[parent_dir_idx].num_items >= 256) continue;
             size_t child_idx = (*num_dirs)++;
             memset(&dirs[child_idx], 0, sizeof(dirs[child_idx]));
             dirs[child_idx].ino        = ++(*io_max_ino);
@@ -299,7 +311,7 @@ static void scan_include_tree(const char* host_dir, uint32_t parent_dir_idx,
             scan_include_tree(full, (uint32_t)child_idx, dirs, num_dirs, max_dirs,
                               files, num_files, max_files, io_max_ino);
         } else if (S_ISREG(st.st_mode)) {
-            if (*num_files >= max_files || dirs[parent_dir_idx].num_items >= 96) continue;
+            if (*num_files >= max_files || dirs[parent_dir_idx].num_items >= 256) continue;
             int ffd = open(full, O_RDONLY);
             if (ffd < 0) continue;
             size_t fidx = (*num_files)++;
@@ -594,7 +606,16 @@ static int format_ufs2_file(int fd, uint64_t total_sectors, const char* volname,
         uint32_t blk_hello   = next_blk++;
         uint32_t blk_release = next_blk++;
         for (size_t i = 0; i < num_inc_dirs; ++i) {
-            inc_dirs[i].blk = next_blk++;
+            uint8_t tmp_blks[4 * 4096];
+            uint32_t nblks = 1;
+            build_dir_blocks(tmp_blks, 4, inc_dirs[i].ino, inc_dirs[i].parent_ino,
+                             inc_dirs[i].items, inc_dirs[i].num_items, &nblks);
+            if (nblks < 1) nblks = 1;
+            if (nblks > 4) nblks = 4;
+            inc_dirs[i].num_blks = nblks;
+            for (uint32_t b = 0; b < nblks; ++b) {
+                inc_dirs[i].blks[b] = next_blk++;
+            }
         }
 
         if (tb_alloc.fd >= 0) {
@@ -809,20 +830,27 @@ static int format_ufs2_file(int fd, uint64_t total_sectors, const char* volname,
 
         /* Write /System/Include directories & headers */
         for (size_t i = 0; i < num_inc_dirs; ++i) {
-            uint32_t dsz = build_dir_block(dir_blk, inc_dirs[i].ino, inc_dirs[i].parent_ino,
-                                           inc_dirs[i].items, inc_dirs[i].num_items);
-            pwrite(fd, dir_blk, 4096, (off_t)inc_dirs[i].blk * 4096);
+            uint8_t multi_dir_blk[4 * 4096];
+            uint32_t nblks = 1;
+            uint32_t dsz = build_dir_blocks(multi_dir_blk, 4, inc_dirs[i].ino, inc_dirs[i].parent_ino,
+                                            inc_dirs[i].items, inc_dirs[i].num_items, &nblks);
+            if (nblks > inc_dirs[i].num_blks) nblks = inc_dirs[i].num_blks;
+            for (uint32_t b = 0; b < nblks; ++b) {
+                pwrite(fd, multi_dir_blk + b * 4096u, 4096, (off_t)inc_dirs[i].blks[b] * 4096);
+            }
             memset(&di, 0, sizeof(di));
             di.di_mode    = IFDIR | 0755;
             di.di_nlink   = (uint16_t)(2 + inc_dirs[i].sub_dirs);
             di.di_size    = dsz;
-            di.di_blocks  = 8;
+            di.di_blocks  = (int64_t)nblks * 8;
             di.di_blksize = 4096;
             di.di_gen     = 1;
             di.di_mtime   = sblock->fs_time;
             di.di_atime   = sblock->fs_time;
             di.di_ctime   = sblock->fs_time;
-            di.di_db[0]   = inc_dirs[i].blk;
+            for (uint32_t b = 0; b < nblks; ++b) {
+                di.di_db[b] = inc_dirs[i].blks[b];
+            }
             write_inode_entry(fd, sblock, inc_dirs[i].ino, &di);
         }
         for (size_t i = 0; i < num_inc_files; ++i) {

@@ -191,6 +191,14 @@ uint32_t wl_compositor_create_surface(wl_display_t* dpy, uint32_t comp_id) {
     return sid;
 }
 
+void wl_compositor_activate_app(wl_display_t* dpy, uint32_t comp_id, const char* app_name) {
+    if (!dpy || !app_name) return;
+    char buf[64];
+    memset(buf, 0, sizeof(buf));
+    snprintf(buf, sizeof(buf), "%s", app_name);
+    wl_wire_send(dpy->fd, comp_id, WL_COMPOSITOR_ACTIVATE_APP, buf, (uint16_t)(strlen(buf) + 1u), -1);
+}
+
 uint32_t wl_shm_create_pool(wl_display_t* dpy, uint32_t shm_id, int shm_fd, uint32_t size) {
     uint32_t pid = wl_display_alloc_id(dpy);
     uint32_t args[2] = { pid, size };
