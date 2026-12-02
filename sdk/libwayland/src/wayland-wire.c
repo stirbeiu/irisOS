@@ -80,7 +80,9 @@ int wl_wire_recv(int fd, wl_wire_hdr_t* out_hdr,
 
     ssize_t n = recvmsg(fd, &msg, nonblock ? MSG_DONTWAIT : 0);
     if (n < 0) {
-        if (errno == EAGAIN || errno == EWOULDBLOCK) return 0; /* no message waiting */
+        extern int* __errno_location(void);
+        int err = *__errno_location();
+        if (err == EAGAIN || err == EWOULDBLOCK) return 0; /* no message waiting */
         return -1;
     }
     if (n == 0) return -2; /* peer closed */

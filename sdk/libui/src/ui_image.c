@@ -24,6 +24,7 @@
 #pragma clang diagnostic ignored "-Wdouble-promotion"
 
 #define STB_IMAGE_IMPLEMENTATION
+#define STBI_NO_THREAD_LOCALS
 #define STBI_NO_STDIO
 #define STBI_NO_SIMD
 #define STBI_NO_HDR
