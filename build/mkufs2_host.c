@@ -90,11 +90,11 @@ static uint32_t build_dir_block(uint8_t block[4096], uint32_t self_ino, uint32_t
                                 const dir_item_t* items, size_t num_items) {
     memset(block, 0, 4096);
 
-    dir_item_t all_items[96];
+    dir_item_t all_items[160];
     size_t total = 0;
     all_items[total++] = (dir_item_t){ self_ino, DT_DIR, "." };
     all_items[total++] = (dir_item_t){ parent_ino, DT_DIR, ".." };
-    for (size_t i = 0; i < num_items && total < 96; ++i) {
+    for (size_t i = 0; i < num_items && total < 160; ++i) {
         all_items[total++] = items[i];
     }
 
@@ -263,7 +263,7 @@ typedef struct inc_dir_node {
     uint32_t    parent_ino;
     uint32_t    blk;
     char        name[64];
-    dir_item_t  items[96];
+    dir_item_t  items[160];
     size_t      num_items;
     uint16_t    sub_dirs;
 } inc_dir_node_t;
@@ -324,7 +324,10 @@ static int format_ufs2_file(int fd, uint64_t total_sectors, const char* volname,
     const int32_t bsize = 4096;
     const int32_t fsize = 4096;
     const int32_t frag  = 1;
-    const uint32_t ipg  = 256;
+    const uint32_t ipg            = 512;
+    const uint32_t ino_blks       = ipg / 16u; /* 32 blocks (21..52) */
+    const uint32_t cs_blk         = 21u + ino_blks; /* 53 */
+    const uint32_t first_data_blk = cs_blk + 1u;    /* 54 */
     const int32_t total_blocks = (int32_t)((total_sectors * 512ULL) / (uint64_t)bsize);
 
     if (total_blocks < 128) {
@@ -381,11 +384,11 @@ static int format_ufs2_file(int fd, uint64_t total_sectors, const char* volname,
     sblock->fs_sblkno          = 18;
     sblock->fs_cblkno          = 20;
     sblock->fs_iblkno          = 21;
-    sblock->fs_dblkno          = 37;
-    sblock->fs_csaddr          = 37;
+    sblock->fs_dblkno          = (int32_t)cs_blk;
+    sblock->fs_csaddr          = (ufs2_daddr_t)cs_blk;
     sblock->fs_cssize          = fragroundup(sblock, sblock->fs_ncg * (int32_t)sizeof(struct csum));
     sblock->fs_cgsize          = fragroundup(sblock, CGSIZE(sblock));
-    sblock->fs_dsize           = total_blocks - 38;
+    sblock->fs_dsize           = total_blocks - (int32_t)first_data_blk;
     sblock->fs_metaspace       = 0;
     sblock->fs_minfree         = MINFREE;
     sblock->fs_optim           = FS_OPTTIME;
@@ -430,8 +433,8 @@ static int format_ufs2_file(int fd, uint64_t total_sectors, const char* volname,
     uint8_t* inosused = cg_inosused(cgp);
     uint8_t* blksfree = cg_blksfree(cgp);
 
-    /* Mark all data blocks [38 .. total_blocks-1] free initially */
-    for (int32_t b = 38; b < total_blocks; ++b) {
+    /* Mark all data blocks [first_data_blk .. total_blocks-1] free initially */
+    for (int32_t b = (int32_t)first_data_blk; b < total_blocks; ++b) {
         ffs_setblock(sblock, blksfree, b);
     }
 
@@ -441,7 +444,7 @@ static int format_ufs2_file(int fd, uint64_t total_sectors, const char* volname,
 
     uint32_t used_dirs   = 0;
     uint32_t used_inodes = 2; /* 0 and 1 */
-    uint32_t next_blk    = 38;
+    uint32_t next_blk    = first_data_blk;
 
     if (is_system) {
         /* System_A / System_B hierarchy:
@@ -564,15 +567,15 @@ static int format_ufs2_file(int fd, uint64_t total_sectors, const char* volname,
         size_t num_inc_dirs  = 0;
         size_t num_inc_files = 0;
         if (include_dir && include_dir[0] != '\0') {
-            inc_dirs  = (inc_dir_node_t*)calloc(24, sizeof(inc_dir_node_t));
-            inc_files = (inc_file_node_t*)calloc(160, sizeof(inc_file_node_t));
+            inc_dirs  = (inc_dir_node_t*)calloc(48, sizeof(inc_dir_node_t));
+            inc_files = (inc_file_node_t*)calloc(384, sizeof(inc_file_node_t));
             if (inc_dirs && inc_files) {
                 inc_dirs[0].ino        = ++max_ino;
                 inc_dirs[0].parent_ino = 2; /* root */
                 snprintf(inc_dirs[0].name, sizeof(inc_dirs[0].name), "Include");
                 num_inc_dirs = 1;
-                scan_include_tree(include_dir, 0, inc_dirs, &num_inc_dirs, 24,
-                                  inc_files, &num_inc_files, 160, &max_ino);
+                scan_include_tree(include_dir, 0, inc_dirs, &num_inc_dirs, 48,
+                                  inc_files, &num_inc_files, 384, &max_ino);
             }
         }
 
@@ -611,7 +614,7 @@ static int format_ufs2_file(int fd, uint64_t total_sectors, const char* volname,
             return -1;
         }
 
-        for (uint32_t b = 38; b < next_blk; ++b) {
+        for (uint32_t b = first_data_blk; b < next_blk; ++b) {
             ffs_clrblock(sblock, blksfree, (int32_t)b);
         }
 
@@ -665,11 +668,14 @@ static int format_ufs2_file(int fd, uint64_t total_sectors, const char* volname,
                                strcmp(lib_allocs[i].name, "files") == 0 ||
                                strcmp(lib_allocs[i].name, "sysmon") == 0 ||
                                strcmp(lib_allocs[i].name, "settings") == 0 ||
+                               strcmp(lib_allocs[i].name, "tcc") == 0 ||
+                               strcmp(lib_allocs[i].name, "cc") == 0 ||
                                strcmp(lib_allocs[i].name, "iris_net") == 0 ||
                                strcmp(lib_allocs[i].name, "crashme") == 0);
             bool is_srv_bin = (!is_font && !is_res_asset && !is_bin_app &&
                                strstr(lib_allocs[i].name, ".so") == NULL &&
-                               strstr(lib_allocs[i].name, ".a") == NULL);
+                               strstr(lib_allocs[i].name, ".a") == NULL &&
+                               strstr(lib_allocs[i].name, ".o") == NULL);
             if (is_font && num_font_items < 64) {
                 font_items[num_font_items++] = (dir_item_t){ lib_allocs[i].ino, DT_REG, lib_allocs[i].name };
             } else if (is_res_asset && num_res_items < 64) {
@@ -894,7 +900,7 @@ static int format_ufs2_file(int fd, uint64_t total_sectors, const char* volname,
             return -1;
         }
 
-        for (uint32_t b = 38; b < next_blk; ++b) {
+        for (uint32_t b = first_data_blk; b < next_blk; ++b) {
             ffs_clrblock(sblock, blksfree, (int32_t)b);
         }
 
@@ -966,21 +972,37 @@ static int format_ufs2_file(int fd, uint64_t total_sectors, const char* volname,
         }
     } else {
         /* Per-user encrypted vault home hierarchy:
-         *  ino 2: / (user home root) -> Desktop (3), Documents (4)
+         *  ino 2: / (user home root) -> Desktop (3), Documents (4), hello.c (5)
          *  ino 3: /Desktop
          *  ino 4: /Documents
+         *  ino 5: /hello.c (native C example compilable with `cc hello.c -o hello`)
          */
-        for (uint32_t ino = 2; ino <= 4; ++ino) {
+        for (uint32_t ino = 2; ino <= 5; ++ino) {
             setbit(inosused, ino);
             used_inodes++;
         }
         used_dirs = 3;
 
-        uint32_t blk_root = next_blk++;
-        uint32_t blk_desk = next_blk++;
-        uint32_t blk_docs = next_blk++;
+        static const char k_hello_c[] =
+            "/* irisOS Native C Example\n"
+            " * Compile & run inside irisOS Terminal:\n"
+            " *   cc hello.c -o hello && ./hello\n"
+            " */\n"
+            "#include <stdio.h>\n"
+            "#include <unistd.h>\n"
+            "\n"
+            "int main(void) {\n"
+            "    printf(\"Hello from irisOS native C compiler (tcc)!\\n\");\n"
+            "    printf(\"PID: %d\\n\", (int)getpid());\n"
+            "    return 0;\n"
+            "}\n";
 
-        for (uint32_t b = 38; b < next_blk; ++b) {
+        uint32_t blk_root  = next_blk++;
+        uint32_t blk_desk  = next_blk++;
+        uint32_t blk_docs  = next_blk++;
+        uint32_t blk_hello = next_blk++;
+
+        for (uint32_t b = first_data_blk; b < next_blk; ++b) {
             ffs_clrblock(sblock, blksfree, (int32_t)b);
         }
 
@@ -988,13 +1010,20 @@ static int format_ufs2_file(int fd, uint64_t total_sectors, const char* volname,
         dir_item_t root_items[] = {
             { 3, DT_DIR, "Desktop" },
             { 4, DT_DIR, "Documents" },
+            { 5, DT_REG, "hello.c" },
         };
-        uint32_t sz_root = build_dir_block(dir_blk, 2, 2, root_items, 2);
+        uint32_t sz_root = build_dir_block(dir_blk, 2, 2, root_items, 3);
         pwrite(fd, dir_blk, 4096, (off_t)blk_root * 4096);
         uint32_t sz_desk = build_dir_block(dir_blk, 3, 2, NULL, 0);
         pwrite(fd, dir_blk, 4096, (off_t)blk_desk * 4096);
         uint32_t sz_docs = build_dir_block(dir_blk, 4, 2, NULL, 0);
         pwrite(fd, dir_blk, 4096, (off_t)blk_docs * 4096);
+
+        uint8_t hello_blk[4096];
+        memset(hello_blk, 0, sizeof(hello_blk));
+        size_t hello_len = strlen(k_hello_c);
+        memcpy(hello_blk, k_hello_c, hello_len);
+        pwrite(fd, hello_blk, 4096, (off_t)blk_hello * 4096);
 
         struct ufs2_dinode di;
         uint32_t dir_blks[3]   = { blk_root, blk_desk, blk_docs };
@@ -1014,6 +1043,19 @@ static int format_ufs2_file(int fd, uint64_t total_sectors, const char* volname,
             di.di_db[0]   = dir_blks[i];
             write_inode_entry(fd, sblock, (uint32_t)(2 + i), &di);
         }
+
+        memset(&di, 0, sizeof(di));
+        di.di_mode    = IFREG | 0644;
+        di.di_nlink   = 1;
+        di.di_size    = (int64_t)hello_len;
+        di.di_blocks  = 8;
+        di.di_blksize = 4096;
+        di.di_gen     = 1;
+        di.di_mtime   = sblock->fs_time;
+        di.di_atime   = sblock->fs_time;
+        di.di_ctime   = sblock->fs_time;
+        di.di_db[0]   = blk_hello;
+        write_inode_entry(fd, sblock, 5, &di);
     }
 
     int32_t free_blocks = total_blocks - (int32_t)next_blk;

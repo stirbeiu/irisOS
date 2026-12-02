@@ -25,6 +25,7 @@ flowchart LR
 ## 2. Build Targets & Dependencies (`build/CMakeLists.txt`)
 | Target | Kind | Linked Libraries |
 | :--- | :--- | :--- |
+| `cc` | userland_exec | `mlibc`, `iris_static` |
 | `compiler_rt_builtins` | library | — |
 | `crashme` | userland_exec | `mlibc`, `iris_static` |
 | `files` | userland_exec | `mlibc`, `iris_static` |
@@ -49,6 +50,7 @@ flowchart LR
 | `settings` | userland_exec | `mlibc`, `iris_static` |
 | `shell` | userland_exec | `mlibc`, `iris_static` |
 | `sysmon` | userland_exec | `mlibc`, `iris_static` |
+| `tcc` | userland_exec | `mlibc`, `iris_static` |
 | `terminal` | userland_exec | `mlibc`, `iris_static` |
 | `test_libiris` | executable | `iris_static`, `zircon_static` |
 | `ufs` | library | — |
@@ -197,8 +199,8 @@ Use these exact `Lstart-Lend` ranges with `read_file` instead of reading whole f
 ### `sdk/libwayland/src/wayland-server.c` (450 LOC)
 `find_pool` (L77-L82), `find_buffer` (L84-L89), `find_surface` (L91-L96), `client_cleanup` (L98-L114), `wl_server_create` (L116-L126), `wl_server_add_socket` (L128-L148), `handle_client_msg` (L150-L344), `wl_server_poll_nonblock` (L346-L392), `wl_server_destroy` (L394-L403), `wl_server_send_pointer_motion` (L405-L410), `wl_server_send_pointer_button` (L412-L418), `wl_server_send_keyboard_key` (L420-L425), `wl_server_send_toplevel_close` (L427-L430), `wl_server_send_surface_configure` (L432-L438), `wl_server_close_client` (L440-L450)
 
-### `sdk/mlibc-sysdeps/iris/generic/entry.cpp` (479 LOC)
-`self_relocate` (L62-L101), `run_init_array` (L103-L113), `__iris_start` (L123-L462), `__mlibc_entry` (L467-L479)
+### `sdk/mlibc-sysdeps/iris/generic/entry.cpp` (498 LOC)
+`self_relocate` (L62-L101), `run_init_array` (L103-L113), `__iris_start` (L123-L481), `__mlibc_entry` (L486-L498)
 
 ### `sdk/mlibc-sysdeps/iris/generic/generic.cpp` (4581 LOC)
 `iris_set_compositor_channel` (L83-L85), `iris_get_compositor_channel` (L87-L92), `iris_get_bootfs_vmo` (L94-L96), `iris_set_vmar_root` (L98-L100), `iris_set_job_default` (L102-L104), `iris_set_vdso_vmo` (L106-L108), `iris_set_bootfs_vmo` (L110-L112), `iris_set_fshost_channel` (L114-L116), `iris_get_fshost_channel` (L118-L123), `iris_set_pty_channel` (L125-L127), `iris_set_system_channel` (L131-L133), `iris_get_system_channel` (L135-L140), `iris_set_net_channel` (L144-L146), `iris_get_net_channel` (L148-L153), `iris_get_pty_channel` (L157-L170), `iris_get_debuglog` (L172-L177), `iris_fd_table_init` (L186-L214), `iris_set_debuglog` (L216-L226), `iris_fd_bind` (L228-L243), `iris_fd_alloc` (L245-L259), `iris_fd_get` (L261-L269), `iris_fd_get_handle` (L271-L277), `iris_fd_close` (L279-L292), `iris_fd_count_open` (L294-L305), `iris_init_startup_handles` (L307-L316), `zx_take_startup_handle` (L318-L328), `iris_set_process_handles` (L332-L340), `zx_process_self` (L342-L347), `zx_thread_self` (L349-L354), `zx_vmar_root_self` (L356-L361), `zx_job_default` (L363-L368), `vdso_sym_lookup` (L425-L481), `vdso_find` (L559-L565), `iris_vdso_init` (L567-L627), `zx_system_powerctl` (L629-L634), `zx_channel_read` (L637-L644), `zx_channel_write` (L646-L652), `zx_channel_create` (L654-L659), `zx_channel_call` (L661-L668), `zx_handle_close` (L670-L675), `zx_handle_duplicate` (L677-L682), `zx_socket_create` (L684-L689), `zx_socket_write` (L691-L696), `zx_socket_read` (L698-L703), `zx_debuglog_write` (L705-L710), `zx_vmo_create` (L712-L717), `zx_vmo_replace_as_executable` (L719-L724), `zx_vmo_get_size` (L726-L731), `zx_vmo_set_size` (L733-L738), `zx_vmo_read` (L740-L745), `zx_vmo_write` (L747-L752), `zx_vmar_map` (L754-L760), `zx_vmar_unmap` (L762-L767), `zx_vmar_allocate` (L769-L776), `zx_process_create` (L778-L784), `zx_process_start` (L786-L793), `zx_process_exit` (L795-L802), `zx_thread_create` (L804-L810), `zx_thread_start` (L812-L818), `zx_thread_exit` (L820-L827), `zx_object_set_property` (L829-L834), `zx_nanosleep` (L836-L841), `zx_clock_get` (L843-L848), `zx_clock_get_monotonic` (L850-L858), `zx_futex_wait` (L865-L870), `zx_futex_wake` (L872-L877), `zx_vmo_create_physical` (L879-L882), `zx_vmo_create_contiguous` (L884-L887), `zx_iommu_create` (L889-L892), `zx_bti_create` (L894-L897), `zx_bti_pin` (L899-L902), `zx_pmt_unpin` (L904-L907), `zx_object_wait_many` (L914-L917), `zx_debug_read` (L919-L922), `zx_debug_write` (L924-L927), `zx_object_get_info` (L929-L932), `zx_task_kill` (L934-L937), `zx_framebuffer_get_info` (L939-L942), `zx_framebuffer_set_range` (L944-L947), `zx_port_create` (L949-L952), `zx_port_queue` (L954-L957), `zx_port_wait` (L959-L962), `zx_object_wait_async` (L964-L967), `zx_fifo_create` (L969-L972), `zx_fifo_read` (L974-L977), `zx_fifo_write` (L979-L982), `zx_interrupt_create` (L984-L987), `zx_interrupt_wait` (L989-L992), `zx_interrupt_bind` (L994-L997), `zx_interrupt_ack` (L999-L1002), `sys_sync` (L4563-L4565), `sys_fsync` (L4567-L4569), `sys_fdatasync` (L4571-L4573), `sys_syncfs` (L4575-L4577), `sys_reboot` (L4579-L4581)

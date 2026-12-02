@@ -2,12 +2,12 @@
 """
 irisOS - 4-Partition GPT Disk Image Generator
 
-Generates a 128 MB (262,144 sectors) GPT raw disk image with valid Protective MBR
+Generates a 384 MB (786,432 sectors) GPT raw disk image with valid Protective MBR
 and Primary + Backup GPT headers and partition tables:
-  1. ESP      (LBA   2048 ..  67583, 32 MB FAT32: Gigaboot + iris_a.zbi + iris_b.zbi)
-  2. System_A (LBA  67584 .. 133119, 32 MB UFS2: active immutable system root)
-  3. System_B (LBA 133120 .. 198655, 32 MB UFS2: inactive A/B rollback slot)
-  4. Data     (LBA 198656 .. 260095, 30 MB Encrypted UFS2 via iris_crypt)
+  1. ESP      (LBA   2048 ..  67583,  32 MB FAT32: Gigaboot + iris_a.zbi + iris_b.zbi)
+  2. System_A (LBA  67584 .. 296959, 112 MB UFS2: active immutable system root + SDK + TCC)
+  3. System_B (LBA 296960 .. 526335, 112 MB UFS2: inactive A/B rollback slot)
+  4. Data     (LBA 526336 .. 755711, 112 MB Encrypted UFS2 via iris_crypt)
 """
 
 import os
@@ -17,7 +17,7 @@ import uuid
 import zlib
 
 SECTOR_SIZE = 512
-TOTAL_SECTORS = 262144  # 128 MB
+TOTAL_SECTORS = 786432  # 384 MB
 
 GUID_ESP  = uuid.UUID("C12A7328-F81F-11D2-BA4B-00A0C93EC93B")
 GUID_UFS2 = uuid.UUID("516E7CB6-6ECF-11D6-8FF8-00022D09712B")
@@ -37,7 +37,7 @@ PART_SPECS = [
         "type_guid": GUID_UFS2,
         "part_guid": uuid.UUID("49524953-0002-4000-8000-000000000002"),
         "first_lba": 67584,
-        "last_lba": 133119,
+        "last_lba": 296959,
         # Active A/B slot attributes: Successful=1 (bit 55), Tries=7 (bits 52..54), Priority=15 (bits 48..51)
         "attrs": 0x00FF000000000000,
     },
@@ -45,8 +45,8 @@ PART_SPECS = [
         "name": "System_B",
         "type_guid": GUID_UFS2,
         "part_guid": uuid.UUID("49524953-0003-4000-8000-000000000003"),
-        "first_lba": 133120,
-        "last_lba": 198655,
+        "first_lba": 296960,
+        "last_lba": 526335,
         # Inactive A/B slot attributes: Successful=0, Tries=0, Priority=1
         "attrs": 0x0001000000000000,
     },
@@ -54,8 +54,8 @@ PART_SPECS = [
         "name": "Data",
         "type_guid": GUID_UFS2,
         "part_guid": uuid.UUID("49524953-0004-4000-8000-000000000004"),
-        "first_lba": 198656,
-        "last_lba": 260095,
+        "first_lba": 526336,
+        "last_lba": 755711,
         "attrs": 0x0000000000000000,
     },
 ]

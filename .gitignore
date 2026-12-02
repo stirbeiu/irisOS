@@ -25,6 +25,8 @@ vendor/freetype/*
 !vendor/freetype/.gitkeep
 vendor/lwip/*
 !vendor/lwip/.gitkeep
+vendor/tinycc/*
+!vendor/tinycc/.gitkeep
 
 # macOS system files
 .DS_Store

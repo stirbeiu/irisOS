@@ -171,11 +171,38 @@ if [[ ! -f "${WALLPAPER_PNG}" ]]; then
     echo "==> Generating standard PNG desktop wallpaper..."
     python3 "${ROOT_DIR}/scripts/gen_user_assets.py"
 fi
+SYS_INC_STAGE="${BUILD_DIR}/sysroot_include"
+rm -rf "${SYS_INC_STAGE}"
+mkdir -p "${SYS_INC_STAGE}"
+cp -R "${ROOT_DIR}/out/sysroot/usr/include/." "${SYS_INC_STAGE}/"
+for _inc_src in \
+    "${ROOT_DIR}/vendor/mlibc/options/ansi/include" \
+    "${ROOT_DIR}/vendor/mlibc/options/posix/include" \
+    "${ROOT_DIR}/vendor/mlibc/options/internal/include" \
+    "${ROOT_DIR}/sdk/mlibc-sysdeps/iris/include"; do
+    if [[ -d "${_inc_src}" ]]; then
+        cp -Rn "${_inc_src}/." "${SYS_INC_STAGE}/" 2>/dev/null || true
+    fi
+done
+for _tcc_hdr in stdarg.h stddef.h stdbool.h float.h tccdefs.h; do
+    if [[ -f "${ROOT_DIR}/vendor/tinycc/include/${_tcc_hdr}" ]]; then
+        cp -f "${ROOT_DIR}/vendor/tinycc/include/${_tcc_hdr}" "${SYS_INC_STAGE}/${_tcc_hdr}"
+    fi
+done
+
+cp -f "${BUILD_DIR}/lib/libclang_rt.builtins-${ARCH_NAME}.a" "${BUILD_DIR}/lib/libtcc1.a"
+
 SYS_LIBS=(
     "${BUILD_DIR}/mlibc/ld-iris.so"
     "${BUILD_DIR}/mlibc/libc.so"
+    "${BUILD_DIR}/mlibc/libc.a"
+    "${BUILD_DIR}/mlibc/sysdeps/iris/crt1.o"
+    "${BUILD_DIR}/mlibc/sysdeps/iris/crti.o"
+    "${BUILD_DIR}/mlibc/sysdeps/iris/crtn.o"
     "${BUILD_DIR}/lib/libzircon.so"
     "${BUILD_DIR}/lib/libiris.so"
+    "${BUILD_DIR}/lib/libiris.a"
+    "${BUILD_DIR}/lib/libtcc1.a"
     "${BUILD_DIR}/lib/libui.so"
     "${BUILD_DIR}/lib/libwayland-client.so"
     "${BUILD_DIR}/lib/libpixman-1.so"
@@ -186,6 +213,8 @@ SYS_LIBS=(
     "${BUILD_DIR}/bin/sysmon"
     "${BUILD_DIR}/bin/settings"
     "${BUILD_DIR}/bin/terminal"
+    "${BUILD_DIR}/bin/tcc"
+    "${BUILD_DIR}/bin/cc"
     "${BUILD_DIR}/bin/iris_net"
     "${BUILD_DIR}/bin/crashme"
     "${OPEN_SANS_VAR}"
@@ -195,26 +224,26 @@ SYS_LIBS=(
     "${MATERIAL_ICONS_TTF}"
     "${WALLPAPER_PNG}"
 )
-echo "==> Formatting Partition 2 (System_A) & Partition 3 (System_B): 32 MB UFS2 with Toybox, /System/Include, /System/Libraries, Variable Fonts & Material Icons..."
-"${HOST_TOOLS}/mkufs2" "${SYS_A_IMG}" 65536 system System_A "${BUILD_DIR}/bin/toybox" --include-dir "${ROOT_DIR}/out/sysroot/usr/include" "${SYS_LIBS[@]}"
-"${HOST_TOOLS}/mkufs2" "${SYS_B_IMG}" 65536 system System_B "${BUILD_DIR}/bin/toybox" --include-dir "${ROOT_DIR}/out/sysroot/usr/include" "${SYS_LIBS[@]}"
+echo "==> Formatting Partition 2 (System_A) & Partition 3 (System_B): 112 MB UFS2 with Toybox, Native TCC Toolchain, /System/Include, /System/Libraries & Fonts..."
+"${HOST_TOOLS}/mkufs2" "${SYS_A_IMG}" 229376 system System_A "${BUILD_DIR}/bin/toybox" --include-dir "${SYS_INC_STAGE}" "${SYS_LIBS[@]}"
+"${HOST_TOOLS}/mkufs2" "${SYS_B_IMG}" 229376 system System_B "${BUILD_DIR}/bin/toybox" --include-dir "${SYS_INC_STAGE}" "${SYS_LIBS[@]}"
 
-# 8. Construct Partition 4 (Data): 30 MB AES-256-XTS Encrypted UFS2 (61440 sectors)
+# 8. Construct Partition 4 (Data): 112 MB AES-256-XTS Encrypted UFS2 (229,376 sectors)
 DISK_RAW="${IMAGES_DIR}/disk_${ARCH_NAME}.raw"
 DATA_IMG="${IMAGES_DIR}/data_${ARCH_NAME}.crypt"
 
-# If disk_${ARCH_NAME}.raw already exists with valid size and IRIS_RESET_DATA!=1, preserve Partition 4 (Data)
+# If disk_${ARCH_NAME}.raw already exists with 384 MB size and IRIS_RESET_DATA!=1, preserve Partition 4 (Data)
 RAW_SIZE=$(stat -f%z "${DISK_RAW}" 2>/dev/null || stat -c%s "${DISK_RAW}" 2>/dev/null || echo 0)
-if [[ "${IRIS_RESET_DATA:-0}" != "1" && -f "${DISK_RAW}" && ${RAW_SIZE} -ge 134217728 ]]; then
+if [[ "${IRIS_RESET_DATA:-0}" != "1" && -f "${DISK_RAW}" && ${RAW_SIZE} -ge 402653184 ]]; then
     echo "==> Preserving existing Partition 4 (Data) from ${DISK_RAW}..."
-    dd if="${DISK_RAW}" of="${DATA_IMG}" bs=512 skip=198656 count=61440 status=none
+    dd if="${DISK_RAW}" of="${DATA_IMG}" bs=512 skip=526336 count=229376 status=none
 else
-    echo "==> Formatting Partition 4 (Data): 30 MB AES-256-XTS Encrypted UFS2 (with Administrator Vault)..."
-    "${HOST_TOOLS}/mkufs2" "${DATA_IMG}" 61440 data-encrypted Data
+    echo "==> Formatting Partition 4 (Data): 112 MB AES-256-XTS Encrypted UFS2 (with Administrator Vault + hello.c)..."
+    "${HOST_TOOLS}/mkufs2" "${DATA_IMG}" 229376 data-encrypted Data
 fi
 
-# 9. Assemble 128 MB 4-Partition GPT Raw Disk Image (262,144 sectors)
-echo "==> Assembling 128 MB 4-Partition GPT disk image (${DISK_RAW})..."
+# 9. Assemble 384 MB 4-Partition GPT Raw Disk Image (786,432 sectors)
+echo "==> Assembling 384 MB 4-Partition GPT disk image (${DISK_RAW})..."
 python3 "${ROOT_DIR}/scripts/mk_gpt_disk.py" \
     "${DISK_RAW}" \
     "${PART1_ESP}" \
@@ -225,4 +254,4 @@ python3 "${ROOT_DIR}/scripts/mk_gpt_disk.py" \
 ln -sf "disk_${ARCH_NAME}.raw" "${IMAGES_DIR}/disk.img"
 rm -f "${PART1_ESP}" "${SYS_A_IMG}" "${SYS_B_IMG}" "${DATA_IMG}"
 
-echo "==> [mkimage] Success! Created 128 MB GPT disk image: ${DISK_RAW} (and ${IMAGES_DIR}/disk.img)"
+echo "==> [mkimage] Success! Created 384 MB GPT disk image: ${DISK_RAW} (and ${IMAGES_DIR}/disk.img)"
