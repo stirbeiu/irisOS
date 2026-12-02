@@ -857,7 +857,7 @@ extern "C" zx_time_t zx_clock_get_monotonic(void) {
     return 0;
 }
 
-extern "C" zx_time_t zx_deadline_after(zx_duration_t nanoseconds) {
+extern "C" __attribute__((visibility("default"))) zx_time_t zx_deadline_after(zx_duration_t nanoseconds) {
     zx_time_t now = zx_clock_get_monotonic();
     return (nanoseconds > (ZX_TIME_INFINITE - now)) ? ZX_TIME_INFINITE : (now + nanoseconds);
 }
@@ -906,7 +906,7 @@ extern "C" zx_status_t zx_pmt_unpin(zx_handle_t pmt) {
     return ZX_ERR_NOT_SUPPORTED;
 }
 
-extern "C" zx_status_t zx_object_wait_one(zx_handle_t handle, zx_signals_t signals, zx_time_t deadline, zx_signals_t* observed) {
+extern "C" __attribute__((visibility("default"))) zx_status_t zx_object_wait_one(zx_handle_t handle, zx_signals_t signals, zx_time_t deadline, zx_signals_t* observed) {
     if (pfn_zx_object_wait_one) return pfn_zx_object_wait_one(handle, signals, deadline, observed);
     return ZX_ERR_NOT_SUPPORTED;
 }

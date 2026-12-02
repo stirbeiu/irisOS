@@ -99,6 +99,7 @@ typedef struct { uint8_t e_ident[16]; uint16_t e_type, e_machine; uint32_t e_ver
 typedef struct { uint32_t p_type, p_flags; uint64_t p_offset, p_vaddr, p_paddr, p_filesz, p_memsz, p_align; } Elf64_Phdr;
 typedef struct { int64_t d_tag; union { uint64_t d_val, d_ptr; } d_un; } Elf64_Dyn;
 typedef struct { uint32_t st_name; uint8_t st_info, st_other; uint16_t st_shndx; uint64_t st_value, st_size; } Elf64_Sym;
+typedef struct { uint64_t r_offset, r_info; int64_t r_addend; } Elf64_Rela;
 
 static void* vdso_lookup(uintptr_t base, const char* name) {
     if (!base || !name) return NULL;
@@ -447,10 +448,358 @@ static zx_status_t spawn_process_from_elf(zx_handle_t job, const char* name, con
                                           int argc, const char* argv[],
                                           const spawn_handle_t* extra, size_t num_extra,
                                           zx_handle_t* out_proc) __attribute__((noinline));
-static zx_status_t spawn_process_from_elf(zx_handle_t job, const char* name, const uint8_t* elf, size_t elf_len,
-                                          int argc, const char* argv[],
-                                          const spawn_handle_t* extra, size_t num_extra,
-                                          zx_handle_t* out_proc) {
+/* Forward declaration for dynamic shared library loading from VFS */
+static zx_status_t vfs_read_file_to_vmo(zx_handle_t fs_ch, const char* path,
+                                        zx_handle_t* out_vmo, uint64_t* out_size,
+                                        const uint8_t** out_data);
+
+#define DYN_MAX_MODS 16u
+#define DYN_MAX_WSEG 4u
+
+typedef struct {
+    char             soname[64];
+    const uint8_t*   file_data;
+    size_t           file_size;
+    zx_handle_t      file_vmo;
+    bool             owns_file_vmo;
+    bool             is_vdso;
+    uint16_t         e_type;
+    zx_handle_t      prog_vmar;
+    zx_vaddr_t       load_bias;
+    uint64_t         min_va;
+    const Elf64_Sym* symtab;
+    const char*      strtab;
+    size_t           strsz;
+    uint32_t         sym_count;
+    const Elf64_Dyn* dyn;
+    const Elf64_Rela* rela;
+    size_t           rela_count;
+    const Elf64_Rela* jmprel;
+    size_t           jmprel_count;
+    /* Writable PT_LOAD segments kept mapped RW in init until relocations complete */
+    uint8_t*         w_local[DYN_MAX_WSEG];
+    zx_handle_t      w_vmo[DYN_MAX_WSEG];
+    uint64_t         w_map_va[DYN_MAX_WSEG];
+    uint64_t         w_size[DYN_MAX_WSEG];
+    uint64_t         w_rel_off[DYN_MAX_WSEG];
+    uint32_t         w_flags[DYN_MAX_WSEG];
+    size_t           w_count;
+} dyn_mod_t;
+
+static const void* elf_va_to_ptr(const uint8_t* elf, size_t elf_len,
+                                 const Elf64_Phdr* ph, uint16_t phnum, uint64_t va) {
+    for (uint16_t i = 0; i < phnum; ++i) {
+        if (ph[i].p_type != 1 /* PT_LOAD */) continue;
+        if (va >= ph[i].p_vaddr && va < ph[i].p_vaddr + ph[i].p_filesz) {
+            uint64_t off = ph[i].p_offset + (va - ph[i].p_vaddr);
+            if (off < elf_len) return elf + off;
+        }
+    }
+    return NULL;
+}
+
+static bool elf_has_dt_needed(const uint8_t* elf, size_t elf_len) {
+    if (!elf || elf_len < sizeof(Elf64_Ehdr)) return false;
+    const Elf64_Ehdr* eh = (const Elf64_Ehdr*)elf;
+    if (eh->e_phoff + (size_t)eh->e_phnum * sizeof(Elf64_Phdr) > elf_len) return false;
+    const Elf64_Phdr* ph = (const Elf64_Phdr*)(elf + eh->e_phoff);
+    for (uint16_t i = 0; i < eh->e_phnum; ++i) {
+        if (ph[i].p_type == 2 /* PT_DYNAMIC */ && ph[i].p_offset + ph[i].p_filesz <= elf_len) {
+            const Elf64_Dyn* dyn = (const Elf64_Dyn*)(elf + ph[i].p_offset);
+            for (const Elf64_Dyn* d = dyn; d->d_tag != 0; ++d) {
+                if (d->d_tag == 1 /* DT_NEEDED */) return true;
+            }
+        }
+    }
+    return false;
+}
+
+static void dyn_parse_dynamic(dyn_mod_t* m) {
+    const Elf64_Ehdr* eh = (const Elf64_Ehdr*)m->file_data;
+    const Elf64_Phdr* ph = (const Elf64_Phdr*)(m->file_data + eh->e_phoff);
+    const Elf64_Dyn* dyn = NULL;
+    for (uint16_t i = 0; i < eh->e_phnum; ++i) {
+        if (ph[i].p_type == 2 /* PT_DYNAMIC */) {
+            if (m->is_vdso) dyn = (const Elf64_Dyn*)(m->file_data + ph[i].p_vaddr);
+            else if (ph[i].p_offset + ph[i].p_filesz <= m->file_size) dyn = (const Elf64_Dyn*)(m->file_data + ph[i].p_offset);
+            break;
+        }
+    }
+    m->dyn = dyn;
+    if (!dyn) return;
+
+    uint64_t sym_va = 0, str_va = 0, rela_va = 0, jmprel_va = 0, hash_va = 0, gnuhash_va = 0;
+    size_t rela_sz = 0, jmprel_sz = 0;
+    for (const Elf64_Dyn* d = dyn; d->d_tag != 0; ++d) {
+        switch (d->d_tag) {
+            case 4:  hash_va    = d->d_un.d_ptr; break;
+            case 5:  str_va     = d->d_un.d_ptr; break;
+            case 6:  sym_va     = d->d_un.d_ptr; break;
+            case 7:  rela_va    = d->d_un.d_ptr; break;
+            case 8:  rela_sz    = d->d_un.d_val; break;
+            case 10: m->strsz   = d->d_un.d_val; break;
+            case 2:  jmprel_sz  = d->d_un.d_val; break;
+            case 23: jmprel_va  = d->d_un.d_ptr; break;
+            case 0x6ffffef5: gnuhash_va = d->d_un.d_ptr; break;
+            default: break;
+        }
+    }
+
+    if (m->is_vdso) {
+        m->symtab = sym_va ? (const Elf64_Sym*)(m->file_data + sym_va) : NULL;
+        m->strtab = str_va ? (const char*)(m->file_data + str_va) : NULL;
+    } else {
+        m->symtab = sym_va    ? (const Elf64_Sym*)elf_va_to_ptr(m->file_data, m->file_size, ph, eh->e_phnum, sym_va) : NULL;
+        m->strtab = str_va    ? (const char*)elf_va_to_ptr(m->file_data, m->file_size, ph, eh->e_phnum, str_va) : NULL;
+        m->rela   = rela_va   ? (const Elf64_Rela*)elf_va_to_ptr(m->file_data, m->file_size, ph, eh->e_phnum, rela_va) : NULL;
+        m->jmprel = jmprel_va ? (const Elf64_Rela*)elf_va_to_ptr(m->file_data, m->file_size, ph, eh->e_phnum, jmprel_va) : NULL;
+        m->rela_count   = m->rela   ? (rela_sz / sizeof(Elf64_Rela)) : 0;
+        m->jmprel_count = m->jmprel ? (jmprel_sz / sizeof(Elf64_Rela)) : 0;
+    }
+
+    if (hash_va) {
+        const uint32_t* ht = m->is_vdso
+            ? (const uint32_t*)(m->file_data + hash_va)
+            : (const uint32_t*)elf_va_to_ptr(m->file_data, m->file_size, ph, eh->e_phnum, hash_va);
+        if (ht) m->sym_count = ht[1]; /* nchain */
+    }
+    if (m->sym_count == 0 && gnuhash_va) {
+        const uint32_t* gh = m->is_vdso
+            ? (const uint32_t*)(m->file_data + gnuhash_va)
+            : (const uint32_t*)elf_va_to_ptr(m->file_data, m->file_size, ph, eh->e_phnum, gnuhash_va);
+        if (gh) {
+            uint32_t nbuckets = gh[0], symoffset = gh[1], bloom_size = gh[2];
+            const uint32_t* buckets = (const uint32_t*)((const uint64_t*)(gh + 4) + bloom_size);
+            const uint32_t* chains  = buckets + nbuckets;
+            uint32_t max_sym = 0;
+            for (uint32_t b = 0; b < nbuckets; ++b) {
+                if (buckets[b] > max_sym) max_sym = buckets[b];
+            }
+            if (max_sym >= symoffset) {
+                while ((chains[max_sym - symoffset] & 1u) == 0u) max_sym++;
+                m->sym_count = max_sym + 1u;
+            } else {
+                m->sym_count = symoffset;
+            }
+        }
+    }
+    if (m->sym_count == 0 && sym_va && str_va > sym_va) {
+        m->sym_count = (uint32_t)((str_va - sym_va) / sizeof(Elf64_Sym));
+    }
+}
+
+static zx_status_t dyn_map_module(zx_handle_t root_vmar, dyn_mod_t* m) {
+    const Elf64_Ehdr* eh = (const Elf64_Ehdr*)m->file_data;
+    const Elf64_Phdr* ph = (const Elf64_Phdr*)(m->file_data + eh->e_phoff);
+    m->e_type = eh->e_type;
+
+    uint64_t min_va = UINT64_MAX, max_va = 0;
+    for (uint16_t i = 0; i < eh->e_phnum; ++i) {
+        if (ph[i].p_type == 1 /* PT_LOAD */) {
+            uint64_t s = ph[i].p_vaddr & PAGE_MASK;
+            uint64_t e = (ph[i].p_vaddr + ph[i].p_memsz + PAGE_SIZE - 1u) & PAGE_MASK;
+            if (s < min_va) min_va = s;
+            if (e > max_va) max_va = e;
+        }
+    }
+    if (min_va >= max_va) return ZX_ERR_INVALID_ARGS;
+    m->min_va = min_va;
+    m->prog_vmar = root_vmar;
+    m->load_bias = 0;
+    if (eh->e_type == 3 /* ET_DYN */) {
+        zx_vaddr_t base = 0;
+        zx_status_t st = g_zx_vmar_allocate(
+            root_vmar,
+            ZX_VM_CAN_MAP_READ | ZX_VM_CAN_MAP_WRITE | ZX_VM_CAN_MAP_EXECUTE | ZX_VM_CAN_MAP_SPECIFIC,
+            0, max_va - min_va, &m->prog_vmar, &base);
+        if (st != ZX_OK) return st;
+        m->load_bias = base - min_va;
+    }
+
+    for (uint16_t i = 0; i < eh->e_phnum; ++i) {
+        if (ph[i].p_type != 1 || ph[i].p_memsz == 0) continue;
+        uint64_t seg_va = ph[i].p_vaddr + m->load_bias;
+        uint64_t map_va = seg_va & PAGE_MASK;
+        uint64_t poff   = seg_va - map_va;
+        uint64_t seg_sz = (ph[i].p_memsz + poff + PAGE_SIZE - 1u) & PAGE_MASK;
+        uint64_t rel_off = map_va - (eh->e_type == 3 ? (m->load_bias + min_va) : 0);
+
+        if (ph[i].p_flags & 2 /* PF_W */) {
+            if (m->w_count >= DYN_MAX_WSEG) return ZX_ERR_NO_RESOURCES;
+            zx_handle_t vmo = ZX_HANDLE_INVALID;
+            zx_status_t st = g_zx_vmo_create(seg_sz, 0, &vmo);
+            if (st != ZX_OK) return st;
+            if (ph[i].p_filesz > 0) {
+                g_zx_vmo_write(vmo, m->file_data + ph[i].p_offset, poff, ph[i].p_filesz);
+            }
+            zx_vaddr_t local_va = 0;
+            st = g_zx_vmar_map(g_vmar_root_self, ZX_VM_PERM_READ | ZX_VM_PERM_WRITE, 0, vmo, 0, seg_sz, &local_va);
+            if (st != ZX_OK) { g_zx_handle_close(vmo); return st; }
+            size_t wi = m->w_count++;
+            m->w_local[wi]   = (uint8_t*)local_va;
+            m->w_vmo[wi]     = vmo;
+            m->w_map_va[wi]  = map_va;
+            m->w_size[wi]    = seg_sz;
+            m->w_rel_off[wi] = rel_off;
+            m->w_flags[wi]   = ph[i].p_flags;
+        } else {
+            zx_vm_option_t p = ZX_VM_SPECIFIC | ((ph[i].p_flags & 4) ? ZX_VM_PERM_READ : 0) |
+                               ((ph[i].p_flags & 1) ? ZX_VM_PERM_EXECUTE : 0);
+            zx_vaddr_t act = 0;
+            bool shared_ok = (m->file_vmo != ZX_HANDLE_INVALID) &&
+                             (ph[i].p_memsz == ph[i].p_filesz) &&
+                             ((ph[i].p_offset & (PAGE_SIZE - 1u)) == (seg_va & (PAGE_SIZE - 1u)));
+            if (shared_ok) {
+                zx_status_t st = g_zx_vmar_map(m->prog_vmar, p, rel_off, m->file_vmo,
+                                               ph[i].p_offset & PAGE_MASK, seg_sz, &act);
+                if (st == ZX_OK) continue;
+            }
+            zx_handle_t vmo = ZX_HANDLE_INVALID;
+            zx_status_t st = g_zx_vmo_create(seg_sz, 0, &vmo);
+            if (st != ZX_OK) return st;
+            if (ph[i].p_filesz > 0) g_zx_vmo_write(vmo, m->file_data + ph[i].p_offset, poff, ph[i].p_filesz);
+            if ((ph[i].p_flags & 1) && g_zx_vmo_replace_as_executable) {
+                g_zx_vmo_replace_as_executable(vmo, ZX_HANDLE_INVALID, &vmo);
+            }
+            st = g_zx_vmar_map(m->prog_vmar, p, rel_off, vmo, 0, seg_sz, &act);
+            g_zx_handle_close(vmo);
+            if (st != ZX_OK) return st;
+        }
+    }
+    return ZX_OK;
+}
+
+static bool dyn_lookup_sym(const dyn_mod_t* mods, size_t nmods, const char* name,
+                           int skip_idx, uint64_t* out_addr, const void** out_src_ptr) {
+    for (size_t mi = 0; mi < nmods; ++mi) {
+        if ((int)mi == skip_idx) continue;
+        const dyn_mod_t* m = &mods[mi];
+        if (!m->symtab || !m->strtab) continue;
+        for (uint32_t s = 1; s < m->sym_count; ++s) {
+            const Elf64_Sym* sym = &m->symtab[s];
+            if (sym->st_shndx == 0) continue;
+            uint8_t bind = (uint8_t)(sym->st_info >> 4);
+            if (bind != 1 /* STB_GLOBAL */ && bind != 2 /* STB_WEAK */) continue;
+            if (sym->st_name >= m->strsz) continue;
+            if (iris_strcmp(m->strtab + sym->st_name, name) == 0) {
+                if (out_addr) *out_addr = m->load_bias + sym->st_value;
+                if (out_src_ptr) {
+                    *out_src_ptr = NULL;
+                    uint64_t target_va = m->load_bias + sym->st_value;
+                    for (size_t wi = 0; wi < m->w_count; ++wi) {
+                        if (target_va >= m->w_map_va[wi] && target_va < m->w_map_va[wi] + m->w_size[wi]) {
+                            *out_src_ptr = m->w_local[wi] + (target_va - m->w_map_va[wi]);
+                            break;
+                        }
+                    }
+                    if (!*out_src_ptr && !m->is_vdso) {
+                        const Elf64_Ehdr* eh = (const Elf64_Ehdr*)m->file_data;
+                        const Elf64_Phdr* ph = (const Elf64_Phdr*)(m->file_data + eh->e_phoff);
+                        *out_src_ptr = elf_va_to_ptr(m->file_data, m->file_size, ph, eh->e_phnum, sym->st_value);
+                    }
+                }
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+static uint8_t* dyn_wptr(dyn_mod_t* m, uint64_t vaddr_no_bias) {
+    uint64_t va = m->load_bias + vaddr_no_bias;
+    for (size_t wi = 0; wi < m->w_count; ++wi) {
+        if (va >= m->w_map_va[wi] && va + 8u <= m->w_map_va[wi] + m->w_size[wi]) {
+            return m->w_local[wi] + (va - m->w_map_va[wi]);
+        }
+    }
+    return NULL;
+}
+
+static zx_status_t dyn_apply_rela_table(dyn_mod_t* mods, size_t nmods, size_t mi,
+                                        const Elf64_Rela* tab, size_t count) {
+    dyn_mod_t* m = &mods[mi];
+    for (size_t i = 0; i < count; ++i) {
+        uint32_t type = (uint32_t)(tab[i].r_info & 0xFFFFFFFFu);
+        uint32_t symi = (uint32_t)(tab[i].r_info >> 32);
+        uint8_t* dst  = dyn_wptr(m, tab[i].r_offset);
+        if (!dst) continue;
+
+#if defined(__x86_64__)
+        if (type == 8 /* R_X86_64_RELATIVE */) {
+            *(uint64_t*)dst = (uint64_t)((int64_t)m->load_bias + tab[i].r_addend);
+            continue;
+        }
+        bool is_sym_val = (type == 6 /* GLOB_DAT */ || type == 7 /* JUMP_SLOT */ || type == 1 /* R_X86_64_64 */);
+        bool is_copy    = (type == 5 /* R_X86_64_COPY */);
+        bool add_addend = (type == 1);
+#elif defined(__aarch64__)
+        if (type == 1027 /* R_AARCH64_RELATIVE */) {
+            *(uint64_t*)dst = (uint64_t)((int64_t)m->load_bias + tab[i].r_addend);
+            continue;
+        }
+        bool is_sym_val = (type == 1025 /* GLOB_DAT */ || type == 1026 /* JUMP_SLOT */ || type == 257 /* ABS64 */);
+        bool is_copy    = (type == 1024 /* R_AARCH64_COPY */);
+        bool add_addend = (type == 257);
+#else
+        bool is_sym_val = false, is_copy = false, add_addend = false;
+#endif
+        if (is_sym_val || is_copy) {
+            if (!m->symtab || !m->strtab || symi >= m->sym_count) return ZX_ERR_INVALID_ARGS;
+            const Elf64_Sym* sym = &m->symtab[symi];
+            const char* sname = (sym->st_name < m->strsz) ? (m->strtab + sym->st_name) : "";
+            uint8_t bind = (uint8_t)(sym->st_info >> 4);
+            uint64_t addr = 0;
+            const void* src_ptr = NULL;
+            bool found = dyn_lookup_sym(mods, nmods, sname, is_copy ? (int)mi : -1, &addr, &src_ptr);
+            if (!found) {
+                if (bind == 2 /* STB_WEAK */) {
+                    if (is_sym_val) *(uint64_t*)dst = 0;
+                    continue;
+                }
+                log_status(STATUS_FAIL, "init", "Dynamic loader: unresolved symbol '%s' in %s.", sname, m->soname);
+                return ZX_ERR_NOT_FOUND;
+            }
+            if (is_copy) {
+                if (src_ptr && sym->st_size > 0) iris_memcpy(dst, src_ptr, sym->st_size);
+            } else {
+                *(uint64_t*)dst = add_addend ? (uint64_t)((int64_t)addr + tab[i].r_addend) : addr;
+            }
+        }
+    }
+    return ZX_OK;
+}
+
+static void dyn_cleanup_mods(dyn_mod_t* mods, size_t nmods, bool map_to_child) {
+    for (size_t mi = 0; mi < nmods; ++mi) {
+        dyn_mod_t* m = &mods[mi];
+        if (m->is_vdso) continue;
+        for (size_t wi = 0; wi < m->w_count; ++wi) {
+            if (m->w_local[wi] && g_zx_vmar_unmap) {
+                g_zx_vmar_unmap(g_vmar_root_self, (zx_vaddr_t)m->w_local[wi], m->w_size[wi]);
+            }
+            if (map_to_child && m->w_vmo[wi] != ZX_HANDLE_INVALID) {
+                zx_vm_option_t p = ZX_VM_SPECIFIC | ZX_VM_PERM_READ | ZX_VM_PERM_WRITE;
+                zx_vaddr_t act = 0;
+                g_zx_vmar_map(m->prog_vmar, p, m->w_rel_off[wi], m->w_vmo[wi], 0, m->w_size[wi], &act);
+            }
+            if (m->w_vmo[wi] != ZX_HANDLE_INVALID) g_zx_handle_close(m->w_vmo[wi]);
+        }
+        if (m->e_type == 3 && m->prog_vmar != ZX_HANDLE_INVALID) {
+            g_zx_handle_close(m->prog_vmar);
+        }
+        if (m->owns_file_vmo) {
+            uint64_t vsz = (m->file_size + PAGE_SIZE - 1u) & PAGE_MASK;
+            if (m->file_data && g_zx_vmar_unmap) g_zx_vmar_unmap(g_vmar_root_self, (zx_vaddr_t)m->file_data, vsz);
+            if (m->file_vmo != ZX_HANDLE_INVALID) g_zx_handle_close(m->file_vmo);
+        }
+    }
+}
+
+static zx_status_t spawn_process_from_elf_ex(zx_handle_t job, zx_handle_t fs_ch, const char* name,
+                                             const uint8_t* elf, size_t elf_len, zx_handle_t elf_vmo,
+                                             int argc, const char* argv[],
+                                             const spawn_handle_t* extra, size_t num_extra,
+                                             zx_handle_t* out_proc) {
     if (!name || !out_proc) {
         close_spawn_handles(extra, num_extra);
         return ZX_ERR_INVALID_ARGS;
@@ -484,6 +833,132 @@ static zx_status_t spawn_process_from_elf(zx_handle_t job, const char* name, con
         return st;
     }
 
+    /* Map vDSO VMO into child first so dynamic relocations can resolve libzircon.so */
+    const Elf64_Ehdr* v_eh = (const Elf64_Ehdr*)g_vdso_base_self;
+    const Elf64_Phdr* v_ph = (const Elf64_Phdr*)((const uint8_t*)g_vdso_base_self + v_eh->e_phoff);
+    uint64_t v_min = UINT64_MAX, v_max = 0;
+    for (uint16_t j = 0; j < v_eh->e_phnum; j++) {
+        if (v_ph[j].p_type == 1) {
+            uint64_t s = v_ph[j].p_vaddr & PAGE_MASK;
+            uint64_t e = (v_ph[j].p_vaddr + v_ph[j].p_memsz + PAGE_SIZE - 1ULL) & PAGE_MASK;
+            if (s < v_min) v_min = s; if (e > v_max) v_max = e;
+        }
+    }
+    zx_handle_t vdso_sub = ZX_HANDLE_INVALID; zx_vaddr_t vdso_base = 0;
+    g_zx_vmar_allocate(vmar, ZX_VM_CAN_MAP_READ | ZX_VM_CAN_MAP_EXECUTE | ZX_VM_CAN_MAP_SPECIFIC, 0, v_max - v_min, &vdso_sub, &vdso_base);
+    for (uint16_t j = 0; j < v_eh->e_phnum; j++) {
+        if (v_ph[j].p_type != 1) continue;
+        zx_vm_option_t p = ZX_VM_SPECIFIC | ZX_VM_PERM_READ | ((v_ph[j].p_flags & 1) ? ZX_VM_PERM_EXECUTE : 0);
+        zx_vaddr_t a = 0;
+        g_zx_vmar_map(vdso_sub, p, (v_ph[j].p_vaddr & PAGE_MASK) - v_min, g_vdso_vmo, v_ph[j].p_offset & PAGE_MASK, (v_ph[j].p_memsz + PAGE_SIZE - 1ULL) & PAGE_MASK, &a);
+    }
+    g_zx_handle_close(vdso_sub);
+
+    uint64_t load_bias = 0;
+    if (fs_ch != ZX_HANDLE_INVALID && elf_has_dt_needed(elf, elf_len)) {
+        dyn_mod_t mods[DYN_MAX_MODS];
+        iris_memset(mods, 0, sizeof(mods));
+        size_t nmods = 0;
+
+        /* mods[0] = main executable */
+        {
+            dyn_mod_t* m0 = &mods[nmods++];
+            size_t nl = iris_strlen(name);
+            if (nl >= sizeof(m0->soname)) nl = sizeof(m0->soname) - 1;
+            iris_memcpy(m0->soname, name, nl);
+            m0->file_data = elf;
+            m0->file_size = elf_len;
+            m0->file_vmo  = elf_vmo;
+            dyn_parse_dynamic(m0);
+            st = dyn_map_module(vmar, m0);
+            if (st != ZX_OK) {
+                dyn_cleanup_mods(mods, nmods, false);
+                g_zx_handle_close(vmar); g_zx_handle_close(thrd); g_zx_handle_close(proc);
+                close_spawn_handles(extra, num_extra);
+                return st;
+            }
+            load_bias = m0->load_bias;
+        }
+
+        /* mods[1] = vDSO (libzircon.so) */
+        {
+            dyn_mod_t* mv = &mods[nmods++];
+            iris_memcpy(mv->soname, "libzircon.so", 13);
+            mv->file_data = (const uint8_t*)g_vdso_base_self;
+            mv->file_size = (size_t)(v_max - v_min);
+            mv->is_vdso   = true;
+            mv->load_bias = vdso_base;
+            dyn_parse_dynamic(mv);
+        }
+
+        /* BFS load transitive DT_NEEDED shared libraries from /System/Libraries/ */
+        for (size_t q = 0; q < nmods; ++q) {
+            const dyn_mod_t* cur = &mods[q];
+            if (cur->is_vdso || !cur->dyn || !cur->strtab) continue;
+            for (const Elf64_Dyn* d = cur->dyn; d->d_tag != 0; ++d) {
+                if (d->d_tag != 1 /* DT_NEEDED */) continue;
+                if (d->d_un.d_val >= cur->strsz) continue;
+                const char* needed = cur->strtab + d->d_un.d_val;
+                bool already = false;
+                for (size_t k = 0; k < nmods; ++k) {
+                    if (iris_strcmp(mods[k].soname, needed) == 0) { already = true; break; }
+                }
+                if (already) continue;
+                if (nmods >= DYN_MAX_MODS) { st = ZX_ERR_NO_RESOURCES; goto dyn_fail; }
+
+                char lib_path[128];
+                const char* prefix = "/System/Libraries/";
+                size_t pl = iris_strlen(prefix);
+                size_t sl = iris_strlen(needed);
+                if (pl + sl >= sizeof(lib_path)) { st = ZX_ERR_INVALID_ARGS; goto dyn_fail; }
+                iris_memcpy(lib_path, prefix, pl);
+                iris_memcpy(lib_path + pl, needed, sl + 1);
+
+                zx_handle_t lvmo = ZX_HANDLE_INVALID;
+                uint64_t lsz = 0;
+                const uint8_t* ldata = NULL;
+                st = vfs_read_file_to_vmo(fs_ch, lib_path, &lvmo, &lsz, &ldata);
+                if (st != ZX_OK) {
+                    log_status(STATUS_FAIL, "init", "Dynamic loader: failed to load %s (status=%d).", lib_path, st);
+                    goto dyn_fail;
+                }
+
+                dyn_mod_t* ml = &mods[nmods++];
+                size_t snl = sl < sizeof(ml->soname) - 1 ? sl : sizeof(ml->soname) - 1;
+                iris_memcpy(ml->soname, needed, snl);
+                ml->file_data     = ldata;
+                ml->file_size     = (size_t)lsz;
+                ml->file_vmo      = lvmo;
+                ml->owns_file_vmo = true;
+                dyn_parse_dynamic(ml);
+                st = dyn_map_module(vmar, ml);
+                if (st != ZX_OK) goto dyn_fail;
+            }
+        }
+
+        /* Apply relocations across executable and all loaded shared libraries */
+        for (size_t mi = 0; mi < nmods; ++mi) {
+            if (mods[mi].is_vdso) continue;
+            if (mods[mi].rela && mods[mi].rela_count > 0) {
+                st = dyn_apply_rela_table(mods, nmods, mi, mods[mi].rela, mods[mi].rela_count);
+                if (st != ZX_OK) goto dyn_fail;
+            }
+            if (mods[mi].jmprel && mods[mi].jmprel_count > 0) {
+                st = dyn_apply_rela_table(mods, nmods, mi, mods[mi].jmprel, mods[mi].jmprel_count);
+                if (st != ZX_OK) goto dyn_fail;
+            }
+        }
+
+        dyn_cleanup_mods(mods, nmods, true);
+        goto elf_mapped;
+
+    dyn_fail:
+        dyn_cleanup_mods(mods, nmods, false);
+        g_zx_handle_close(vmar); g_zx_handle_close(thrd); g_zx_handle_close(proc);
+        close_spawn_handles(extra, num_extra);
+        return st;
+    }
+
     uint64_t min_va = UINT64_MAX, max_va = 0;
     for (uint16_t i = 0; i < eh->e_phnum; i++) {
         if (ph[i].p_type == 1 /* PT_LOAD */) {
@@ -495,7 +970,6 @@ static zx_status_t spawn_process_from_elf(zx_handle_t job, const char* name, con
     }
 
     zx_handle_t prog_vmar = vmar;
-    uint64_t load_bias = 0;
     if (eh->e_type == 3 /* ET_DYN (PIE) */) {
         zx_vaddr_t base = 0;
         g_zx_vmar_allocate(vmar, ZX_VM_CAN_MAP_READ | ZX_VM_CAN_MAP_WRITE | ZX_VM_CAN_MAP_EXECUTE | ZX_VM_CAN_MAP_SPECIFIC,
@@ -526,26 +1000,7 @@ static zx_status_t spawn_process_from_elf(zx_handle_t job, const char* name, con
     }
     if (eh->e_type == 3) g_zx_handle_close(prog_vmar);
 
-    /* Map vDSO VMO into child */
-    const Elf64_Ehdr* v_eh = (const Elf64_Ehdr*)g_vdso_base_self;
-    const Elf64_Phdr* v_ph = (const Elf64_Phdr*)((const uint8_t*)g_vdso_base_self + v_eh->e_phoff);
-    uint64_t v_min = UINT64_MAX, v_max = 0;
-    for (uint16_t j = 0; j < v_eh->e_phnum; j++) {
-        if (v_ph[j].p_type == 1) {
-            uint64_t s = v_ph[j].p_vaddr & PAGE_MASK;
-            uint64_t e = (v_ph[j].p_vaddr + v_ph[j].p_memsz + PAGE_SIZE - 1ULL) & PAGE_MASK;
-            if (s < v_min) v_min = s; if (e > v_max) v_max = e;
-        }
-    }
-    zx_handle_t vdso_sub = ZX_HANDLE_INVALID; zx_vaddr_t vdso_base = 0;
-    g_zx_vmar_allocate(vmar, ZX_VM_CAN_MAP_READ | ZX_VM_CAN_MAP_EXECUTE | ZX_VM_CAN_MAP_SPECIFIC, 0, v_max - v_min, &vdso_sub, &vdso_base);
-    for (uint16_t j = 0; j < v_eh->e_phnum; j++) {
-        if (v_ph[j].p_type != 1) continue;
-        zx_vm_option_t p = ZX_VM_SPECIFIC | ZX_VM_PERM_READ | ((v_ph[j].p_flags & 1) ? ZX_VM_PERM_EXECUTE : 0);
-        zx_vaddr_t a = 0;
-        g_zx_vmar_map(vdso_sub, p, (v_ph[j].p_vaddr & PAGE_MASK) - v_min, g_vdso_vmo, v_ph[j].p_offset & PAGE_MASK, (v_ph[j].p_memsz + PAGE_SIZE - 1ULL) & PAGE_MASK, &a);
-    }
-    g_zx_handle_close(vdso_sub);
+elf_mapped: ;
 
     /* Stack allocation (256 KB) */
     size_t stk_sz = 256u * 1024u;
@@ -654,6 +1109,14 @@ static zx_status_t spawn_process_from_elf(zx_handle_t job, const char* name, con
         g_zx_handle_close(proc);
     }
     return st;
+}
+
+static zx_status_t spawn_process_from_elf(zx_handle_t job, const char* name, const uint8_t* elf, size_t elf_len,
+                                          int argc, const char* argv[],
+                                          const spawn_handle_t* extra, size_t num_extra,
+                                          zx_handle_t* out_proc) {
+    return spawn_process_from_elf_ex(job, ZX_HANDLE_INVALID, name, elf, elf_len, ZX_HANDLE_INVALID,
+                                     argc, argv, extra, num_extra, out_proc);
 }
 
 static zx_koid_t get_handle_koid(zx_handle_t h) {
@@ -1031,7 +1494,7 @@ static zx_status_t spawn_vfs_binary(zx_handle_t job, zx_handle_t fs_ch, const ch
     }
 
     zx_handle_t p = ZX_HANDLE_INVALID;
-    st = spawn_process_from_elf(job, name, data, (size_t)sz, argc, argv, extra, num_extra, &p);
+    st = spawn_process_from_elf_ex(job, fs_ch, name, data, (size_t)sz, vmo, argc, argv, extra, num_extra, &p);
 
     uint64_t vmo_sz = (sz + PAGE_SIZE - 1u) & PAGE_MASK;
     if (g_zx_vmar_unmap) g_zx_vmar_unmap(g_vmar_root_self, (zx_vaddr_t)data, vmo_sz);

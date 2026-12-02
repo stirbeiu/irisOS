@@ -961,6 +961,11 @@ set_target_properties(wayland_server_static PROPERTIES
     ARCHIVE_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/lib"
 )
 
+add_library(wayland_memops_obj OBJECT
+    "${IRIS_ROOT}/sdk/libwayland/src/wayland-memops.c"
+)
+target_compile_options(wayland_memops_obj PRIVATE -fPIC -O2 -fno-builtin -Wall -Wextra)
+
 add_custom_command(
     OUTPUT "${CMAKE_BINARY_DIR}/lib/libwayland-client.so"
     COMMAND ${CMAKE_COMMAND} -E make_directory "${CMAKE_BINARY_DIR}/lib" "${SYSROOT_LIB_DIR}"
@@ -972,6 +977,7 @@ add_custom_command(
         "-Wl,-soname,libwayland-client.so"
         "-Wl,--allow-shlib-undefined"
         $<TARGET_OBJECTS:wayland_client_static>
+        $<TARGET_OBJECTS:wayland_memops_obj>
         "-L${CMAKE_BINARY_DIR}/lib"
         "-Wl,-Bdynamic"
         "-lzircon"
@@ -983,7 +989,7 @@ add_custom_command(
     COMMAND ${CMAKE_COMMAND} -E copy_if_different
         "${CMAKE_BINARY_DIR}/lib/libwayland-client.so"
         "${SYSROOT_LIB_DIR}/libwayland-client.so"
-    DEPENDS wayland_client_static zircon_shared compiler_rt_target
+    DEPENDS wayland_client_static wayland_memops_obj zircon_shared compiler_rt_target
     COMMENT "Linking dynamic shared library (libwayland-client.so) and installing into sysroot"
     COMMAND_EXPAND_LISTS
     VERBATIM
@@ -991,10 +997,13 @@ add_custom_command(
 add_custom_target(wayland_client_shared ALL DEPENDS "${CMAKE_BINARY_DIR}/lib/libwayland-client.so")
 
 function(iris_add_userland_executable TARGET_NAME)
-    cmake_parse_arguments(USERLAND "" "" "SOURCES;LIBRARIES;INCLUDES;DEFINITIONS;OPTIONS" ${ARGN})
+    cmake_parse_arguments(USERLAND "" "" "SOURCES;LIBRARIES;SHARED_LIBS;INCLUDES;DEFINITIONS;OPTIONS" ${ARGN})
 
     add_executable(${TARGET_NAME} ${USERLAND_SOURCES})
     add_dependencies(${TARGET_NAME} mlibc_target)
+    if (USERLAND_SHARED_LIBS)
+        add_dependencies(${TARGET_NAME} ui_shared wayland_client_shared freetype_shared pixman_shared)
+    endif()
 
     target_link_libraries(${TARGET_NAME} PRIVATE iris_userland_common)
 
@@ -1009,13 +1018,34 @@ function(iris_add_userland_executable TARGET_NAME)
         "${CRTI_OBJ}"
     )
 
-    target_link_libraries(${TARGET_NAME} PRIVATE
-        ${USERLAND_LIBRARIES}
-        mlibc
-        iris_static
-        compiler_rt_builtins
-        "${CRTN_OBJ}"
-    )
+    if (USERLAND_SHARED_LIBS)
+        target_link_options(${TARGET_NAME} PRIVATE
+            -Wl,--export-dynamic
+            -Wl,--allow-shlib-undefined
+            "-L${CMAKE_BINARY_DIR}/lib"
+        )
+        set(_dyn_flags "-Wl,-Bdynamic")
+        foreach(_slib IN LISTS USERLAND_SHARED_LIBS)
+            list(APPEND _dyn_flags "-l${_slib}")
+        endforeach()
+        list(APPEND _dyn_flags "-Wl,-Bstatic")
+        target_link_libraries(${TARGET_NAME} PRIVATE
+            ${_dyn_flags}
+            ${USERLAND_LIBRARIES}
+            mlibc
+            iris_static
+            compiler_rt_builtins
+            "${CRTN_OBJ}"
+        )
+    else()
+        target_link_libraries(${TARGET_NAME} PRIVATE
+            ${USERLAND_LIBRARIES}
+            mlibc
+            iris_static
+            compiler_rt_builtins
+            "${CRTN_OBJ}"
+        )
+    endif()
 
     if (USERLAND_INCLUDES)
         target_include_directories(${TARGET_NAME} SYSTEM PRIVATE ${USERLAND_INCLUDES})
@@ -1066,10 +1096,10 @@ iris_add_userland_executable(crashme
     SOURCES "${IRIS_ROOT}/apps/sysutils/crashme/main.c"
 )
 
-# 1d. Graphical Terminal Emulator Application (Pure Wayland)
+# 1d. Graphical Terminal Emulator Application (Pure Wayland, Dynamically Linked)
 iris_add_userland_executable(terminal
     SOURCES "${IRIS_ROOT}/apps/terminal/main.c"
-    LIBRARIES wayland_client_static pixman freetype
+    SHARED_LIBS wayland-client pixman-1 freetype
     INCLUDES
         "${IRIS_ROOT}/sdk/libwayland/include"
         "${IRIS_ROOT}/sdk/libui/include"
@@ -1223,7 +1253,7 @@ iris_add_userland_executable(iris_compositor
 iris_add_userland_executable(shell
     SOURCES
         "${IRIS_ROOT}/apps/shell/main.c"
-    LIBRARIES wayland_client_static pixman freetype
+    SHARED_LIBS wayland-client pixman-1 freetype
     INCLUDES
         "${IRIS_ROOT}/sdk/libwayland/include"
         "${IRIS_ROOT}/sdk/libui/include"
@@ -1233,7 +1263,7 @@ iris_add_userland_executable(shell
 iris_add_userland_executable(files
     SOURCES
         "${IRIS_ROOT}/apps/files/main.c"
-    LIBRARIES ui_static wayland_client_static pixman freetype
+    SHARED_LIBS ui wayland-client pixman-1 freetype
     INCLUDES
         "${IRIS_ROOT}/sdk/libui/include"
         "${IRIS_ROOT}/sdk/libwayland/include"
@@ -1243,7 +1273,7 @@ iris_add_userland_executable(files
 iris_add_userland_executable(sysmon
     SOURCES
         "${IRIS_ROOT}/apps/sysmon/main.c"
-    LIBRARIES ui_static wayland_client_static pixman freetype
+    SHARED_LIBS ui wayland-client pixman-1 freetype
     INCLUDES
         "${IRIS_ROOT}/sdk/libui/include"
         "${IRIS_ROOT}/sdk/libwayland/include"
@@ -1253,7 +1283,7 @@ iris_add_userland_executable(sysmon
 iris_add_userland_executable(settings
     SOURCES
         "${IRIS_ROOT}/apps/settings/main.c"
-    LIBRARIES ui_static wayland_client_static pixman freetype
+    SHARED_LIBS ui wayland-client pixman-1 freetype
     INCLUDES
         "${IRIS_ROOT}/sdk/libui/include"
         "${IRIS_ROOT}/sdk/libwayland/include"

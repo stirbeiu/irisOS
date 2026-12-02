@@ -58,6 +58,59 @@ static zx_handle_t g_term_pty_ch = ZX_HANDLE_INVALID;
 static bool        g_term_got_key = false;
 
 static void term_reset_grid(bool show_banner);
+static bool render_terminal_surface(iris_window_t* win, bool force_full);
+static void term_resize_grid(int new_cols, int new_rows);
+
+static bool g_term_running = true;
+static bool g_term_force_full = false;
+
+static void on_term_wl_close(void* user, uint32_t tid) {
+    (void)user; (void)tid;
+    g_term_running = false;
+}
+
+static void on_term_wl_configure(void* user, uint32_t sid, uint32_t serial, uint32_t w, uint32_t h) {
+    (void)sid; (void)serial;
+    iris_window_t* win = (iris_window_t*)user;
+    if (!win || w < 200u || h < 120u) return;
+    if (w == win->width && h == win->height) return;
+
+    uint32_t new_stride = w * 4u;
+    uint32_t new_size   = new_stride * h;
+    static uint32_t s_rseq = 100u;
+    char shm_name[64];
+    snprintf(shm_name, sizeof(shm_name), "/term-wl-%u", ++s_rseq);
+    int new_fd = shm_open(shm_name, O_RDWR | O_CREAT, 0600);
+    if (new_fd < 0 || ftruncate(new_fd, (off_t)new_size) != 0) {
+        if (new_fd >= 0) close(new_fd);
+        return;
+    }
+    void* new_mem = mmap(NULL, new_size, PROT_READ | PROT_WRITE, MAP_SHARED, new_fd, 0);
+    if (new_mem == MAP_FAILED) {
+        close(new_fd);
+        return;
+    }
+
+    if (win->buf_id)  wl_buffer_destroy(win->dpy, win->buf_id);
+    if (win->pool_id) wl_shm_pool_destroy(win->dpy, win->pool_id);
+    if (win->pixels && win->size > 0) munmap(win->pixels, win->size);
+    if (win->shm_fd >= 0) close(win->shm_fd);
+
+    win->shm_fd  = new_fd;
+    win->pixels  = (uint32_t*)new_mem;
+    win->width   = w;
+    win->height  = h;
+    win->stride  = new_stride;
+    win->size    = new_size;
+    win->pool_id = wl_shm_create_pool(win->dpy, win->shm_id, win->shm_fd, win->size);
+    win->buf_id  = wl_shm_pool_create_buffer(win->dpy, win->pool_id, 0, win->width, win->height,
+                                             win->stride, WL_SHM_FORMAT_ARGB8888);
+
+    int new_cols = ((int)w - 2 * 16) / 8;
+    int new_rows = ((int)h - 2 * 12) / 18;
+    term_resize_grid(new_cols, new_rows);
+    g_term_force_full = true;
+}
 
 static void on_term_wl_key(void* user, uint32_t sid, uint32_t key, uint32_t state) {
     (void)user; (void)sid;
@@ -87,7 +140,9 @@ static iris_window_t* term_wl_window_create(const char* title, uint32_t width, u
 
     wl_client_callbacks_t cb;
     memset(&cb, 0, sizeof(cb));
-    cb.on_keyboard_key = on_term_wl_key;
+    cb.on_keyboard_key      = on_term_wl_key;
+    cb.on_surface_configure = on_term_wl_configure;
+    cb.on_toplevel_close    = on_term_wl_close;
     wl_display_set_callbacks(win->dpy, &cb, win);
 
     win->comp_id = wl_display_bind_global(win->dpy, WL_GLOBAL_COMPOSITOR);
@@ -115,6 +170,8 @@ static iris_window_t* term_wl_window_create(const char* title, uint32_t width, u
     win->pixels      = (uint32_t*)mem;
     win->surface_id  = wl_compositor_create_surface(win->dpy, win->comp_id);
     win->toplevel_id = xdg_wm_base_create_toplevel(win->dpy, win->xdg_id, win->surface_id, title);
+    xdg_toplevel_set_caps(win->dpy, win->xdg_id, win->surface_id, WL_WIN_CAP_ALL);
+    wl_surface_set_cursor(win->dpy, win->surface_id, WL_CURSOR_IBEAM);
     win->pool_id     = wl_shm_create_pool(win->dpy, win->shm_id, win->shm_fd, win->size);
     win->buf_id      = wl_shm_pool_create_buffer(win->dpy, win->pool_id, 0, win->width, win->height,
                                                  win->stride, WL_SHM_FORMAT_ARGB8888);
@@ -150,8 +207,12 @@ static void term_wl_window_destroy(iris_window_t* win) {
 #define TERM_PAD_Y            12
 #define TERM_CELL_W           8
 #define TERM_CELL_H           18
-#define TERM_COLS             68
-#define TERM_ROWS             18
+#define TERM_MAX_COLS         240
+#define TERM_MAX_ROWS         96
+static int g_term_cols = 68;
+static int g_term_rows = 18;
+#define TERM_COLS             g_term_cols
+#define TERM_ROWS             g_term_rows
 #define TERM_FONT_PX          13u
 
 /* Premultiplied ARGB8888 colors */
@@ -420,8 +481,8 @@ typedef enum vt_state {
     VT_STATE_OSC
 } vt_state_t;
 
-static term_cell_t g_grid[TERM_ROWS][TERM_COLS];
-static bool        g_row_dirty[TERM_ROWS];
+static term_cell_t g_grid[TERM_MAX_ROWS][TERM_MAX_COLS];
+static bool        g_row_dirty[TERM_MAX_ROWS];
 static int         g_cur_row      = 3;
 static int         g_cur_col      = 0;
 static uint32_t    g_cur_fg       = TERM_FG_DEFAULT;
@@ -444,6 +505,53 @@ static void mark_all_rows_dirty(void) {
     for (int r = 0; r < TERM_ROWS; ++r) {
         g_row_dirty[r] = true;
     }
+}
+
+static void term_resize_grid(int new_cols, int new_rows) {
+    if (new_cols < 20) new_cols = 20;
+    if (new_cols > TERM_MAX_COLS) new_cols = TERM_MAX_COLS;
+    if (new_rows < 6) new_rows = 6;
+    if (new_rows > TERM_MAX_ROWS) new_rows = TERM_MAX_ROWS;
+
+    int old_cols = g_term_cols;
+    int old_rows = g_term_rows;
+    if (new_cols == old_cols && new_rows == old_rows) return;
+
+    /* If shrinking height and cursor would fall below viewport, scroll content up */
+    if (g_cur_row >= new_rows) {
+        int shift = g_cur_row - (new_rows - 1);
+        for (int r = 0; r < old_rows - shift; ++r) {
+            memcpy(g_grid[r], g_grid[r + shift], sizeof(g_grid[r]));
+        }
+        for (int r = old_rows - shift; r < old_rows; ++r) {
+            for (int c = 0; c < TERM_MAX_COLS; ++c) clear_cell(&g_grid[r][c]);
+        }
+        g_cur_row = new_rows - 1;
+    }
+
+    /* Clear newly exposed columns and rows */
+    if (new_cols > old_cols) {
+        for (int r = 0; r < old_rows; ++r) {
+            for (int c = old_cols; c < new_cols; ++c) clear_cell(&g_grid[r][c]);
+        }
+    }
+    if (new_rows > old_rows) {
+        for (int r = old_rows; r < new_rows; ++r) {
+            for (int c = 0; c < new_cols; ++c) clear_cell(&g_grid[r][c]);
+        }
+    }
+
+    g_term_cols = new_cols;
+    g_term_rows = new_rows;
+    if (g_cur_col >= g_term_cols) g_cur_col = g_term_cols - 1;
+    if (g_cur_row >= g_term_rows) g_cur_row = g_term_rows - 1;
+
+    char env_buf[16];
+    snprintf(env_buf, sizeof(env_buf), "%d", g_term_cols);
+    setenv("COLUMNS", env_buf, 1);
+    snprintf(env_buf, sizeof(env_buf), "%d", g_term_rows);
+    setenv("LINES", env_buf, 1);
+    mark_all_rows_dirty();
 }
 
 static void term_reset_grid(bool show_banner) {
@@ -931,7 +1039,7 @@ static bool render_terminal_surface(iris_window_t* win, bool force_full) {
         int32_t base_x = TERM_PAD_X;
 
         if (prompt_end > 0) {
-            char prefix_buf[TERM_COLS + 1];
+            char prefix_buf[TERM_MAX_COLS + 1];
             for (int c = 0; c < prompt_end; ++c) {
                 prefix_buf[c] = g_grid[r][c].ch;
             }
@@ -1183,17 +1291,17 @@ int main(int argc, char** argv) {
     pfd.fd     = wl_display_get_fd(win->dpy);
     pfd.events = POLLIN;
 
-    bool running = true;
-    while (running) {
+    g_term_running = true;
+    while (g_term_running) {
         bool did_work = false;
         g_term_got_key = false;
 
-        /* 1. Drain Wayland keyboard events (non-blocking) */
+        /* 1. Drain Wayland keyboard/configure/close events (non-blocking) */
         if (wl_display_dispatch_nonblock(win->dpy) < 0) {
-            running = false;
+            g_term_running = false;
             break;
         }
-        if (g_term_got_key) did_work = true;
+        if (g_term_got_key || g_term_force_full) did_work = true;
 
         /* 2. Drain any PTY output produced by Toybox `sh` or child commands */
         if (pty_ch != ZX_HANDLE_INVALID) {
@@ -1211,8 +1319,10 @@ int main(int argc, char** argv) {
             }
         }
 
-        /* 3. Re-render any dirty rows and commit to Wayland */
-        if (render_terminal_surface(win, false)) {
+        /* 3. Re-render any dirty rows (or full frame after resize) and commit to Wayland */
+        bool do_full = g_term_force_full;
+        g_term_force_full = false;
+        if (render_terminal_surface(win, do_full)) {
             did_work = true;
         }
 
@@ -1229,7 +1339,7 @@ int main(int argc, char** argv) {
             pfd.revents = 0;
             int rc = poll(&pfd, 1, 8);
             if (rc < 0 || (rc > 0 && (pfd.revents & POLLHUP))) {
-                running = false;
+                g_term_running = false;
             }
         }
     }
