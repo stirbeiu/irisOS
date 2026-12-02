@@ -441,7 +441,26 @@ extern "C" [[noreturn]] void __iris_start(void* start_arg, void* vdso_base, int 
     if (&entryStack) {
         entryStack = exec_stack;
     }
-    if (__dlapi_enter) {
+    bool dyn_loaded = false;
+    if (reinterpret_cast<uintptr_t>(_DYNAMIC) != 0) {
+        for (const Elf64_Dyn* d = _DYNAMIC; d->d_tag != DT_NULL; ++d) {
+            if (d->d_tag == DT_NEEDED) {
+                dyn_loaded = true;
+                break;
+            }
+        }
+    }
+    if (dyn_loaded) {
+        /* init already mapped and relocated this executable and all DT_NEEDED shared libraries.
+         * Initialize the main thread TCB directly so mlibc's static-PIE rtld does not re-link. */
+        static Tcb main_tcb{};
+        main_tcb.selfPointer = &main_tcb;
+        main_tcb.tid = 1;
+        mlibc::sys_tcb_set(&main_tcb);
+#if defined(MLIBC_STATIC_BUILD) && MLIBC_STATIC_BUILD
+        mlibc::tcb_available_flag = true;
+#endif
+    } else if (__dlapi_enter) {
         __dlapi_enter(exec_stack);
     }
 
