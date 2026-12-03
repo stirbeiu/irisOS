@@ -2,7 +2,7 @@
  * irisOS - Modern 64-bit Microkernel Operating System
  *
  * File: servers/displayd/include/compositor.h
- * Purpose: Shared definitions, structures, and function declarations for iris_compositor.
+ * Purpose: Shared definitions, structures, and function declarations for displayd.
  *
  * Licensing: MIT License. Permissive Zone 1 / Ring 3 system server.
  */
@@ -45,36 +45,28 @@
 #define COMP_PAGE_SIZE          4096ULL
 #define COMP_PAGE_MASK          (~(COMP_PAGE_SIZE - 1ULL))
 #define MAX_INPUT_DEVS          4
-#define WIN_KEY_FIFO_MAX        256
 #define CURSOR_SPRITE_W         24
 #define CURSOR_SPRITE_H         24
 #define CURSOR_HOTSPOT_X        2
 #define CURSOR_HOTSPOT_Y        2
 
-/* Window frame & taskbar constants */
-#define IRIS_WIN_BORDER_PX      1
-#define IRIS_WIN_TITLEBAR_H     30
+/* Window frame & taskbar constants (single source of truth from <ui/theme.h>) */
+#define IRIS_WIN_BORDER_PX      ((int32_t)UI_BORDER_PX)
+#define IRIS_WIN_TITLEBAR_H     ((int32_t)UI_TITLEBAR_H)
 #define IRIS_TOPBAR_H           0
-#define IRIS_TASKBAR_H          46
+#define IRIS_TASKBAR_H          ((int32_t)UI_TASKBAR_H)
 
 /* Wallpaper & Brand Asset Paths */
 #define WALLPAPER_PATH            "/System/Resources/wallpaper.png"
 #define EYE_LIGHT_SVG_PATH        "/System/Resources/eye_light.svg"
 #define EYE_DARK_SVG_PATH         "/System/Resources/eye_dark.svg"
 
-/**
- * @brief Font family selector for variable FreeType typography
- *        (Open Sans Variable + Source Code Pro Variable).
- */
 typedef enum {
     FONT_FAMILY_SANS  = 0,
     FONT_FAMILY_MONO  = 1,
     FONT_FAMILY_COUNT = 2
 } font_family_t;
 
-/**
- * @brief Variable font weight stops (100 Thin .. 900 Black).
- */
 typedef enum {
     FONT_WEIGHT_THIN       = 100,
     FONT_WEIGHT_EXTRALIGHT = 200,
@@ -87,9 +79,6 @@ typedef enum {
     FONT_WEIGHT_BLACK      = 900
 } font_weight_t;
 
-/**
- * @brief Font style selector for FreeType typography.
- */
 typedef enum {
     FONT_STYLE_REGULAR    = 0,
     FONT_STYLE_BOLD       = 1,
@@ -132,56 +121,52 @@ typedef enum {
 #define MAT_ICON_DELETE_SWEEP     0xE16Cu
 
 /**
- * @brief Compositor window entry in Z-order (index 0 = bottom, g_num_windows - 1 = top/focused).
+ * @brief Compositor Wayland window entry in Z-order (index 0 = bottom, g_num_windows - 1 = top).
  */
 typedef struct comp_window {
     uint32_t        window_id;      /**< Unique window ID (> 0) */
-    int             owner_client;   /**< Client slot index that created this window */
     int32_t         x;              /**< Desktop X coordinate of outer window frame */
     int32_t         y;              /**< Desktop Y coordinate of outer window frame */
     uint32_t        client_w;       /**< Client surface width in pixels */
     uint32_t        client_h;       /**< Client surface height in pixels */
-    uint32_t        flags;          /**< Window flags (IRIS_WIN_FLAG_*) */
     bool            is_minimized;   /**< True when minimized to taskbar */
     bool            is_maximized;   /**< True when maximized to work area */
     int32_t         saved_x;        /**< Pre-maximize X coordinate */
     int32_t         saved_y;        /**< Pre-maximize Y coordinate */
     uint32_t        saved_w;        /**< Pre-maximize client width */
     uint32_t        saved_h;        /**< Pre-maximize client height */
-    uint32_t        win_caps;       /**< WL_WIN_CAP_* (resizable, minimizable, maximizable, closable) */
-    uint32_t        anim_kind;      /**< 0=none, 1=open, 2=close, 3=geom, 4=minimize */
-    uint64_t        anim_start_ns;  /**< Monotonic start time of active Metro window animation */
-    int32_t         anim_from_x;    /**< Animation start X */
-    int32_t         anim_from_y;    /**< Animation start Y */
-    uint32_t        anim_from_w;    /**< Animation start width */
-    uint32_t        anim_from_h;    /**< Animation start height */
-    bool            pending_close;  /**< Disconnect client once close animation completes */
-    zx_handle_t     vmo;               /**< Mapped shared client VMO handle */
-    zx_vaddr_t      vaddr;             /**< Mapped virtual address of client pixels */
-    uint64_t        vmo_size;          /**< Mapped VMO byte size */
-    pixman_image_t* client_surface;    /**< Active front Pixman image wrapping client VMO */
-    pixman_image_t* client_surfaces[2];/**< Double-buffered Pixman images (0 and 1) */
-    uint32_t        active_buf;        /**< Active front buffer index (0 or 1) */
-    bool            double_buffered;   /**< True when VMO holds 2 swapchain buffers */
-    zx_handle_t     event_channel;     /**< Server-side push event channel to client */
-    char            title[64];         /**< Window title string */
+    uint32_t        win_caps;       /**< WL_WIN_CAP_* */
+    uint32_t        cursor_shape;   /**< Per-window client cursor shape (WL_CURSOR_*) */
 
-    /* Wayland client metadata (is_wayland == true for xdg_toplevel windows) */
+    /* Metro window animation state */
+    uint32_t        anim_kind;      /**< 0=none, 1=open, 2=close, 3=geom, 4=minimize */
+    uint64_t        anim_start_ns;
+    int32_t         anim_from_x;
+    int32_t         anim_from_y;
+    bool            pending_close;
+
+    /* Unresponsive app ping/pong + fade overlay state */
+    uint32_t        ping_serial;
+    uint64_t        ping_sent_ns;
+    uint64_t        last_pong_ns;
+    bool            is_unresponsive;
+    bool            unresp_dialog_shown;
+    uint32_t        unresp_overlay_alpha; /* 0..130 animated dark client scrim */
+    uint32_t        unresp_fade_from;
+    uint32_t        unresp_fade_target;
+    uint64_t        unresp_fade_start_ns;
+
+    pixman_image_t* client_surface; /**< Pixman wrapper around Wayland SHM pool pixels */
+    char            app_id[32];     /**< Stable app identifier (e.g. "terminal", "files") */
+    char            title[64];      /**< Window title string */
+
+    /* Wayland client identity */
     bool            is_wayland;
     int             wl_client_fd;
     uint32_t        wl_surface_id;
-    uint32_t        session_id;        /**< Owning concurrent user session ID */
-
-    /* Per-window keyboard input FIFO */
-    char            key_fifo[WIN_KEY_FIFO_MAX];
-    uint32_t        key_head;
-    uint32_t        key_tail;
-    uint32_t        key_count;
+    uint32_t        session_id;     /**< Owning concurrent user session ID */
 } comp_window_t;
 
-/**
- * @brief Bounding dirty damage rectangle.
- */
 typedef struct comp_dirty_rect {
     int32_t  x;
     int32_t  y;
@@ -207,7 +192,7 @@ extern pixman_image_t*   g_backbuf_surface;
 extern pixman_image_t*   g_scanout_surface;
 extern pixman_image_t*   g_wallpaper_surface;
 
-/* 18x24 RGBA Software Cursor State & Save-Under Tracking */
+/* Software Cursor State & Drag/Resize Tracking */
 extern uint32_t*         g_cursor_pixels;
 extern pixman_image_t*   g_cursor_surface;
 extern int32_t           g_cursor_x;
@@ -222,7 +207,6 @@ extern bool              g_drag_crash;
 extern int32_t           g_drag_off_x;
 extern int32_t           g_drag_off_y;
 
-/* Window Edge/Corner Resize Drag State */
 extern uint32_t          g_resize_window_id;
 extern uint32_t          g_resize_edges;      /* bitmask: 1=L, 2=R, 4=T, 8=B */
 extern int32_t           g_resize_start_mx;
@@ -235,21 +219,20 @@ extern int32_t           g_resize_preview_x;
 extern int32_t           g_resize_preview_y;
 extern uint32_t          g_resize_preview_w;
 extern uint32_t          g_resize_preview_h;
-extern uint64_t          g_resize_last_cfg_ns;
 
-/* Active Cursor Shape & Hotspot */
 extern uint32_t          g_cursor_shape;
 extern int32_t           g_cursor_hx;
 extern int32_t           g_cursor_hy;
 void compositor_set_cursor_shape(uint32_t shape);
 bool compositor_tick_window_animations(void);
 
-/* Live network stack channel (received from init after netd starts) */
 extern zx_handle_t       g_net_channel;
 
-/* Modal Crash / Error / Out-of-Memory Dialog */
+/* Modal Crash / Error / OOM / Unresponsive Dialog */
 extern bool              g_crash_dialog_active;
 extern bool              g_oom_dialog_active;
+extern bool              g_unresp_dialog_active;
+extern uint32_t          g_unresp_window_id;
 extern comp_window_t     g_crash_win;
 extern uint32_t*         g_crash_pixels;
 extern pixman_image_t*   g_crash_surface;
@@ -269,6 +252,7 @@ typedef struct wl_layer_entry {
     int             client_fd;
     uint32_t        surface_id;
     uint32_t        session_id;
+    uint64_t        seq;
     int32_t         x;
     int32_t         y;
     uint32_t        w;
@@ -288,24 +272,21 @@ void wl_compositor_try_init(void);
 bool wl_compositor_handle_pointer(int32_t mx, int32_t my, bool is_click, bool pressed);
 bool wl_compositor_handle_right_click(int32_t mx, int32_t my, bool pressed);
 void wl_compositor_send_window_pointer(comp_window_t* win, int32_t lx, int32_t ly, bool is_click, bool pressed);
-void wl_compositor_send_key(comp_window_t* win, char ch);
+void wl_compositor_send_window_leave(comp_window_t* win);
+void wl_compositor_send_key_ex(comp_window_t* win, uint32_t keycode, uint32_t state, uint32_t mods, uint32_t ch);
+void wl_compositor_ping_window(comp_window_t* win, bool force_now);
+void wl_compositor_reset_pointer_state(void);
 
-/* Window List State (dynamically growing, zero artificial cap) */
 extern comp_window_t*    g_windows;
 extern size_t            g_windows_cap;
 extern size_t            g_num_windows;
 extern uint32_t          g_next_window_id;
 
-/* Dirty Damage Tracking */
 extern comp_dirty_rect_t g_dirty_rect;
 extern comp_dirty_rect_t g_active_clip;
 extern bool              g_dirty_active;
 extern bool              g_boot_splash_active;
 extern uint32_t          g_boot_stage;
-
-/* ==============================================================================
- * Subsystem Function Declarations
- * ============================================================================== */
 
 /* font.c */
 zx_status_t init_font_subsystem(void);
@@ -336,6 +317,8 @@ bool draw_material_icon(uint32_t* pixels, uint32_t buf_w, uint32_t buf_h,
 pixman_color_t argb_to_pixman_color(uint32_t argb);
 void fill_rect_pixman(pixman_image_t* dst, int32_t x, int32_t y,
                       uint32_t w, uint32_t h, uint32_t argb);
+void fill_rect_pixman_over(pixman_image_t* dst, int32_t x, int32_t y,
+                           uint32_t w, uint32_t h, uint32_t argb);
 void fill_rect_vgradient_over(uint32_t* dst_pixels, uint32_t buf_w, uint32_t buf_h,
                               int32_t x, int32_t y, uint32_t w, uint32_t h,
                               uint32_t top_argb, uint32_t bot_argb);
@@ -345,8 +328,8 @@ void fill_rounded_rect_over(uint32_t* dst_pixels, uint32_t buf_w, uint32_t buf_h
 void fill_circle_over(uint32_t* dst_pixels, uint32_t buf_w, uint32_t buf_h,
                       int32_t cx, int32_t cy, int32_t radius, uint32_t argb);
 void blit_surface_clamped(pixman_image_t* src, int32_t src_w, int32_t src_h,
-                         pixman_image_t* dst, int32_t dst_w, int32_t dst_h,
-                         int32_t dst_x, int32_t dst_y, pixman_op_t op);
+                          pixman_image_t* dst, int32_t dst_w, int32_t dst_h,
+                          int32_t dst_x, int32_t dst_y, pixman_op_t op);
 zx_status_t connect_to_virtio_gpu(void);
 zx_status_t flush_gpu_scanout(uint32_t x, uint32_t y, uint32_t w, uint32_t h);
 zx_status_t init_cursor_sprite(void);
@@ -369,8 +352,11 @@ void render_eye_light_svg(uint32_t* dst_pixels, uint32_t fb_w, uint32_t fb_h,
 void init_crash_dialog(const char* details);
 void compositor_show_error_dialog(const char* title, const char* headline, const char* details);
 void compositor_show_oom_dialog(void);
+void compositor_check_memory_pressure(void);
+void compositor_show_unresponsive_dialog(const comp_window_t* win);
 void compositor_show_panic_overlay(const iris_compositor_panic_req_t* req);
 bool oom_dialog_handle_click(int32_t local_x, int32_t local_y);
+bool unresp_dialog_handle_click(int32_t local_x, int32_t local_y);
 void render_crash_dialog_contents(void);
 void close_crash_dialog(void);
 void composite_window(const comp_window_t* win, bool is_focused);
@@ -382,17 +368,13 @@ void dirty_rect_union_window(const comp_window_t* win);
 /* input.c */
 void init_input_subsystems(void);
 void poll_input_devices(void);
-void route_key_to_focused_window(char ch);
+void route_key_to_focused_window(uint32_t keycode, uint32_t state, uint32_t mods, char ch);
 void handle_mouse_button(bool pressed);
+void input_reset_window_state(uint32_t removed_window_id);
 
 /* main.c */
 zx_handle_t compositor_create_local_client_channel(void);
 comp_window_t* find_window(uint32_t window_id, size_t* out_idx);
 void release_window_resources(comp_window_t* win);
-void destroy_client_windows(int client_slot);
-void window_push_key(comp_window_t* win, char ch);
-char window_pop_key(comp_window_t* win);
-
-#include "taskbar.h"
 
 #endif /* IRIS_COMPOSITOR_H */

@@ -964,6 +964,7 @@ int main(int argc, char** argv) {
                 } else {
                     log_status(STATUS_OKAY, "ptyd", "virtio-input-pci not present; fallback to UART serial console.");
                 }
+                zx_vmar_unmap(zx_vmar_root_self(), ecam_vaddr, PCI_ECAM_SIZE_16_BUSES);
             }
         }
 

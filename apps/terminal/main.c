@@ -52,6 +52,7 @@ typedef struct term_wl_window {
     uint32_t      stride;
     uint32_t      size;
     uint32_t*     pixels;
+    uint32_t*     backbuf;
 } iris_window_t;
 
 static zx_handle_t g_term_pty_ch = ZX_HANDLE_INVALID;
@@ -90,14 +91,22 @@ static void on_term_wl_configure(void* user, uint32_t sid, uint32_t serial, uint
         close(new_fd);
         return;
     }
+    uint32_t* new_back = (uint32_t*)calloc(1, new_size);
+    if (!new_back) {
+        munmap(new_mem, new_size);
+        close(new_fd);
+        return;
+    }
 
     if (win->buf_id)  wl_buffer_destroy(win->dpy, win->buf_id);
     if (win->pool_id) wl_shm_pool_destroy(win->dpy, win->pool_id);
+    if (win->backbuf) free(win->backbuf);
     if (win->pixels && win->size > 0) munmap(win->pixels, win->size);
     if (win->shm_fd >= 0) close(win->shm_fd);
 
     win->shm_fd  = new_fd;
     win->pixels  = (uint32_t*)new_mem;
+    win->backbuf = new_back;
     win->width   = w;
     win->height  = h;
     win->stride  = new_stride;
@@ -112,11 +121,28 @@ static void on_term_wl_configure(void* user, uint32_t sid, uint32_t serial, uint
     g_term_force_full = true;
 }
 
-static void on_term_wl_key(void* user, uint32_t sid, uint32_t key, uint32_t state) {
-    (void)user; (void)sid;
+static void on_term_wl_key(void* user, uint32_t sid, uint32_t keycode, uint32_t state, uint32_t mods, uint32_t utf8_ch) {
+    (void)user; (void)sid; (void)mods;
     if (state != 1u || g_term_pty_ch == ZX_HANDLE_INVALID) return;
     g_term_got_key = true;
-    uint8_t ch = (uint8_t)(key & 0xFFu);
+
+    const char* esc_seq = NULL;
+    switch (keycode) {
+        case 103u: esc_seq = "\033[A";  break; /* KEY_UP */
+        case 108u: esc_seq = "\033[B";  break; /* KEY_DOWN */
+        case 106u: esc_seq = "\033[C";  break; /* KEY_RIGHT */
+        case 105u: esc_seq = "\033[D";  break; /* KEY_LEFT */
+        case 102u: esc_seq = "\033[H";  break; /* KEY_HOME */
+        case 107u: esc_seq = "\033[F";  break; /* KEY_END */
+        case 111u: esc_seq = "\033[3~"; break; /* KEY_DELETE */
+        default: break;
+    }
+    if (esc_seq != NULL) {
+        iris_pty_inject(g_term_pty_ch, esc_seq, strlen(esc_seq));
+        return;
+    }
+
+    uint8_t ch = (uint8_t)(utf8_ch & 0xFFu);
     if (ch == 0x0Cu) { /* Ctrl+L clears screen */
         term_reset_grid(false);
         iris_pty_inject(g_term_pty_ch, "\n", 1);
@@ -168,8 +194,17 @@ static iris_window_t* term_wl_window_create(const char* title, uint32_t width, u
         return NULL;
     }
     win->pixels      = (uint32_t*)mem;
+    win->backbuf     = (uint32_t*)calloc(1, win->size);
+    if (!win->backbuf) {
+        munmap(win->pixels, win->size);
+        close(win->shm_fd);
+        wl_display_disconnect(win->dpy);
+        free(win);
+        return NULL;
+    }
     win->surface_id  = wl_compositor_create_surface(win->dpy, win->comp_id);
     win->toplevel_id = xdg_wm_base_create_toplevel(win->dpy, win->xdg_id, win->surface_id, title);
+    xdg_toplevel_set_app_id(win->dpy, win->xdg_id, win->surface_id, "terminal");
     xdg_toplevel_set_caps(win->dpy, win->xdg_id, win->surface_id, WL_WIN_CAP_ALL);
     wl_surface_set_cursor(win->dpy, win->surface_id, WL_CURSOR_IBEAM);
     win->pool_id     = wl_shm_create_pool(win->dpy, win->shm_id, win->shm_fd, win->size);
@@ -186,6 +221,7 @@ static void term_wl_window_destroy(iris_window_t* win) {
         if (win->pool_id)    wl_shm_pool_destroy(win->dpy, win->pool_id);
         wl_display_disconnect(win->dpy);
     }
+    if (win->backbuf) free(win->backbuf);
     if (win->pixels && win->size > 0) munmap(win->pixels, win->size);
     if (win->shm_fd >= 0) close(win->shm_fd);
     free(win);
@@ -1007,16 +1043,17 @@ static int32_t draw_proportional_run(uint32_t* pixels, uint32_t buf_w, uint32_t 
 }
 
 static bool render_terminal_surface(iris_window_t* win, bool force_full) {
-    if (!win || !win->pixels) {
+    if (!win || !win->pixels || !win->backbuf) {
         return false;
     }
 
+    uint32_t* canvas = win->backbuf;
     int32_t min_dirty_y = (int32_t)win->height;
     int32_t max_dirty_y = 0;
     bool    any_dirty   = force_full;
 
     if (force_full) {
-        fill_rect_raw(win->pixels, win->width, win->height,
+        fill_rect_raw(canvas, win->width, win->height,
                       0, 0, win->width, win->height, TERM_BG_DEFAULT);
         min_dirty_y = 0;
         max_dirty_y = (int32_t)win->height;
@@ -1031,7 +1068,7 @@ static bool render_terminal_surface(iris_window_t* win, bool force_full) {
         any_dirty = true;
 
         int32_t row_y = TERM_PAD_Y + r * TERM_CELL_H;
-        fill_rect_raw(win->pixels, win->width, win->height,
+        fill_rect_raw(canvas, win->width, win->height,
                       0, row_y, win->width, TERM_CELL_H, TERM_BG_DEFAULT);
 
         int prompt_end = find_prompt_prefix_end(r);
@@ -1044,7 +1081,7 @@ static bool render_terminal_surface(iris_window_t* win, bool force_full) {
                 prefix_buf[c] = g_grid[r][c].ch;
             }
             prefix_buf[prompt_end] = '\0';
-            base_x = draw_proportional_run(win->pixels, win->width, win->height,
+            base_x = draw_proportional_run(canvas, win->width, win->height,
                                            TERM_PAD_X, row_y, prefix_buf, TERM_FG_DEFAULT);
             start_col = prompt_end;
         }
@@ -1055,11 +1092,11 @@ static bool render_terminal_surface(iris_window_t* win, bool force_full) {
                            ? (base_x + (c - start_col) * TERM_CELL_W)
                            : (TERM_PAD_X + c * TERM_CELL_W);
             if (cell->bg != TERM_BG_DEFAULT) {
-                fill_rect_raw(win->pixels, win->width, win->height,
+                fill_rect_raw(canvas, win->width, win->height,
                               cell_x, row_y, TERM_CELL_W, TERM_CELL_H, cell->bg);
             }
             if (cell->ch > ' ') {
-                draw_glyph_cell(win->pixels, win->width, win->height,
+                draw_glyph_cell(canvas, win->width, win->height,
                                 cell_x, row_y, cell->ch, cell->bold != 0, cell->fg);
             }
         }
@@ -1068,7 +1105,7 @@ static bool render_terminal_surface(iris_window_t* win, bool force_full) {
             int32_t cur_x = (prompt_end > 0 && g_cur_col >= start_col)
                           ? (base_x + (g_cur_col - start_col) * TERM_CELL_W)
                           : (TERM_PAD_X + g_cur_col * TERM_CELL_W);
-            fill_rect_raw(win->pixels, win->width, win->height,
+            fill_rect_raw(canvas, win->width, win->height,
                           cur_x, row_y + TERM_FONT_PX, 7u, 2u, TERM_CURSOR_COLOR);
         }
 
@@ -1079,6 +1116,9 @@ static bool render_terminal_surface(iris_window_t* win, bool force_full) {
     if (any_dirty && max_dirty_y > min_dirty_y) {
         if (min_dirty_y < 0) min_dirty_y = 0;
         if ((uint32_t)max_dirty_y > win->height) max_dirty_y = (int32_t)win->height;
+        size_t off_px = (size_t)min_dirty_y * (size_t)win->width;
+        size_t copy_bytes = (size_t)(max_dirty_y - min_dirty_y) * (size_t)win->stride;
+        memcpy(win->pixels + off_px, canvas + off_px, copy_bytes);
         wl_surface_attach(win->dpy, win->surface_id, win->buf_id, 0, 0);
         wl_surface_damage(win->dpy, win->surface_id, 0, min_dirty_y,
                           (int32_t)win->width, max_dirty_y - min_dirty_y);

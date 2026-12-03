@@ -508,6 +508,7 @@ static void on_tick(ui_window_t* win, void* user) {
 int main(void) {
     ui_window_t* win = ui_window_create("Task Manager", 620u, 420u);
     if (!win) return 1;
+    ui_window_set_app_id(win, "sysmon");
 
     taskmgr_app_t app;
     memset(&app, 0, sizeof(app));

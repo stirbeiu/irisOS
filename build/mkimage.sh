@@ -35,7 +35,7 @@ case "${ARCH}" in
         EFI_BIN_NAME="BOOTX64.EFI"
         ZIRCON_BUILD="${ZIRCON_DIR}/build-x64-clang"
         BUILD_DIR="${OUT_DIR}/build-x86_64"
-        CMDLINE_ARGS="userboot=bin/iris_init zircon.nodename=irisOS-dev kernel.serial=legacy kernel.debug_uart_poll=true gfxconsole.early=true iris.mode=${IRIS_MODE}"
+        CMDLINE_ARGS="userboot=bin/iris_init zircon.nodename=irisOS-dev kernel.serial=legacy kernel.debug_uart_poll=true gfxconsole.early=true kernel.oom.redline-mb=16 iris.mode=${IRIS_MODE}"
         ;;
     aarch64)
         ARCH_NAME="aarch64"
@@ -45,7 +45,7 @@ case "${ARCH}" in
         EFI_BIN_NAME="BOOTAA64.EFI"
         ZIRCON_BUILD="${ZIRCON_DIR}/build-arm64-clang"
         BUILD_DIR="${OUT_DIR}/build-aarch64"
-        CMDLINE_ARGS="userboot=bin/iris_init zircon.nodename=irisOS-dev kernel.debug_uart_poll=true gfxconsole.early=true iris.mode=${IRIS_MODE}"
+        CMDLINE_ARGS="userboot=bin/iris_init zircon.nodename=irisOS-dev kernel.debug_uart_poll=true gfxconsole.early=true kernel.oom.redline-mb=16 iris.mode=${IRIS_MODE}"
         ;;
     *)
         echo "Error: Unsupported architecture '${ARCH}'. Use 'x86_64' or 'aarch64'."

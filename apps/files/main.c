@@ -191,23 +191,6 @@ static void delete_selected(files_app_t* app) {
     }
 }
 
-static char evdev_to_ascii(uint32_t key, bool shift) {
-    static const char k_norm[64] = {
-        0, 0, '1','2','3','4','5','6','7','8','9','0','-','=', 0, 0,
-        'q','w','e','r','t','y','u','i','o','p','[',']', 0, 0,
-        'a','s','d','f','g','h','j','k','l',';','\'','`', 0, '\\',
-        'z','x','c','v','b','n','m',',','.','/', 0, '*', 0, ' '
-    };
-    static const char k_shft[64] = {
-        0, 0, '!','@','#','$','%','^','&','*','(',')','_','+', 0, 0,
-        'Q','W','E','R','T','Y','U','I','O','P','{','}', 0, 0,
-        'A','S','D','F','G','H','J','K','L',':','"','~', 0, '|',
-        'Z','X','C','V','B','N','M','<','>','?', 0, '*', 0, ' '
-    };
-    if (key < 58u) return shift ? k_shft[key] : k_norm[key];
-    return 0;
-}
-
 static int hit_test(const files_app_t* app, uint32_t w, uint32_t h, int32_t x, int32_t y) {
     (void)h;
     if (y >= 8 && y < 40) {
@@ -442,38 +425,33 @@ static void on_pointer(ui_window_t* win, int32_t x, int32_t y, bool pressed, boo
     if (changed) ui_window_invalidate(win);
 }
 
-static void on_key(ui_window_t* win, uint32_t key, bool pressed, void* user) {
+static void on_key(ui_window_t* win, uint32_t keycode, bool pressed, uint32_t mods, char ch, void* user) {
+    (void)mods;
     files_app_t* app = (files_app_t*)user;
-    if (key == 42u || key == 54u) { /* LSHIFT / RSHIFT */
-        app->shift_down = pressed;
-        return;
-    }
     if (!pressed) return;
 
     if (app->prompt != PROMPT_NONE) {
-        if (key == 1u) { /* ESC */
+        if (keycode == 1u || (uint8_t)ch == 27u) { /* ESC */
             app->prompt = PROMPT_NONE;
-        } else if (key == 28u) { /* ENTER */
+        } else if (keycode == 28u || ch == '\r' || ch == '\n') { /* ENTER */
             commit_prompt(app);
-        } else if (key == 14u) { /* BACKSPACE */
+        } else if (keycode == 14u || ch == '\b' || (uint8_t)ch == 127u) { /* BACKSPACE */
             if (app->prompt_len > 0) {
                 app->prompt_buf[--app->prompt_len] = '\0';
             }
-        } else {
-            char ch = evdev_to_ascii(key, app->shift_down);
-            if (ch != 0 && app->prompt_len + 1 < sizeof(app->prompt_buf)) {
-                app->prompt_buf[app->prompt_len++] = ch;
-                app->prompt_buf[app->prompt_len] = '\0';
-            }
+        } else if ((uint8_t)ch >= 32u && (uint8_t)ch < 127u && app->prompt_len + 1 < sizeof(app->prompt_buf)) {
+            app->prompt_buf[app->prompt_len++] = ch;
+            app->prompt_buf[app->prompt_len] = '\0';
         }
         ui_window_invalidate(win);
         return;
     }
 
-    if (key == 111u && app->selected_idx >= 0) { /* DELETE */
+    if (keycode == 111u && app->selected_idx >= 0) { /* DELETE */
         delete_selected(app);
         ui_window_invalidate(win);
-    } else if (key == 28u && app->selected_idx >= 0 && (size_t)app->selected_idx < app->count) { /* ENTER */
+    } else if ((keycode == 28u || ch == '\r' || ch == '\n') &&
+               app->selected_idx >= 0 && (size_t)app->selected_idx < app->count) { /* ENTER */
         const fs_entry_t* e = &app->entries[app->selected_idx];
         if (e->is_dir) {
             char next[256];
@@ -481,7 +459,7 @@ static void on_key(ui_window_t* win, uint32_t key, bool pressed, void* user) {
             load_directory(app, next);
             ui_window_invalidate(win);
         }
-    } else if (key == 14u) { /* BACKSPACE -> Up */
+    } else if (keycode == 14u || ch == '\b' || (uint8_t)ch == 127u) { /* BACKSPACE -> Up */
         navigate_up(app);
         ui_window_invalidate(win);
     }
@@ -490,6 +468,7 @@ static void on_key(ui_window_t* win, uint32_t key, bool pressed, void* user) {
 int main(void) {
     ui_window_t* win = ui_window_create("Files", 720u, 460u);
     if (!win) return 1;
+    ui_window_set_app_id(win, "files");
 
     files_app_t app;
     memset(&app, 0, sizeof(app));

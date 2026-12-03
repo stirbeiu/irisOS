@@ -1237,7 +1237,6 @@ iris_add_userland_executable(iris_compositor
         "${IRIS_ROOT}/servers/displayd/src/font.c"
         "${IRIS_ROOT}/servers/displayd/src/render.c"
         "${IRIS_ROOT}/servers/displayd/src/input.c"
-        "${IRIS_ROOT}/servers/displayd/src/taskbar.c"
         "${IRIS_ROOT}/servers/displayd/src/login.c"
         "${IRIS_ROOT}/servers/drivers/virtio_input/src/virtio_input.c"
         "${IRIS_ROOT}/sdk/libui/src/ui_image.c"

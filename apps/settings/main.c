@@ -255,6 +255,7 @@ static void on_pointer(ui_window_t* win, int32_t x, int32_t y, bool pressed, boo
 int main(void) {
     ui_window_t* win = ui_window_create("Settings", 620, 400);
     if (!win) return 1;
+    ui_window_set_app_id(win, "settings");
 
     settings_app_t app;
     memset(&app, 0, sizeof(app));

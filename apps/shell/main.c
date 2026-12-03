@@ -23,6 +23,7 @@
 #include FT_MULTIPLE_MASTERS_H
 
 #include <sys/mman.h>
+#include <sys/stat.h>
 #include <fcntl.h>
 #include <poll.h>
 #include <time.h>
@@ -89,10 +90,19 @@ static bool          g_running     = true;
 static shm_surface_t g_bar         = {0};
 static shm_surface_t g_launcher    = {0};
 static shm_surface_t g_ctx_menu    = {0};
+static shm_surface_t g_win_menu    = {0};
 static shm_surface_t g_tooltip     = {0};
 static shm_surface_t g_err_dialog  = {0};
 static bool          g_launcher_open = false;
 static bool          g_ctx_open    = false;
+static bool          g_win_menu_open = false;
+static int           g_win_menu_item_idx = -1;
+static int           g_win_menu_hover = -1;
+static int           g_win_menu_pressed = -1;
+static wl_win_summary_t g_win_menu_entries[16];
+static size_t        g_win_menu_count = 0;
+static wl_win_summary_t g_wl_wins[24];
+static uint32_t      g_wl_win_count = 0;
 static bool          g_err_open    = false;
 static char          g_err_title[64]  = "";
 static char          g_err_reason[128] = "";
@@ -141,10 +151,21 @@ static uint32_t darken_color(uint32_t argb, uint32_t pct) {
 }
 
 static bool refresh_user_accent(void) {
+    static time_t s_last_mtime = -1;
+    static off_t  s_last_size  = -1;
+    static char   s_last_path[128] = "";
+
     uint32_t prev = g_user_accent;
     if (!g_has_profile || g_profile.home_dir[0] == '\0') return false;
     char path[128];
     snprintf(path, sizeof(path), "%s/.theme.conf", g_profile.home_dir);
+
+    struct stat st;
+    if (stat(path, &st) != 0) return false;
+    if (strcmp(path, s_last_path) == 0 && st.st_mtime == s_last_mtime && st.st_size == s_last_size) {
+        return false;
+    }
+
     FILE* f = fopen(path, "r");
     if (!f) return false;
     char line[64];
@@ -155,6 +176,9 @@ static bool refresh_user_accent(void) {
         }
     }
     fclose(f);
+    snprintf(s_last_path, sizeof(s_last_path), "%s", path);
+    s_last_mtime = st.st_mtime;
+    s_last_size  = st.st_size;
     return g_user_accent != prev;
 }
 
@@ -749,7 +773,7 @@ static void request_spawn_app(const char* app_id, const char* bin_path) {
         return;
     }
     const iris_msg_hdr_t* rep = (const iris_msg_hdr_t*)rb;
-    if (rep->status != ZX_OK) {
+    if (rep->status != ZX_OK && rep->status != ZX_ERR_NO_MEMORY) {
         open_err_dialog(friendly_app_name(app_id), bin_path, rep->status);
     }
 }
@@ -919,6 +943,109 @@ static bool tooltip_needs_fast_tick(void) {
     return false;
 }
 
+static void close_ctx_menu(void);
+
+static void close_win_menu(void) {
+    if (g_win_menu_open) {
+        shm_surface_destroy(&g_win_menu);
+        g_win_menu_open     = false;
+        g_win_menu_item_idx = -1;
+        g_win_menu_hover    = -1;
+        g_win_menu_pressed  = -1;
+        g_win_menu_count    = 0;
+    }
+}
+
+static size_t collect_app_windows(const taskbar_item_t* it, wl_win_summary_t* out, size_t max_out) {
+    if (!it) return 0;
+    size_t n = 0;
+    for (uint32_t i = 0; i < g_wl_win_count && n < max_out; ++i) {
+        const wl_win_summary_t* w = &g_wl_wins[i];
+        bool match = false;
+        if (w->app_id[0] != '\0' && strcmp(w->app_id, it->app_id) == 0) {
+            match = true;
+        } else if (strcmp(it->app_id, "terminal") == 0 && strstr(w->title, "TTY") != NULL) {
+            match = true;
+        } else if (strstr(w->title, it->name) != NULL) {
+            match = true;
+        }
+        if (match) {
+            if (out) out[n] = *w;
+            n++;
+        }
+    }
+    return n;
+}
+
+static void render_win_menu(void) {
+    if (!g_win_menu_open || !g_win_menu.backbuf || g_win_menu_count == 0) return;
+    uint32_t w = g_win_menu.w;
+    uint32_t h = g_win_menu.h;
+    uint32_t* buf = g_win_menu.backbuf;
+
+    fill_rect(buf, w, h, 0, 0, w, h, METRO_MENU_BG);
+    fill_rect(buf, w, h, 0, 0, w, 1, METRO_MENU_BORDER);
+    fill_rect(buf, w, h, 0, (int32_t)h - 1, w, 1, METRO_MENU_BORDER);
+    fill_rect(buf, w, h, 0, 0, 1, h, METRO_MENU_BORDER);
+    fill_rect(buf, w, h, (int32_t)w - 1, 0, 1, h, METRO_MENU_BORDER);
+
+    for (size_t i = 0; i < g_win_menu_count; ++i) {
+        int32_t ry = 4 + (int32_t)(i * 34u);
+        if ((int)i == g_win_menu_hover) {
+            fill_rect(buf, w, h, 1, ry, w - 2, 32,
+                      ((int)i == g_win_menu_pressed) ? 0xFF303846u : METRO_BAR_HOVER);
+        }
+        bool is_foc = (g_win_menu_entries[i].flags & WL_WIN_FLAG_FOCUSED) != 0u;
+        bool is_min = (g_win_menu_entries[i].flags & WL_WIN_FLAG_MINIMIZED) != 0u;
+        bool is_unr = (g_win_menu_entries[i].flags & WL_WIN_FLAG_UNRESPONSIVE) != 0u;
+        uint32_t dot_col = is_unr ? UI_COLOR_DANGER : (is_foc ? g_user_accent : (is_min ? 0xFF6B7280u : 0xFF9CA3AFu));
+        fill_rect(buf, w, h, 10, ry + 13, 6, 6, dot_col);
+        char label[64];
+        if (is_unr) {
+            snprintf(label, sizeof(label), "(Unresponsive) %s", g_win_menu_entries[i].title);
+        } else {
+            snprintf(label, sizeof(label), "%s",
+                     g_win_menu_entries[i].title[0] ? g_win_menu_entries[i].title : "Window");
+        }
+        draw_text_w(buf, w, h, g_face_sans, 12,
+                    is_foc ? UI_FONT_WEIGHT_SEMIBOLD : UI_FONT_WEIGHT_REGULAR,
+                    24, ry + 9, label, is_min ? 0xFFB0B8C4u : 0xFFFFFFFFu);
+    }
+    shm_surface_commit(&g_win_menu);
+}
+
+static void open_win_menu(int item_idx) {
+    if (item_idx < 0 || (size_t)item_idx >= g_tb_count) return;
+    wl_win_summary_t wins[16];
+    size_t n = collect_app_windows(&g_tb_items[item_idx], wins, 16u);
+    if (n < 2u) {
+        close_win_menu();
+        return;
+    }
+    if (g_win_menu_open && g_win_menu_item_idx == item_idx && g_win_menu_count == n) {
+        memcpy(g_win_menu_entries, wins, n * sizeof(wl_win_summary_t));
+        render_win_menu();
+        return;
+    }
+    close_tooltip();
+    close_ctx_menu();
+    close_win_menu();
+
+    int32_t mx = 52 + item_idx * 50;
+    uint32_t mw = 240u;
+    uint32_t mh = (uint32_t)(8u + n * 34u);
+    if (shm_surface_create(&g_win_menu, mw, mh, ZWLR_LAYER_OVERLAY,
+                           ZWLR_ANCHOR_LEFT | ZWLR_ANCHOR_BOTTOM, -mx, "winmenu")) {
+        g_win_menu_open     = true;
+        g_win_menu_item_idx = item_idx;
+        g_win_menu_hover    = -1;
+        g_win_menu_pressed  = -1;
+        g_win_menu_count    = n;
+        memcpy(g_win_menu_entries, wins, n * sizeof(wl_win_summary_t));
+        render_win_menu();
+    }
+}
+
 static void close_ctx_menu(void) {
     if (g_ctx_open) {
         shm_surface_destroy(&g_ctx_menu);
@@ -1020,8 +1147,12 @@ static void render_bar(void) {
         else if (g_tb_items[i].running) fill_rect(buf, w, h, ix, 0, 48, h, 0xFF1A1F28u);
 
         draw_icon(buf, w, h, g_tb_items[i].icon, 20, ix + 14, act ? 13 : 12, 0xFFFFFFFFu);
-        if (g_tb_items[i].running) {
+        size_t wcnt = collect_app_windows(&g_tb_items[i], NULL, 16u);
+        if (g_tb_items[i].running || wcnt > 0) {
             fill_rect(buf, w, h, ix + 4, (int32_t)h - 2, 40, 2, g_user_accent);
+            if (wcnt >= 2u) {
+                fill_rect(buf, w, h, ix + 10, (int32_t)h - 5, 28, 1, 0xFFE2E8F0u);
+            }
         }
     }
 
@@ -1235,6 +1366,7 @@ static void render_launcher(void) {
 static void toggle_launcher(void) {
     close_tooltip();
     close_ctx_menu();
+    close_win_menu();
     if (g_launcher_open) {
         if (g_launcher_base) { free(g_launcher_base); g_launcher_base = NULL; }
         shm_surface_destroy(&g_launcher);
@@ -1261,6 +1393,52 @@ static void toggle_launcher(void) {
 static void on_output_mode(void* user, uint32_t w, uint32_t h) {
     (void)user;
     if (w > 0 && h > 0) { g_out_w = w; g_out_h = h; }
+}
+
+static void on_window_list(void* user, const wl_win_summary_t* windows, uint32_t count) {
+    (void)user;
+    if (count > 24u) count = 24u;
+    g_wl_win_count = count;
+    if (count > 0 && windows) {
+        memcpy(g_wl_wins, windows, count * sizeof(wl_win_summary_t));
+    }
+    if (g_win_menu_open && g_win_menu_item_idx >= 0 && (size_t)g_win_menu_item_idx < g_tb_count) {
+        wl_win_summary_t wins[16];
+        size_t n = collect_app_windows(&g_tb_items[g_win_menu_item_idx], wins, 16u);
+        if (n < 2u) close_win_menu();
+        else open_win_menu(g_win_menu_item_idx);
+    }
+}
+
+static void on_pointer_leave(void* user, uint32_t sid) {
+    (void)user;
+    if (sid == g_bar.surface_id) {
+        if (g_bar_hover != 0) {
+            g_bar_hover = 0;
+            render_bar();
+        }
+        schedule_tooltip(0, NULL);
+    } else if (g_launcher_open && sid == g_launcher.surface_id) {
+        if (g_menu_hover_id != 0) {
+            g_menu_hover_id = 0;
+            render_launcher();
+        }
+    } else if (g_ctx_open && sid == g_ctx_menu.surface_id) {
+        if (g_ctx_hover != 0) {
+            g_ctx_hover = 0;
+            render_ctx_menu();
+        }
+    } else if (g_win_menu_open && sid == g_win_menu.surface_id) {
+        if (g_win_menu_hover != -1) {
+            g_win_menu_hover = -1;
+            render_win_menu();
+        }
+    } else if (g_err_open && sid == g_err_dialog.surface_id) {
+        if (g_err_hover != 0) {
+            g_err_hover = 0;
+            render_err_dialog();
+        }
+    }
 }
 
 static int bar_hit_test(int32_t x, int32_t y) {
@@ -1353,7 +1531,30 @@ static void on_pointer_motion(void* user, uint32_t sid, int32_t x, int32_t y) {
         if (nz != g_bar_hover) {
             g_bar_hover = nz;
             render_bar();
-            update_bar_tooltip(nz);
+            if (!g_launcher_open && !g_ctx_open && g_drag_idx < 0 &&
+                nz >= 10 && (size_t)(nz - 10) < g_tb_count) {
+                int idx = nz - 10;
+                if (collect_app_windows(&g_tb_items[idx], NULL, 16u) >= 2u) {
+                    schedule_tooltip(0, NULL);
+                    open_win_menu(idx);
+                } else {
+                    close_win_menu();
+                    update_bar_tooltip(nz);
+                }
+            } else {
+                close_win_menu();
+                update_bar_tooltip(nz);
+            }
+        }
+    } else if (g_win_menu_open && sid == g_win_menu.surface_id) {
+        int wh = -1;
+        if (x >= 0 && x < (int32_t)g_win_menu.w && y >= 4) {
+            int row = (y - 4) / 34;
+            if (row >= 0 && (size_t)row < g_win_menu_count) wh = row;
+        }
+        if (wh != g_win_menu_hover) {
+            g_win_menu_hover = wh;
+            render_win_menu();
         }
     } else if (g_launcher_open && sid == g_launcher.surface_id) {
         int nh = menu_hit_test(x, y);
@@ -1424,14 +1625,45 @@ static void on_pointer_button(void* user, uint32_t sid, uint32_t button, uint32_
                 } else if (hit >= 10 && (size_t)(hit - 10) < g_tb_count) {
                     if (g_launcher_open) toggle_launcher();
                     int idx = hit - 10;
-                    if (g_tb_items[idx].running) {
-                        wl_compositor_activate_app(g_dpy, g_comp_id, g_tb_items[idx].name);
+                    wl_win_summary_t wins[16];
+                    size_t wcnt = collect_app_windows(&g_tb_items[idx], wins, 16u);
+                    if (wcnt == 1u) {
+                        close_win_menu();
+                        wl_compositor_activate_window(g_dpy, g_comp_id, wins[0].window_id, WL_ACTIVATE_TOGGLE_MINIMIZE);
+                    } else if (wcnt >= 2u) {
+                        /* Restore last-used window immediately and show picker menu so user can switch */
+                        wl_compositor_activate_window(g_dpy, g_comp_id, wins[0].window_id, WL_ACTIVATE_FOCUS);
+                        open_win_menu(idx);
+                    } else if (g_tb_items[idx].running) {
+                        wl_compositor_activate_app(g_dpy, g_comp_id, g_tb_items[idx].app_id);
                     } else {
                         request_spawn_app(g_tb_items[idx].app_id, g_tb_items[idx].bin_path);
                     }
                 } else if (g_launcher_open) {
                     toggle_launcher();
                 }
+            }
+        }
+    } else if (g_win_menu_open && sid == g_win_menu.surface_id) {
+        if (x < 0 && y < 0) { close_win_menu(); return; }
+        if (is_right) return;
+        int row = -1;
+        if (x >= 0 && x < (int32_t)g_win_menu.w && y >= 4) {
+            int r = (y - 4) / 34;
+            if (r >= 0 && (size_t)r < g_win_menu_count) row = r;
+        }
+        g_win_menu_hover = row;
+        if (state == 1u) {
+            g_win_menu_pressed = row;
+            render_win_menu();
+        } else {
+            int prev = g_win_menu_pressed;
+            uint32_t chosen_wid = (prev >= 0 && row == prev && (size_t)row < g_win_menu_count)
+                                      ? g_win_menu_entries[row].window_id
+                                      : 0u;
+            close_win_menu();
+            if (chosen_wid != 0u) {
+                wl_compositor_activate_window(g_dpy, g_comp_id, chosen_wid, WL_ACTIVATE_FOCUS);
             }
         }
     } else if (g_err_open && sid == g_err_dialog.surface_id) {
@@ -1533,7 +1765,10 @@ static void on_pointer_button(void* user, uint32_t sid, uint32_t button, uint32_
 }
 
 int main(void) {
-    g_dpy = wl_display_connect("wayland-0");
+    for (int attempt = 0; attempt < 20 && !g_dpy; ++attempt) {
+        g_dpy = wl_display_connect("wayland-0");
+        if (!g_dpy) zx_nanosleep(zx_deadline_after(50000000ULL));
+    }
     if (!g_dpy) {
         log_status(STATUS_FAIL, "shell", "Unable to connect to Wayland display (/tmp/wayland-0).");
         return 1;
@@ -1543,7 +1778,9 @@ int main(void) {
     memset(&cb, 0, sizeof(cb));
     cb.on_output_mode    = on_output_mode;
     cb.on_pointer_motion = on_pointer_motion;
+    cb.on_pointer_leave  = on_pointer_leave;
     cb.on_pointer_button = on_pointer_button;
+    cb.on_window_list    = on_window_list;
     wl_display_set_callbacks(g_dpy, &cb, NULL);
 
     g_comp_id   = wl_display_bind_global(g_dpy, WL_GLOBAL_COMPOSITOR);
@@ -1589,6 +1826,7 @@ int main(void) {
         uint64_t now_ns = zx_clock_get_monotonic();
         if (now_ns >= next_sync_ns) {
             next_sync_ns = now_ns + 300000000ULL;
+            wl_compositor_list_windows(g_dpy, g_comp_id);
             bool theme_changed = refresh_user_accent();
             if (theme_changed && g_launcher_open) {
                 build_launcher_base();
@@ -1602,6 +1840,7 @@ int main(void) {
 
     close_tooltip();
     close_ctx_menu();
+    close_win_menu();
     close_err_dialog();
     if (g_launcher_base) { free(g_launcher_base); g_launcher_base = NULL; }
     if (g_launcher_open) shm_surface_destroy(&g_launcher);

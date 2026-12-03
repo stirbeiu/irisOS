@@ -318,8 +318,54 @@ void compositor_set_cursor_shape(uint32_t shape) {
 bool compositor_tick_window_animations(void) {
     bool any = false;
     uint64_t now = zx_clock_get_monotonic();
+    const uint64_t UNRESP_DIM_NS    = 1500000000ULL; /* 1.5s -> dim + "(Unresponsive)" */
+    const uint64_t UNRESP_DIALOG_NS = 3500000000ULL; /* 3.5s -> Wait / Close app dialog */
+    const uint64_t UNRESP_FADE_NS   = 260000000ULL;  /* 260ms smooth fade in/out */
+
     for (size_t i = 0; i < g_num_windows; ++i) {
         comp_window_t* w = &g_windows[i];
+
+        /* 1. Unresponsive ping/pong detection */
+        if (w->is_wayland && w->ping_serial != 0u && w->ping_sent_ns != 0u) {
+            uint64_t waited = (now > w->ping_sent_ns) ? (now - w->ping_sent_ns) : 0ULL;
+            if (!w->is_unresponsive && waited >= UNRESP_DIM_NS) {
+                w->is_unresponsive      = true;
+                w->unresp_fade_from     = w->unresp_overlay_alpha;
+                w->unresp_fade_target   = 130u;
+                w->unresp_fade_start_ns = now;
+                dirty_rect_union_window(w);
+                any = true;
+            }
+            if (w->is_unresponsive && !w->unresp_dialog_shown &&
+                !g_crash_dialog_active && waited >= UNRESP_DIALOG_NS) {
+                w->unresp_dialog_shown = true;
+                compositor_show_unresponsive_dialog(w);
+                any = true;
+            }
+        }
+
+        /* 2. Unresponsive dark overlay smooth fade-in / fade-out animation */
+        if (w->unresp_overlay_alpha != w->unresp_fade_target) {
+            uint64_t el = (now > w->unresp_fade_start_ns) ? (now - w->unresp_fade_start_ns) : 0ULL;
+            if (el >= UNRESP_FADE_NS) {
+                w->unresp_overlay_alpha = w->unresp_fade_target;
+            } else {
+                float t = (float)el / (float)UNRESP_FADE_NS;
+                float inv = 1.0f - t;
+                float ease = 1.0f - (inv * inv * inv);
+                int32_t diff = (int32_t)w->unresp_fade_target - (int32_t)w->unresp_fade_from;
+                int32_t val = (int32_t)w->unresp_fade_from + (int32_t)((float)diff * ease);
+                if (val < 0) val = 0;
+                if (val > 255) val = 255;
+                w->unresp_overlay_alpha = (uint32_t)val;
+            }
+            dirty_rect_union(w->x + IRIS_WIN_BORDER_PX,
+                             w->y + IRIS_WIN_BORDER_PX + IRIS_WIN_TITLEBAR_H,
+                             w->client_w, w->client_h);
+            any = true;
+        }
+
+        /* 3. Standard Metro open/close/maximize/minimize animations */
         if (w->anim_kind == 0u) continue;
         uint64_t dur = (w->anim_kind == 2u) ? 110000000ULL : 140000000ULL;
         if (now - w->anim_start_ns >= dur) {
@@ -407,8 +453,8 @@ void fill_rect_pixman(pixman_image_t* dst, int32_t x, int32_t y,
     pixman_image_fill_rectangles(PIXMAN_OP_SRC, dst, &col, 1, &rect);
 }
 
-static void fill_rect_pixman_over(pixman_image_t* dst, int32_t x, int32_t y,
-                                  uint32_t w, uint32_t h, uint32_t argb) {
+void fill_rect_pixman_over(pixman_image_t* dst, int32_t x, int32_t y,
+                           uint32_t w, uint32_t h, uint32_t argb) {
     if (!dst || w == 0 || h == 0) {
         return;
     }
@@ -912,14 +958,66 @@ void dirty_rect_union_window(const comp_window_t* win) {
 
 static char                g_dialog_headline[128] = "The display server restarted because of a problem.";
 static iris_sys_app_info_t g_oom_apps[16];
-static uint32_t            g_oom_app_count = 0;
+static uint32_t            g_oom_app_count          = 0;
+static uint32_t            g_oom_free_mb            = 0;
+static bool                g_oom_dismissed          = false;
+static uint64_t            g_oom_dismiss_free_bytes = 0;
+
+static bool query_kmem_free_and_thresh(uint64_t* out_free, uint64_t* out_thresh) {
+    if (g_root_resource == ZX_HANDLE_INVALID) return false;
+    zx_info_kmem_stats_t ks;
+    memset(&ks, 0, sizeof(ks));
+    if (zx_object_get_info(g_root_resource, ZX_INFO_KMEM_STATS, &ks, sizeof(ks), NULL, NULL) != ZX_OK) {
+        return false;
+    }
+    uint64_t thresh = ks.total_bytes / 9ULL; /* ~11% (~56 MB on 512 MB), well above 16 MB kernel redline */
+    if (thresh > (64ULL * 1024ULL * 1024ULL)) thresh = 64ULL * 1024ULL * 1024ULL;
+    if (thresh < (36ULL * 1024ULL * 1024ULL)) thresh = 36ULL * 1024ULL * 1024ULL;
+    if (out_free)   *out_free   = ks.free_bytes;
+    if (out_thresh) *out_thresh = thresh;
+    return true;
+}
+
+static uint32_t populate_killable_oom_apps(iris_sys_app_info_t* dst, uint32_t max_dst) {
+    iris_sys_app_info_t raw[32];
+    uint32_t raw_cnt = 0;
+    if (login_list_running_apps(raw, 32u, &raw_cnt) != ZX_OK) {
+        return 0;
+    }
+    uint32_t out_cnt = 0;
+    for (uint32_t i = 0; i < raw_cnt && out_cnt < max_dst; ++i) {
+        if (strcmp(raw[i].path, "/System/Bin/shell") == 0 ||
+            strcmp(raw[i].name, "Desktop Shell") == 0 ||
+            strcmp(raw[i].name, "shell") == 0) {
+            continue;
+        }
+        dst[out_cnt++] = raw[i];
+    }
+    return out_cnt;
+}
+
+static void format_oom_app_label(const iris_sys_app_info_t* app, char* out, size_t cap) {
+    const char* n = app->name[0] ? app->name : app->path;
+    const char* friendly = n;
+    if (strcmp(n, "terminal") == 0)      friendly = "Terminal";
+    else if (strcmp(n, "files") == 0)    friendly = "Files";
+    else if (strcmp(n, "sysmon") == 0)   friendly = "Task Manager";
+    else if (strcmp(n, "settings") == 0) friendly = "Settings";
+    snprintf(out, cap, "%s  (PID %llu)", friendly, (unsigned long long)app->pid);
+}
 
 void close_crash_dialog(void) {
     if (!g_crash_dialog_active) return;
-    g_crash_dialog_active = false;
-    g_oom_dialog_active   = false;
-    g_oom_app_count       = 0;
-    g_drag_crash          = false;
+    if (g_oom_dialog_active) {
+        g_oom_dismissed = true;
+        query_kmem_free_and_thresh(&g_oom_dismiss_free_bytes, NULL);
+    }
+    g_crash_dialog_active  = false;
+    g_oom_dialog_active    = false;
+    g_unresp_dialog_active = false;
+    g_unresp_window_id     = 0;
+    g_oom_app_count        = 0;
+    g_drag_crash           = false;
     if (g_crash_surface) {
         pixman_image_unref(g_crash_surface);
         g_crash_surface = NULL;
@@ -940,7 +1038,7 @@ void render_crash_dialog_contents(void) {
     fill_rect_pixman(g_crash_surface, 0, 0, cw, ch, 0xFFFFFFFFu);
 
     /* Accent bar / warning badge */
-    uint32_t badge_col = g_oom_dialog_active ? 0xFFD97706u : 0xFFDC2626u;
+    uint32_t badge_col = (g_oom_dialog_active || g_unresp_dialog_active) ? 0xFFD97706u : 0xFFDC2626u;
     fill_rect_pixman(g_crash_surface, 20, 18, 20, 20, badge_col);
     draw_text_ft_styled(g_crash_pixels, cw, ch, 27, 20, 14, FONT_STYLE_BOLD, "!", 0xFFFFFFFFu);
 
@@ -948,10 +1046,50 @@ void render_crash_dialog_contents(void) {
     draw_text_ft_styled(g_crash_pixels, cw, ch, 50, 19, 15,
                         FONT_STYLE_BOLD, g_dialog_headline, 0xFF111827u);
 
+    if (g_unresp_dialog_active) {
+        uint32_t box_x = 20u;
+        uint32_t box_y = 52u;
+        uint32_t box_w = cw - 40u;
+        uint32_t box_h = ch - 112u;
+        fill_rect_pixman(g_crash_surface, (int32_t)box_x, (int32_t)box_y, box_w, box_h, 0xFFF9FAFBu);
+        fill_rect_pixman(g_crash_surface, (int32_t)box_x, (int32_t)box_y, box_w, 1u, 0xFFD1D5DBu);
+        fill_rect_pixman(g_crash_surface, (int32_t)box_x, (int32_t)(box_y + box_h - 1u), box_w, 1u, 0xFFD1D5DBu);
+        fill_rect_pixman(g_crash_surface, (int32_t)box_x, (int32_t)box_y, 1u, box_h, 0xFFD1D5DBu);
+        fill_rect_pixman(g_crash_surface, (int32_t)(box_x + box_w - 1u), (int32_t)box_y, 1u, box_h, 0xFFD1D5DBu);
+
+        draw_text_ft(g_crash_pixels, cw, ch, (int32_t)box_x + 14, (int32_t)box_y + 14, 13,
+                     "The application is not responding to system requests.", 0xFF374151u);
+        draw_text_ft(g_crash_pixels, cw, ch, (int32_t)box_x + 14, (int32_t)box_y + 36, 13,
+                     "You can wait for it to recover, or close it now.", 0xFF374151u);
+        draw_text_ft_styled(g_crash_pixels, cw, ch, (int32_t)box_x + 14, (int32_t)box_y + 66, 12,
+                            FONT_STYLE_SEMIBOLD,
+                            "Warning: Closing this app may cause unsaved data to be lost.",
+                            0xFFB91C1Cu);
+
+        /* "Wait" button + "Close app" danger button */
+        int32_t btn_y = (int32_t)ch - 44;
+        int32_t wait_x = (int32_t)cw - 220;
+        int32_t close_x = (int32_t)cw - 118;
+        fill_rect_pixman(g_crash_surface, wait_x, btn_y, 90u, 28u, 0xFFE5E7EBu);
+        draw_text_ft_styled(g_crash_pixels, cw, ch, wait_x + 30, btn_y + 7, 13,
+                            FONT_STYLE_BOLD, "Wait", 0xFF111827u);
+        fill_rect_pixman(g_crash_surface, close_x, btn_y, 98u, 28u, UI_COLOR_DANGER);
+        draw_text_ft_styled(g_crash_pixels, cw, ch, close_x + 16, btn_y + 7, 13,
+                            FONT_STYLE_BOLD, "Close app", 0xFFFFFFFFu);
+        return;
+    }
+
     if (g_oom_dialog_active) {
-        draw_text_ft(g_crash_pixels, cw, ch, 20, 48, 12,
-                     "Close one or more applications below to free up memory and continue.",
-                     0xFF4B5563u);
+        char sub[128];
+        if (g_oom_free_mb > 0) {
+            snprintf(sub, sizeof(sub),
+                     "Available memory: %u MB free — Force Quit an app below to free memory.",
+                     g_oom_free_mb);
+        } else {
+            snprintf(sub, sizeof(sub),
+                     "Close one or more applications below to free up memory and continue.");
+        }
+        draw_text_ft(g_crash_pixels, cw, ch, 20, 48, 12, sub, 0xFF4B5563u);
 
         /* Running apps list box */
         uint32_t box_x = 20u;
@@ -966,7 +1104,7 @@ void render_crash_dialog_contents(void) {
 
         if (g_oom_app_count == 0) {
             draw_text_ft(g_crash_pixels, cw, ch, (int32_t)box_x + 14, (int32_t)box_y + 16, 12,
-                         "No running applications found.", 0xFF6B7280u);
+                         "No running user applications remain.", 0xFF6B7280u);
         } else {
             uint32_t max_rows = (box_h - 8u) / 34u;
             for (uint32_t i = 0; i < g_oom_app_count && i < max_rows; ++i) {
@@ -974,7 +1112,8 @@ void render_crash_dialog_contents(void) {
                 if (i > 0) {
                     fill_rect_pixman(g_crash_surface, (int32_t)box_x + 8, ry - 1, box_w - 16u, 1u, 0xFFE5E7EBu);
                 }
-                const char* label = (g_oom_apps[i].name[0] != '\0') ? g_oom_apps[i].name : g_oom_apps[i].path;
+                char label[96];
+                format_oom_app_label(&g_oom_apps[i], label, sizeof(label));
                 draw_text_ft_styled(g_crash_pixels, cw, ch, (int32_t)box_x + 12, ry + 8, 13,
                                     FONT_STYLE_BOLD, label, 0xFF111827u);
 
@@ -1073,10 +1212,18 @@ void compositor_show_error_dialog(const char* title, const char* headline, const
 
 void compositor_show_oom_dialog(void) {
     if (g_crash_dialog_active) {
+        /* Avoid setting g_oom_dismissed when replacing an existing dialog */
+        g_oom_dialog_active = false;
         close_crash_dialog();
     }
-    g_oom_app_count = 0;
-    login_list_running_apps(g_oom_apps, 16u, &g_oom_app_count);
+    g_oom_dismissed = false;
+    g_oom_app_count = populate_killable_oom_apps(g_oom_apps, 16u);
+    uint64_t free_bytes = 0;
+    if (query_kmem_free_and_thresh(&free_bytes, NULL)) {
+        g_oom_free_mb = (uint32_t)(free_bytes / (1024ULL * 1024ULL));
+    } else {
+        g_oom_free_mb = 0;
+    }
 
     uint32_t cw = 520u;
     uint32_t ch = 320u;
@@ -1096,6 +1243,7 @@ void compositor_show_oom_dialog(void) {
     g_crash_win.x = (int32_t)(g_fb_width - (cw + 2u * IRIS_WIN_BORDER_PX)) / 2;
     g_crash_win.y = (int32_t)(g_fb_height - (ch + IRIS_WIN_TITLEBAR_H + 2u * IRIS_WIN_BORDER_PX)) / 2;
     g_crash_win.client_surface = g_crash_surface;
+    g_crash_win.win_caps = WL_WIN_CAP_CLOSABLE;
     snprintf(g_crash_win.title, sizeof(g_crash_win.title), "Force Quit Applications");
     snprintf(g_dialog_headline, sizeof(g_dialog_headline), "Your system has run out of application memory.");
 
@@ -1105,6 +1253,48 @@ void compositor_show_oom_dialog(void) {
     dirty_rect_union(g_crash_win.x, g_crash_win.y,
                      cw + 2u * IRIS_WIN_BORDER_PX,
                      ch + IRIS_WIN_TITLEBAR_H + 2u * IRIS_WIN_BORDER_PX);
+}
+
+void compositor_check_memory_pressure(void) {
+    if (g_boot_splash_active || login_is_active()) return;
+    uint64_t free_bytes = 0;
+    uint64_t thresh     = 0;
+    if (!query_kmem_free_and_thresh(&free_bytes, &thresh)) return;
+
+    /* Clear dismissal latch once at least 8 MB above the low-memory threshold is recovered */
+    if (free_bytes >= thresh + (8ULL * 1024ULL * 1024ULL)) {
+        g_oom_dismissed          = false;
+        g_oom_dismiss_free_bytes = 0;
+    }
+
+    if (g_oom_dialog_active) {
+        uint32_t new_mb = (uint32_t)(free_bytes / (1024ULL * 1024ULL));
+        iris_sys_app_info_t refreshed[16];
+        uint32_t new_cnt = populate_killable_oom_apps(refreshed, 16u);
+        bool list_diff = (new_cnt != g_oom_app_count) ||
+                         (new_cnt > 0 && memcmp(refreshed, g_oom_apps, new_cnt * sizeof(iris_sys_app_info_t)) != 0);
+        if (new_mb != g_oom_free_mb || list_diff) {
+            g_oom_free_mb   = new_mb;
+            g_oom_app_count = new_cnt;
+            if (new_cnt > 0) {
+                memcpy(g_oom_apps, refreshed, new_cnt * sizeof(iris_sys_app_info_t));
+            }
+            render_crash_dialog_contents();
+            dirty_rect_union_window(&g_crash_win);
+        }
+        return;
+    }
+
+    if (!g_crash_dialog_active && free_bytes < thresh) {
+        bool dropped_more = (free_bytes + (8ULL * 1024ULL * 1024ULL) < g_oom_dismiss_free_bytes) ||
+                            (free_bytes < (28ULL * 1024ULL * 1024ULL));
+        if (!g_oom_dismissed || dropped_more) {
+            iris_sys_app_info_t probe[16];
+            if (populate_killable_oom_apps(probe, 16u) > 0u) {
+                compositor_show_oom_dialog();
+            }
+        }
+    }
 }
 
 bool oom_dialog_handle_click(int32_t local_x, int32_t local_y) {
@@ -1126,10 +1316,83 @@ bool oom_dialog_handle_click(int32_t local_x, int32_t local_y) {
                 g_oom_apps[j] = g_oom_apps[j + 1];
             }
             if (g_oom_app_count > 0) g_oom_app_count--;
+            uint64_t fb = 0;
+            if (query_kmem_free_and_thresh(&fb, NULL)) {
+                g_oom_free_mb = (uint32_t)(fb / (1024ULL * 1024ULL));
+            }
             render_crash_dialog_contents();
             dirty_rect_union_window(&g_crash_win);
             return true;
         }
+    }
+    return false;
+}
+
+void compositor_show_unresponsive_dialog(const comp_window_t* win) {
+    if (!win) return;
+    if (g_crash_dialog_active) {
+        close_crash_dialog();
+    }
+    uint32_t cw = 500u;
+    uint32_t ch = 216u;
+    g_crash_pixels = (uint32_t*)calloc((size_t)cw * ch, sizeof(uint32_t));
+    if (!g_crash_pixels) return;
+    g_crash_surface = pixman_image_create_bits(PIXMAN_a8r8g8b8, (int)cw, (int)ch, g_crash_pixels, (int)(cw * 4u));
+    if (!g_crash_surface) {
+        free(g_crash_pixels);
+        g_crash_pixels = NULL;
+        return;
+    }
+
+    memset(&g_crash_win, 0, sizeof(g_crash_win));
+    g_crash_win.window_id      = 0xFFFDu;
+    g_crash_win.client_w       = cw;
+    g_crash_win.client_h       = ch;
+    g_crash_win.x              = (int32_t)(g_fb_width - (cw + 2u * (uint32_t)IRIS_WIN_BORDER_PX)) / 2;
+    g_crash_win.y              = (int32_t)(g_fb_height - (ch + (uint32_t)IRIS_WIN_TITLEBAR_H + 2u * (uint32_t)IRIS_WIN_BORDER_PX)) / 2;
+    g_crash_win.client_surface = g_crash_surface;
+    g_crash_win.win_caps       = WL_WIN_CAP_CLOSABLE;
+    snprintf(g_crash_win.title, sizeof(g_crash_win.title), "Application Not Responding");
+    snprintf(g_dialog_headline, sizeof(g_dialog_headline), "\"%s\" is not responding.",
+             win->title[0] ? win->title : "Application");
+
+    g_oom_dialog_active    = false;
+    g_unresp_dialog_active = true;
+    g_unresp_window_id     = win->window_id;
+    render_crash_dialog_contents();
+    g_crash_dialog_active  = true;
+    dirty_rect_union_window(&g_crash_win);
+}
+
+bool unresp_dialog_handle_click(int32_t local_x, int32_t local_y) {
+    if (!g_unresp_dialog_active) return false;
+    uint32_t cw = g_crash_win.client_w;
+    uint32_t ch = g_crash_win.client_h;
+    int32_t btn_y   = (int32_t)ch - 44;
+    int32_t wait_x  = (int32_t)cw - 220;
+    int32_t close_x = (int32_t)cw - 118;
+
+    bool is_wait  = (local_x < 0 && local_y < 0) ||
+                    (local_x >= wait_x && local_x < wait_x + 90 && local_y >= btn_y && local_y < btn_y + 28);
+    bool is_close = (local_x >= close_x && local_x < close_x + 98 && local_y >= btn_y && local_y < btn_y + 28);
+
+    if (is_wait) {
+        comp_window_t* w = find_window(g_unresp_window_id, NULL);
+        close_crash_dialog();
+        if (w) {
+            w->unresp_dialog_shown = false;
+            wl_compositor_ping_window(w, true);
+        }
+        return true;
+    }
+    if (is_close) {
+        comp_window_t* w = find_window(g_unresp_window_id, NULL);
+        int cfd = (w && w->is_wayland) ? w->wl_client_fd : -1;
+        close_crash_dialog();
+        if (g_wl_server && cfd >= 0) {
+            wl_server_close_client(g_wl_server, cfd);
+        }
+        return true;
     }
     return false;
 }
@@ -2002,12 +2265,18 @@ void composite_window(const comp_window_t* win, bool is_focused) {
             fill_rect_pixman(g_backbuf_surface, tb_x, tb_y, win->client_w, IRIS_WIN_TITLEBAR_H, tb_bg_color);
             fill_rect_pixman(g_backbuf_surface, tb_x, tb_y + IRIS_WIN_TITLEBAR_H - 1, win->client_w, 1u, UI_COLOR_BORDER);
 
-            /* Left-aligned window title in Fira Sans */
+            /* Left-aligned window title (prefixed with "(Unresponsive) " when hung) */
+            char display_title[96];
+            if (win->is_unresponsive) {
+                snprintf(display_title, sizeof(display_title), "(Unresponsive) %s", win->title);
+            } else {
+                snprintf(display_title, sizeof(display_title), "%s", win->title);
+            }
             draw_text_ft_ex(g_backbuf_pixels, g_fb_width, g_fb_height,
                             tb_x + 12, tb_y + 8, 13,
                             FONT_FAMILY_SANS,
                             is_focused ? FONT_WEIGHT_MEDIUM : FONT_WEIGHT_REGULAR,
-                            false, win->title, title_fg_color);
+                            false, display_title, title_fg_color);
 
             /* Right-aligned sharp Modern UI caption buttons respecting win->win_caps */
             uint32_t caps = (win->win_caps != 0u) ? win->win_caps : WL_WIN_CAP_ALL;
@@ -2076,10 +2345,14 @@ void composite_window(const comp_window_t* win, bool is_focused) {
                                              g_active_clip.x, g_active_clip.y,
                                              (int32_t)g_active_clip.w, (int32_t)g_active_clip.h);
     if (client_intersects) {
-        pixman_op_t client_op = (win->flags & IRIS_WIN_FLAG_TRANSLUCENT) ? PIXMAN_OP_OVER : PIXMAN_OP_SRC;
         blit_surface_clamped(win->client_surface, (int32_t)win->client_w, (int32_t)win->client_h,
                              g_backbuf_surface, (int32_t)g_fb_width, (int32_t)g_fb_height,
-                             client_dst_x, client_dst_y, client_op);
+                             client_dst_x, client_dst_y, PIXMAN_OP_SRC);
+        if (win->unresp_overlay_alpha > 0u) {
+            fill_rect_pixman_over(g_backbuf_surface, client_dst_x, client_dst_y,
+                                  win->client_w, win->client_h,
+                                  (win->unresp_overlay_alpha << 24));
+        }
     }
 }
 
@@ -2305,7 +2578,7 @@ void composite_and_flush(int32_t dmg_x, int32_t dmg_y, uint32_t dmg_w, uint32_t 
         for (size_t i = g_num_windows; i > 0; --i) {
             const comp_window_t* w = &g_windows[i - 1];
             if (g_active_session_id != 0u && w->session_id != g_active_session_id) continue;
-            if (w->is_minimized || w->anim_kind != 0u || (w->flags & IRIS_WIN_FLAG_TRANSLUCENT)) {
+            if (w->is_minimized || w->anim_kind != 0u) {
                 continue;
             }
             if (rect_contains(w->x + IRIS_WIN_BORDER_PX,
@@ -2368,6 +2641,10 @@ void composite_and_flush(int32_t dmg_x, int32_t dmg_y, uint32_t dmg_w, uint32_t 
         g_boot_login_fade_active = false;
         free(g_boot_login_target_pixels);
         g_boot_login_target_pixels = NULL;
+        if (!g_wallpaper_fade_active && g_wallpaper_prev_pixels) {
+            free(g_wallpaper_prev_pixels);
+            g_wallpaper_prev_pixels = NULL;
+        }
     }
 
     if (!skip_wallpaper) {
@@ -2381,6 +2658,10 @@ void composite_and_flush(int32_t dmg_x, int32_t dmg_y, uint32_t dmg_w, uint32_t 
                                  dmg_x, dmg_y, dmg_w, dmg_h, alpha);
             if (alpha >= 256u) {
                 g_wallpaper_fade_active = false;
+                if (!g_boot_login_fade_active) {
+                    free(g_wallpaper_prev_pixels);
+                    g_wallpaper_prev_pixels = NULL;
+                }
             }
         } else {
             pixman_image_composite32(PIXMAN_OP_SRC,
@@ -2399,6 +2680,18 @@ void composite_and_flush(int32_t dmg_x, int32_t dmg_y, uint32_t dmg_w, uint32_t 
         fill_rect_pixman(g_backbuf_surface, dmg_x, dmg_y, dmg_w, dmg_h, UI_COLOR_ACCENT);
         login_render(g_backbuf_pixels, g_backbuf_surface, g_fb_width, g_fb_height);
     } else {
+        /* 1b. Render BACKGROUND / BOTTOM Wayland layers beneath windows */
+        for (size_t li = 0; li < g_num_wl_layers; ++li) {
+            if (g_active_session_id != 0u && g_wl_layers[li].session_id != g_active_session_id) continue;
+            if (g_wl_layers[li].layer >= ZWLR_LAYER_TOP) continue;
+            if (g_wl_layers[li].surface != NULL) {
+                blit_surface_clamped(g_wl_layers[li].surface,
+                                     (int32_t)g_wl_layers[li].w, (int32_t)g_wl_layers[li].h,
+                                     g_backbuf_surface, (int32_t)g_fb_width, (int32_t)g_fb_height,
+                                     g_wl_layers[li].x, g_wl_layers[li].y, PIXMAN_OP_OVER);
+            }
+        }
+
         /* 2. Composite visible windows in Z-order belonging to the active user session */
         size_t top_active_idx = g_num_windows;
         for (size_t i = g_num_windows; i > 0; --i) {
@@ -2453,9 +2746,10 @@ void composite_and_flush(int32_t dmg_x, int32_t dmg_y, uint32_t dmg_w, uint32_t 
             fill_rect_pixman(g_backbuf_surface, px + (int32_t)pw - 2, py, 2u, ph, UI_COLOR_ACCENT);
         }
 
-        /* 2b. Render standalone Wayland shell layers belonging to the active user session */
+        /* 2b. Render TOP & OVERLAY Wayland shell layers in sorted Z-order above windows */
         for (size_t li = 0; li < g_num_wl_layers; ++li) {
             if (g_active_session_id != 0u && g_wl_layers[li].session_id != g_active_session_id) continue;
+            if (g_wl_layers[li].layer < ZWLR_LAYER_TOP) continue;
             if (g_wl_layers[li].surface != NULL) {
                 blit_surface_clamped(g_wl_layers[li].surface,
                                      (int32_t)g_wl_layers[li].w, (int32_t)g_wl_layers[li].h,

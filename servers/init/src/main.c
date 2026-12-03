@@ -1533,30 +1533,6 @@ static void register_gpu_client(zx_handle_t gpu_ch, zx_handle_t new_srv) {
     }
 }
 
-static zx_handle_t request_compositor_client_channel(zx_handle_t comp_ch) {
-    if (comp_ch == ZX_HANDLE_INVALID) return ZX_HANDLE_INVALID;
-    static uint32_t s_comp_txid = 800;
-    iris_msg_hdr_t req;
-    iris_msg_hdr_init(&req, IRIS_PROTO_COMPOSITOR, IRIS_COMPOSITOR_OP_OPEN_CLIENT, ++s_comp_txid, 0);
-
-    zx_status_t st = g_zx_channel_write(comp_ch, 0, &req, sizeof(req), NULL, 0);
-    if (st != ZX_OK) return ZX_HANDLE_INVALID;
-
-    zx_signals_t obs = 0;
-    st = g_zx_object_wait_one(comp_ch, ZX_CHANNEL_READABLE, ZX_TIME_INFINITE, &obs);
-    if (st != ZX_OK) return ZX_HANDLE_INVALID;
-
-    uint8_t rep[sizeof(iris_msg_hdr_t) + 64];
-    zx_handle_t cli = ZX_HANDLE_INVALID;
-    uint32_t act_b = 0, act_h = 0;
-    st = g_zx_channel_read(comp_ch, 0, rep, &cli, sizeof(rep), 1, &act_b, &act_h);
-    if (st != ZX_OK || act_h < 1) {
-        if (cli != ZX_HANDLE_INVALID) g_zx_handle_close(cli);
-        return ZX_HANDLE_INVALID;
-    }
-    return cli;
-}
-
 static zx_handle_t request_pty_client_channel(zx_handle_t pty_ch) {
     if (pty_ch == ZX_HANDLE_INVALID) return ZX_HANDLE_INVALID;
     static uint32_t s_pty_txid = 500;
@@ -1949,6 +1925,7 @@ static size_t       g_sys_ctrl_cap  = 0;
 
 typedef struct tracked_app {
     zx_handle_t proc;
+    zx_handle_t job;
     zx_koid_t   pid;
     uint32_t    session_id;
     char        name[32];
@@ -1957,8 +1934,12 @@ typedef struct tracked_app {
 static tracked_app_t* g_tracked_apps = NULL;
 static size_t         g_tracked_apps_cap = 0;
 
-static void track_session_app(zx_handle_t proc, uint32_t session_id, const char* name, const char* path) {
-    if (proc == ZX_HANDLE_INVALID) return;
+static void track_session_app(zx_handle_t proc, zx_handle_t job, uint32_t session_id,
+                              const char* name, const char* path) {
+    if (proc == ZX_HANDLE_INVALID) {
+        if (job != ZX_HANDLE_INVALID) g_zx_handle_close(job);
+        return;
+    }
     size_t slot = g_tracked_apps_cap;
     for (size_t i = 0; i < g_tracked_apps_cap; ++i) {
         if (g_tracked_apps[i].proc == ZX_HANDLE_INVALID) {
@@ -1972,12 +1953,14 @@ static void track_session_app(zx_handle_t proc, uint32_t session_id, const char*
             g_tracked_apps, g_tracked_apps_cap, new_cap, sizeof(tracked_app_t));
         if (!grown) {
             g_zx_handle_close(proc);
+            if (job != ZX_HANDLE_INVALID) g_zx_handle_close(job);
             return;
         }
         g_tracked_apps = grown;
         g_tracked_apps_cap = new_cap;
     }
     g_tracked_apps[slot].proc       = proc;
+    g_tracked_apps[slot].job        = job;
     g_tracked_apps[slot].pid        = get_handle_koid(proc);
     g_tracked_apps[slot].session_id = session_id;
     iris_memset(g_tracked_apps[slot].name, 0, sizeof(g_tracked_apps[slot].name));
@@ -2030,11 +2013,21 @@ static bool query_kmem_stats(iris_sys_mem_stats_t* out) {
     }
     out->total_bytes = ks.total_bytes;
     out->free_bytes  = ks.free_bytes;
-    uint64_t thresh  = ks.total_bytes / 20ULL; /* 5% of physical RAM */
-    if (thresh > (24ULL * 1024ULL * 1024ULL)) thresh = 24ULL * 1024ULL * 1024ULL;
-    if (thresh < (12ULL * 1024ULL * 1024ULL)) thresh = 12ULL * 1024ULL * 1024ULL;
+    /* Keep user-space OOM warning (~11% of RAM, ~56 MB on 512 MB) well above
+     * Zircon's emergency kernel.oom.redline-mb=16 floor so the Force Quit
+     * Applications dialog always prompts the user before any process is killed. */
+    uint64_t thresh  = ks.total_bytes / 9ULL;
+    if (thresh > (64ULL * 1024ULL * 1024ULL)) thresh = 64ULL * 1024ULL * 1024ULL;
+    if (thresh < (36ULL * 1024ULL * 1024ULL)) thresh = 36ULL * 1024ULL * 1024ULL;
     out->low_mem_threshold = thresh;
     return true;
+}
+
+static void notify_compositor_oom(zx_handle_t comp_ch) {
+    if (comp_ch == ZX_HANDLE_INVALID || !g_zx_channel_write) return;
+    iris_msg_hdr_t oreq;
+    iris_msg_hdr_init(&oreq, IRIS_PROTO_COMPOSITOR, IRIS_COMPOSITOR_OP_SHOW_OOM, 0x7102u, 0);
+    g_zx_channel_write(comp_ch, 0, &oreq, sizeof(oreq), NULL, 0);
 }
 
 static zx_status_t spawn_compositor(zx_handle_t gpu_ch, zx_handle_t fs_ch,
@@ -2121,22 +2114,22 @@ static zx_status_t spawn_session_app(zx_handle_t term_job,
         return ZX_ERR_UNAVAILABLE;
     }
 
-    zx_handle_t app_comp_client = (opt_comp_cli != ZX_HANDLE_INVALID)
-                                      ? opt_comp_cli
-                                      : request_compositor_client_channel(comp_client);
+    if (opt_comp_cli != ZX_HANDLE_INVALID && g_zx_handle_close) {
+        g_zx_handle_close(opt_comp_cli);
+    }
     zx_handle_t app_fs_client   = request_fs_client_channel(fshost_client);
     zx_handle_t app_pty_client  = request_pty_client_channel(pty_client);
     zx_handle_t app_net_client  = request_net_client_channel(net_client);
+    (void)comp_client;
     (void)sys_ctrl_cli;
     zx_handle_t sys_dup_app     = create_sys_ctrl_client();
 
-    spawn_handle_t app_hnds[5];
+    spawn_handle_t app_hnds[4];
     size_t num_app_hnds = 0;
-    if (app_fs_client != ZX_HANDLE_INVALID)   app_hnds[num_app_hnds++] = (spawn_handle_t){ app_fs_client,   PA_HND(PA_NS_DIR, 0) };
-    if (app_pty_client != ZX_HANDLE_INVALID)  app_hnds[num_app_hnds++] = (spawn_handle_t){ app_pty_client,  PA_HND(PA_USER0, 0) };
-    if (app_comp_client != ZX_HANDLE_INVALID) app_hnds[num_app_hnds++] = (spawn_handle_t){ app_comp_client, PA_HND(PA_USER0, 1) };
-    if (sys_dup_app != ZX_HANDLE_INVALID)     app_hnds[num_app_hnds++] = (spawn_handle_t){ sys_dup_app,     PA_HND(PA_USER2, 1) };
-    if (app_net_client != ZX_HANDLE_INVALID)  app_hnds[num_app_hnds++] = (spawn_handle_t){ app_net_client,  PA_HND(PA_USER2, 2) };
+    if (app_fs_client != ZX_HANDLE_INVALID)  app_hnds[num_app_hnds++] = (spawn_handle_t){ app_fs_client,  PA_HND(PA_NS_DIR, 0) };
+    if (app_pty_client != ZX_HANDLE_INVALID) app_hnds[num_app_hnds++] = (spawn_handle_t){ app_pty_client, PA_HND(PA_USER0, 0) };
+    if (sys_dup_app != ZX_HANDLE_INVALID)    app_hnds[num_app_hnds++] = (spawn_handle_t){ sys_dup_app,    PA_HND(PA_USER2, 1) };
+    if (app_net_client != ZX_HANDLE_INVALID) app_hnds[num_app_hnds++] = (spawn_handle_t){ app_net_client, PA_HND(PA_USER2, 2) };
 
     const char* app_argv[4];
     int app_argc = 0;
@@ -2789,7 +2782,8 @@ __attribute__((noreturn)) void _start(void* start_arg, void* vdso_base) {
                                         zx_status_t sst = spawn_vfs_binary(sh_job, fshost_client, "shell", "/System/Bin/shell",
                                                                            1, sh_argv, sh_hnds, num_sh_hnds, &spawned_shell);
                                         if (sst == ZX_OK) {
-                                            track_session_app(spawned_shell, assigned_sid, "Desktop Shell", "/System/Bin/shell");
+                                            track_session_app(spawned_shell, ZX_HANDLE_INVALID,
+                                                              assigned_sid, "Desktop Shell", "/System/Bin/shell");
                                             log_status(STATUS_OKAY, "init", "Started concurrent session (user=%s, sid=%u).",
                                                        sessions[free_slot].username, assigned_sid);
                                         } else {
@@ -2840,8 +2834,9 @@ __attribute__((noreturn)) void _start(void* start_arg, void* vdso_base) {
                             } else if (low_mem) {
                                 if (opt_comp_cli != ZX_HANDLE_INVALID) g_zx_handle_close(opt_comp_cli);
                                 spawn_st = ZX_ERR_NO_MEMORY;
-                                log_status(STATUS_WARN, "init", "Low memory (%llu MB free) — blocking new app launch.",
+                                log_status(STATUS_WARN, "init", "Low memory (%llu MB free) — prompting Force Quit dialog.",
                                            (unsigned long long)(mem_stats.free_bytes / (1024ULL * 1024ULL)));
+                                notify_compositor_oom(comp_client);
                             } else if (target_job == ZX_HANDLE_INVALID) {
                                 if (opt_comp_cli != ZX_HANDLE_INVALID) g_zx_handle_close(opt_comp_cli);
                                 spawn_st = ZX_ERR_BAD_STATE;
@@ -2881,11 +2876,17 @@ __attribute__((noreturn)) void _start(void* start_arg, void* vdso_base) {
                                     spawn_st = spawn_session_app(app_target_job, fshost_client, pty_client, comp_client,
                                                                  sys_ctrl_cli, net_client, opt_comp_cli, safe_app_id, safe_bin_path,
                                                                  session_is_guest, session_username, &spawned_proc);
-                                    if (leaf_job != ZX_HANDLE_INVALID) g_zx_handle_close(leaf_job);
                                     if (spawn_st == ZX_OK) {
-                                        track_session_app(spawned_proc, cur_sid, safe_app_id, safe_bin_path);
+                                        track_session_app(spawned_proc, leaf_job, cur_sid, safe_app_id, safe_bin_path);
                                     } else {
                                         if (spawned_proc != ZX_HANDLE_INVALID) g_zx_handle_close(spawned_proc);
+                                        if (leaf_job != ZX_HANDLE_INVALID) {
+                                            if (g_zx_task_kill) g_zx_task_kill(leaf_job);
+                                            g_zx_handle_close(leaf_job);
+                                        }
+                                        if (spawn_st == ZX_ERR_NO_MEMORY) {
+                                            notify_compositor_oom(comp_client);
+                                        }
                                         log_status(STATUS_FAIL, "init", "Failed to start %s (%s, status=%d).",
                                                    safe_app_id, safe_bin_path, spawn_st);
                                     }
@@ -2930,7 +2931,11 @@ __attribute__((noreturn)) void _start(void* start_arg, void* vdso_base) {
                                     (const iris_sys_kill_app_req_t*)(msg_buf + sizeof(iris_msg_hdr_t));
                                 for (size_t ta = 0; ta < g_tracked_apps_cap; ++ta) {
                                     if (g_tracked_apps[ta].proc != ZX_HANDLE_INVALID && g_tracked_apps[ta].pid == kreq->pid) {
-                                        kst = g_zx_task_kill ? g_zx_task_kill(g_tracked_apps[ta].proc) : ZX_ERR_NOT_SUPPORTED;
+                                        if (g_tracked_apps[ta].job != ZX_HANDLE_INVALID && g_zx_task_kill) {
+                                            kst = g_zx_task_kill(g_tracked_apps[ta].job);
+                                        } else {
+                                            kst = g_zx_task_kill ? g_zx_task_kill(g_tracked_apps[ta].proc) : ZX_ERR_NOT_SUPPORTED;
+                                        }
                                         break;
                                     }
                                 }
@@ -3120,6 +3125,11 @@ __attribute__((noreturn)) void _start(void* start_arg, void* vdso_base) {
                     log_proc_exit(g_tracked_apps[slot].proc, g_tracked_apps[slot].pid, g_tracked_apps[slot].path);
                     g_zx_handle_close(g_tracked_apps[slot].proc);
                     g_tracked_apps[slot].proc = ZX_HANDLE_INVALID;
+                    if (g_tracked_apps[slot].job != ZX_HANDLE_INVALID) {
+                        if (g_zx_task_kill) g_zx_task_kill(g_tracked_apps[slot].job);
+                        g_zx_handle_close(g_tracked_apps[slot].job);
+                        g_tracked_apps[slot].job = ZX_HANDLE_INVALID;
+                    }
                     g_tracked_apps[slot].pid  = 0;
 
                     /* Self-healing desktop shell: if /System/Bin/shell was killed (e.g. OOM or crash)
@@ -3142,7 +3152,8 @@ __attribute__((noreturn)) void _start(void* start_arg, void* vdso_base) {
                                 zx_handle_t respawned = ZX_HANDLE_INVALID;
                                 if (spawn_vfs_binary(sh_job, fshost_client, "shell", "/System/Bin/shell",
                                                      1, sh_argv, sh_hnds, num_sh_hnds, &respawned) == ZX_OK) {
-                                    track_session_app(respawned, exited_sid, "Desktop Shell", "/System/Bin/shell");
+                                    track_session_app(respawned, ZX_HANDLE_INVALID,
+                                                      exited_sid, "Desktop Shell", "/System/Bin/shell");
                                     log_status(STATUS_OKAY, "init", "Auto-respawned Desktop Shell for user=%s (sid=%u).",
                                                sessions[s].username, exited_sid);
                                 } else if (respawned != ZX_HANDLE_INVALID) {
@@ -3185,6 +3196,12 @@ __attribute__((noreturn)) void _start(void* start_arg, void* vdso_base) {
                     log_status(STATUS_FAIL, "init", "Failed to respawn display server.");
                 } else {
                     arm_port_wait(proc_comp, 1, 0, ZX_PROCESS_TERMINATED);
+                    if (comp_client != ZX_HANDLE_INVALID && net_client != ZX_HANDLE_INVALID) {
+                        zx_handle_t comp_net_ch = request_net_client_channel(net_client);
+                        if (comp_net_ch != ZX_HANDLE_INVALID) {
+                            send_compositor_boot_stage(comp_client, 6u, comp_net_ch);
+                        }
+                    }
                 }
             } else if (kind == 7 && (pending & ZX_PROCESS_TERMINATED)) {
                 g_zx_handle_close(proc_headless_shell);

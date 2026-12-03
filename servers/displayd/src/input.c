@@ -2,13 +2,52 @@
  * irisOS - Modern 64-bit Microkernel Operating System
  *
  * File: servers/displayd/src/input.c
- * Purpose: VirtIO Input (keyboard/tablet) and UART Serial event processing.
+ * Purpose: VirtIO Input (keyboard/tablet) and UART Serial event processing,
+ *          pointer grabs, hover-leave tracking, per-window cursor restoration,
+ *          and evdev+UTF-8 keyboard routing.
  *
  * Licensing: MIT License. Permissive Zone 1 / Ring 3 system server.
  */
 
 #include "compositor.h"
 #include "login.h"
+
+/* Window-level pointer grab & hover tracking */
+static uint32_t s_win_grab_id  = 0;
+static uint32_t s_win_hover_id = 0;
+
+void input_reset_window_state(uint32_t removed_window_id) {
+    if (removed_window_id == 0) {
+        g_drag_window_id   = 0;
+        g_resize_window_id = 0;
+        g_resize_edges     = 0;
+        g_resize_preview_w = 0;
+        g_resize_preview_h = 0;
+        s_win_grab_id      = 0;
+        s_win_hover_id     = 0;
+        g_drag_crash       = false;
+        return;
+    }
+    if (g_drag_window_id == removed_window_id) g_drag_window_id = 0;
+    if (g_resize_window_id == removed_window_id) {
+        g_resize_window_id = 0;
+        g_resize_edges     = 0;
+        g_resize_preview_w = 0;
+        g_resize_preview_h = 0;
+        compositor_set_cursor_shape(WL_CURSOR_ARROW);
+    }
+    if (s_win_grab_id == removed_window_id)  s_win_grab_id  = 0;
+    if (s_win_hover_id == removed_window_id) s_win_hover_id = 0;
+}
+
+static void clear_win_hover(void) {
+    if (s_win_hover_id == 0) return;
+    comp_window_t* prev = find_window(s_win_hover_id, NULL);
+    if (prev && prev->is_wayland) {
+        wl_compositor_send_window_leave(prev);
+    }
+    s_win_hover_id = 0;
+}
 
 /* ==============================================================================
  * UART Serial Console RX Thread
@@ -48,11 +87,8 @@ static void uart_rx_thread_entry(uintptr_t arg) {
  * ============================================================================== */
 
 void init_input_subsystems(void) {
-    if (g_root_resource == ZX_HANDLE_INVALID) {
-        return;
-    }
+    if (g_root_resource == ZX_HANDLE_INVALID) return;
 
-    /* 1. Discover and bind all PCIe VirtIO Input devices (keyboard + tablet) */
     uint64_t ecam_phys = pci_get_default_ecam_base();
     zx_handle_t ecam_vmo = ZX_HANDLE_INVALID;
     if (ecam_phys != 0 &&
@@ -75,10 +111,10 @@ void init_input_subsystems(void) {
                     break;
                 }
             }
+            zx_vmar_unmap(zx_vmar_root_self(), ecam_vaddr, PCI_ECAM_SIZE_16_BUSES);
         }
     }
 
-    /* 2. Start UART serial console reader thread */
     zx_handle_t proc = zx_process_self();
     if (proc == ZX_HANDLE_INVALID) proc = iris_process_self();
     if (proc != ZX_HANDLE_INVALID) {
@@ -102,35 +138,32 @@ void init_input_subsystems(void) {
 }
 
 /* ==============================================================================
- * Keyboard Event Routing (Decoupled from Rendering)
+ * Keyboard Event Routing
  * ============================================================================== */
 
-void route_key_to_focused_window(char ch) {
-    if (taskbar_wake_from_sleep()) {
-        compositor_invalidate_crossfade_target();
-        return;
-    }
-
+void route_key_to_focused_window(uint32_t keycode, uint32_t state, uint32_t mods, char ch) {
     if (login_is_active()) {
-        login_handle_key(ch);
+        if (state != 0u) {
+            if (ch != 0) login_handle_key(ch);
+            else if (keycode != 0) login_handle_special_key(keycode);
+        }
         return;
     }
 
     if (g_crash_dialog_active) {
-        if (ch == '\r' || ch == '\n' || ch == ' ' || (uint8_t)ch == 27) {
+        if (state != 0u && !g_unresp_dialog_active &&
+            (ch == '\r' || ch == '\n' || ch == ' ' || (uint8_t)ch == 27 || keycode == 1u || keycode == 28u)) {
             close_crash_dialog();
-            return;
         }
+        return;
     }
 
     for (size_t i = g_num_windows; i > 0; --i) {
         comp_window_t* focused = &g_windows[i - 1];
         if (g_active_session_id != 0u && focused->session_id != g_active_session_id) continue;
-        if (focused->is_minimized) continue;
+        if (focused->is_minimized || focused->pending_close || focused->anim_kind == 2u || focused->anim_kind == 4u) continue;
         if (focused->is_wayland) {
-            wl_compositor_send_key(focused, ch);
-        } else {
-            window_push_key(focused, ch);
+            wl_compositor_send_key_ex(focused, keycode, state, mods, (uint32_t)(uint8_t)ch);
         }
         break;
     }
@@ -141,11 +174,11 @@ void route_key_to_focused_window(char ch) {
  * ============================================================================== */
 
 static uint32_t hit_test_resize_edges(const comp_window_t* w, int32_t mx, int32_t my) {
-    if (!w || w->is_minimized || w->is_maximized) return 0u;
+    if (!w || w->is_minimized || w->is_maximized || w->pending_close || w->anim_kind == 2u || w->anim_kind == 4u) return 0u;
     uint32_t caps = (w->win_caps != 0u) ? w->win_caps : WL_WIN_CAP_ALL;
     if (!(caps & WL_WIN_CAP_RESIZABLE)) return 0u;
-    int32_t fw = (int32_t)(w->client_w + 2u * IRIS_WIN_BORDER_PX);
-    int32_t fh = (int32_t)(w->client_h + IRIS_WIN_TITLEBAR_H + 2u * IRIS_WIN_BORDER_PX);
+    int32_t fw = (int32_t)(w->client_w + 2u * (uint32_t)IRIS_WIN_BORDER_PX);
+    int32_t fh = (int32_t)(w->client_h + (uint32_t)IRIS_WIN_TITLEBAR_H + 2u * (uint32_t)IRIS_WIN_BORDER_PX);
     const int32_t pad = 6;
     if (mx < w->x - pad || mx > w->x + fw + pad || my < w->y - pad || my > w->y + fh + pad) return 0u;
     uint32_t edges = 0u;
@@ -170,10 +203,11 @@ void handle_mouse_button(bool pressed) {
         if (g_resize_window_id != 0u) {
             comp_window_t* rw = find_window(g_resize_window_id, NULL);
             if (rw && rw->is_wayland && g_resize_preview_w >= 280u && g_resize_preview_h >= 180u) {
+                dirty_rect_union_window(rw);
                 rw->x = g_resize_preview_x;
                 rw->y = g_resize_preview_y;
-                uint32_t new_cw = g_resize_preview_w - 2u * IRIS_WIN_BORDER_PX;
-                uint32_t new_ch = g_resize_preview_h - IRIS_WIN_TITLEBAR_H - 2u * IRIS_WIN_BORDER_PX;
+                uint32_t new_cw = g_resize_preview_w - 2u * (uint32_t)IRIS_WIN_BORDER_PX;
+                uint32_t new_ch = g_resize_preview_h - (uint32_t)IRIS_WIN_TITLEBAR_H - 2u * (uint32_t)IRIS_WIN_BORDER_PX;
                 if (g_wl_server && rw->wl_client_fd >= 0) {
                     wl_server_send_surface_configure(g_wl_server, rw->wl_client_fd, rw->wl_surface_id, new_cw, new_ch);
                 }
@@ -186,30 +220,28 @@ void handle_mouse_button(bool pressed) {
             dirty_rect_union(0, 0, g_fb_width, g_fb_height);
             return;
         }
-        g_drag_window_id = 0;
-        g_drag_crash     = false;
+        if (g_drag_window_id != 0u || g_drag_crash) {
+            g_drag_window_id = 0u;
+            g_drag_crash     = false;
+            return;
+        }
         if (login_is_active()) {
             login_handle_mouse_up(g_cursor_x, g_cursor_y, g_fb_width, g_fb_height);
+            return;
+        }
+        if (s_win_grab_id != 0u) {
+            comp_window_t* gw = find_window(s_win_grab_id, NULL);
+            s_win_grab_id = 0u;
+            if (gw && gw->is_wayland && !gw->is_minimized) {
+                int32_t lx = g_cursor_x - (gw->x + IRIS_WIN_BORDER_PX);
+                int32_t ly = g_cursor_y - (gw->y + IRIS_WIN_BORDER_PX + IRIS_WIN_TITLEBAR_H);
+                wl_compositor_send_window_pointer(gw, lx, ly, true, false);
+            }
             return;
         }
         if (g_num_wl_layers > 0 && wl_compositor_handle_pointer(g_cursor_x, g_cursor_y, true, false)) {
             return;
         }
-        for (size_t i = g_num_windows; i > 0; --i) {
-            comp_window_t* top = &g_windows[i - 1];
-            if (g_active_session_id != 0u && top->session_id != g_active_session_id) continue;
-            if (top->is_wayland && !top->is_minimized) {
-                int32_t lx = g_cursor_x - (top->x + IRIS_WIN_BORDER_PX);
-                int32_t ly = g_cursor_y - (top->y + IRIS_WIN_BORDER_PX + IRIS_WIN_TITLEBAR_H);
-                wl_compositor_send_window_pointer(top, lx, ly, true, false);
-                break;
-            }
-        }
-        return;
-    }
-
-    if (taskbar_wake_from_sleep()) {
-        compositor_invalidate_crossfade_target();
         return;
     }
 
@@ -219,36 +251,42 @@ void handle_mouse_button(bool pressed) {
     }
 
     if (g_crash_dialog_active && g_crash_surface != NULL) {
-        uint32_t fw = g_crash_win.client_w + (2u * IRIS_WIN_BORDER_PX);
+        uint32_t fw = g_crash_win.client_w + (2u * (uint32_t)IRIS_WIN_BORDER_PX);
         int32_t  tb_bottom = g_crash_win.y + IRIS_WIN_BORDER_PX + IRIS_WIN_TITLEBAR_H;
 
-        /* Check right-aligned close button on title bar (tb_x + cw - 28, tb_y + 4, size 26x22) */
         int32_t tb_x = g_crash_win.x + IRIS_WIN_BORDER_PX;
         int32_t tb_y = g_crash_win.y + IRIS_WIN_BORDER_PX;
-        int32_t btn_cls_x = tb_x + (int32_t)g_crash_win.client_w - 28;
-        int32_t btn_y     = tb_y + 4;
-        if (g_cursor_x >= btn_cls_x && g_cursor_x < btn_cls_x + 26 &&
-            g_cursor_y >= btn_y && g_cursor_y < btn_y + 22) {
-            close_crash_dialog();
+        int32_t btn_cls_x = tb_x + (int32_t)g_crash_win.client_w - 30;
+        if (g_cursor_x >= btn_cls_x && g_cursor_x < tb_x + (int32_t)g_crash_win.client_w &&
+            g_cursor_y >= tb_y && g_cursor_y < tb_y + IRIS_WIN_TITLEBAR_H) {
+            if (g_unresp_dialog_active) {
+                /* Treat [X] on the Not Responding dialog as "Wait" */
+                unresp_dialog_handle_click(-1, -1);
+            } else {
+                close_crash_dialog();
+            }
             return;
         }
 
-        /* Check "OK" / "Close" button in client area (btn_x = cw - 110, btn_y = ch - 44, size 90x28) */
         int32_t client_top_x = g_crash_win.x + IRIS_WIN_BORDER_PX;
         int32_t client_top_y = g_crash_win.y + IRIS_WIN_BORDER_PX + IRIS_WIN_TITLEBAR_H;
-        if (g_oom_dialog_active &&
-            oom_dialog_handle_click(g_cursor_x - client_top_x, g_cursor_y - client_top_y)) {
+        if (g_unresp_dialog_active) {
+            if (unresp_dialog_handle_click(g_cursor_x - client_top_x, g_cursor_y - client_top_y)) {
+                return;
+            }
+        } else if (g_oom_dialog_active &&
+                   oom_dialog_handle_click(g_cursor_x - client_top_x, g_cursor_y - client_top_y)) {
             return;
-        }
-        int32_t btn_x = client_top_x + (int32_t)g_crash_win.client_w - 110;
-        int32_t btn_y_ok = client_top_y + (int32_t)g_crash_win.client_h - 44;
-        if (g_cursor_x >= btn_x && g_cursor_x < btn_x + 90 &&
-            g_cursor_y >= btn_y_ok && g_cursor_y < btn_y_ok + 28) {
-            close_crash_dialog();
-            return;
+        } else {
+            int32_t btn_x = client_top_x + (int32_t)g_crash_win.client_w - 110;
+            int32_t btn_y_ok = client_top_y + (int32_t)g_crash_win.client_h - 44;
+            if (g_cursor_x >= btn_x && g_cursor_x < btn_x + 90 &&
+                g_cursor_y >= btn_y_ok && g_cursor_y < btn_y_ok + 28) {
+                close_crash_dialog();
+                return;
+            }
         }
 
-        /* Check if dragging title bar */
         if (g_cursor_x >= g_crash_win.x && g_cursor_x < g_crash_win.x + (int32_t)fw &&
             g_cursor_y >= g_crash_win.y && g_cursor_y < tb_bottom) {
             g_drag_crash = true;
@@ -258,22 +296,24 @@ void handle_mouse_button(bool pressed) {
         return;
     }
 
-    /* Check standalone Wayland shell layers (legacy built-in taskbar removed) */
+    /* Check standalone Wayland shell layers (TOP & OVERLAY) */
     if (g_num_wl_layers > 0 && wl_compositor_handle_pointer(g_cursor_x, g_cursor_y, true, true)) {
+        clear_win_hover();
         return;
     }
 
-    /* Hit-test windows from top of Z-order down to bottom (including 6px resize border) */
+    /* Hit-test windows from top of Z-order down to bottom */
     for (size_t idx = g_num_windows; idx > 0; --idx) {
         size_t i = idx - 1;
         comp_window_t* w = &g_windows[i];
         if (g_active_session_id != 0u && w->session_id != g_active_session_id) continue;
-        if (w->is_minimized) continue;
-        uint32_t fw = w->client_w + (2u * IRIS_WIN_BORDER_PX);
-        uint32_t fh = w->client_h + IRIS_WIN_TITLEBAR_H + (2u * IRIS_WIN_BORDER_PX);
+        if (w->is_minimized || w->pending_close || w->anim_kind == 2u || w->anim_kind == 4u) continue;
+        uint32_t fw = w->client_w + (2u * (uint32_t)IRIS_WIN_BORDER_PX);
+        uint32_t fh = w->client_h + (uint32_t)IRIS_WIN_TITLEBAR_H + (2u * (uint32_t)IRIS_WIN_BORDER_PX);
 
         uint32_t redges = hit_test_resize_edges(w, g_cursor_x, g_cursor_y);
         if (redges != 0u) {
+            clear_win_hover();
             if (i + 1 < g_num_windows) {
                 comp_window_t picked = g_windows[i];
                 for (size_t j = i; j + 1 < g_num_windows; ++j) g_windows[j] = g_windows[j + 1];
@@ -299,34 +339,31 @@ void handle_mouse_button(bool pressed) {
 
         if (g_cursor_x >= w->x && g_cursor_x < w->x + (int32_t)fw &&
             g_cursor_y >= w->y && g_cursor_y < w->y + (int32_t)fh) {
-            /* Bring window to front of Z-order if not already top */
             if (i + 1 < g_num_windows) {
                 comp_window_t picked = g_windows[i];
-                for (size_t j = i; j + 1 < g_num_windows; ++j) {
-                    g_windows[j] = g_windows[j + 1];
-                }
+                for (size_t j = i; j + 1 < g_num_windows; ++j) g_windows[j] = g_windows[j + 1];
                 g_windows[g_num_windows - 1] = picked;
                 w = &g_windows[g_num_windows - 1];
                 dirty_rect_union(0, 0, g_fb_width, g_fb_height);
             }
 
-            /* Check if click is inside the 30px title bar */
             int32_t tb_x = w->x + IRIS_WIN_BORDER_PX;
             int32_t tb_y = w->y + IRIS_WIN_BORDER_PX;
             uint32_t caps = (w->win_caps != 0u) ? w->win_caps : WL_WIN_CAP_ALL;
             if (g_cursor_y < tb_y + IRIS_WIN_TITLEBAR_H) {
+                clear_win_hover();
                 int32_t btn_min_x = tb_x + (int32_t)w->client_w - 90;
                 int32_t btn_max_x = tb_x + (int32_t)w->client_w - 60;
                 int32_t btn_cls_x = tb_x + (int32_t)w->client_w - 30;
                 if (w->client_w >= 110u && g_cursor_y >= tb_y && g_cursor_y < tb_y + IRIS_WIN_TITLEBAR_H) {
                     if ((caps & WL_WIN_CAP_MINIMIZABLE) && g_cursor_x >= btn_min_x && g_cursor_x < btn_max_x) {
-                        /* Metro minimize glide-down animation */
                         w->anim_kind     = 4u;
                         w->anim_start_ns = zx_clock_get_monotonic();
                         dirty_rect_union(0, 0, g_fb_width, g_fb_height);
                         break;
                     }
                     if ((caps & WL_WIN_CAP_MAXIMIZABLE) && g_cursor_x >= btn_max_x && g_cursor_x < btn_cls_x) {
+                        dirty_rect_union_window(w);
                         w->anim_kind     = 3u;
                         w->anim_start_ns = zx_clock_get_monotonic();
                         w->anim_from_x   = w->x;
@@ -339,8 +376,8 @@ void handle_mouse_button(bool pressed) {
                             w->is_maximized = true;
                             w->x = 0;
                             w->y = 0;
-                            uint32_t max_cw = g_fb_width - 2u * IRIS_WIN_BORDER_PX;
-                            uint32_t max_ch = g_fb_height - UI_TASKBAR_H - IRIS_WIN_TITLEBAR_H - 2u * IRIS_WIN_BORDER_PX;
+                            uint32_t max_cw = g_fb_width - 2u * (uint32_t)IRIS_WIN_BORDER_PX;
+                            uint32_t max_ch = g_fb_height - (uint32_t)IRIS_TASKBAR_H - (uint32_t)IRIS_WIN_TITLEBAR_H - 2u * (uint32_t)IRIS_WIN_BORDER_PX;
                             if (g_wl_server && w->is_wayland && w->wl_client_fd >= 0) {
                                 wl_server_send_surface_configure(g_wl_server, w->wl_client_fd, w->wl_surface_id, max_cw, max_ch);
                             }
@@ -356,10 +393,15 @@ void handle_mouse_button(bool pressed) {
                         break;
                     }
                     if ((caps & WL_WIN_CAP_CLOSABLE) && g_cursor_x >= btn_cls_x && g_cursor_x < tb_x + (int32_t)w->client_w) {
+                        if (w->is_unresponsive) {
+                            compositor_show_unresponsive_dialog(w);
+                            break;
+                        }
                         if (g_drag_window_id == w->window_id) g_drag_window_id = 0;
-                        w->anim_kind     = 2u; /* Metro close animation */
+                        w->anim_kind     = 2u;
                         w->anim_start_ns = zx_clock_get_monotonic();
                         w->pending_close = true;
+                        wl_compositor_ping_window(w, true);
                         dirty_rect_union(0, 0, g_fb_width, g_fb_height);
                         break;
                     }
@@ -370,6 +412,7 @@ void handle_mouse_button(bool pressed) {
                     g_drag_off_y     = g_cursor_y - w->y;
                 }
             } else if (w->is_wayland) {
+                s_win_grab_id = w->window_id;
                 int32_t lx = g_cursor_x - (w->x + IRIS_WIN_BORDER_PX);
                 int32_t ly = g_cursor_y - (w->y + IRIS_WIN_BORDER_PX + IRIS_WIN_TITLEBAR_H);
                 wl_compositor_send_window_pointer(w, lx, ly, true, true);
@@ -383,6 +426,15 @@ void handle_mouse_button(bool pressed) {
  * Input Device Polling & Event Coalescing
  * ============================================================================== */
 
+static uint32_t build_mod_mask(const virtio_input_dev_t* dev) {
+    uint32_t m = 0u;
+    if (dev->shift_down) m |= WL_MOD_SHIFT;
+    if (dev->ctrl_down)  m |= WL_MOD_CTRL;
+    if (dev->alt_down)   m |= WL_MOD_ALT;
+    if (dev->caps_lock)  m |= WL_MOD_CAPS;
+    return m;
+}
+
 void poll_input_devices(void) {
     bool cursor_moved = false;
 
@@ -392,7 +444,6 @@ void poll_input_devices(void) {
 
         virtio_input_event_t evs[32];
         size_t n_evs = 0;
-        /* Coalesce: drain all pending events on this device */
         while (virtio_input_poll_raw(dev, evs, 32, &n_evs) == ZX_OK && n_evs > 0) {
             for (size_t i = 0; i < n_evs; ++i) {
                 uint16_t type = evs[i].type;
@@ -405,19 +456,13 @@ void poll_input_devices(void) {
                         int32_t nx = (int32_t)(((uint64_t)val * (uint64_t)g_fb_width) / (ABS_MAX_VAL + 1ULL));
                         if (nx < 0) nx = 0;
                         if ((uint32_t)nx >= g_fb_width) nx = (int32_t)g_fb_width - 1;
-                        if (nx != g_cursor_x) {
-                            g_cursor_x = nx;
-                            cursor_moved = true;
-                        }
+                        if (nx != g_cursor_x) { g_cursor_x = nx; cursor_moved = true; }
                     } else if (code == ABS_Y) {
                         if (val > ABS_MAX_VAL) val = ABS_MAX_VAL;
                         int32_t ny = (int32_t)(((uint64_t)val * (uint64_t)g_fb_height) / (ABS_MAX_VAL + 1ULL));
                         if (ny < 0) ny = 0;
                         if ((uint32_t)ny >= g_fb_height) ny = (int32_t)g_fb_height - 1;
-                        if (ny != g_cursor_y) {
-                            g_cursor_y = ny;
-                            cursor_moved = true;
-                        }
+                        if (ny != g_cursor_y) { g_cursor_y = ny; cursor_moved = true; }
                     }
                 } else if (type == EV_REL) {
                     int32_t delta = (int32_t)val;
@@ -425,14 +470,12 @@ void poll_input_devices(void) {
                         int32_t nx = g_cursor_x + delta;
                         if (nx < 0) nx = 0;
                         if ((uint32_t)nx >= g_fb_width) nx = (int32_t)g_fb_width - 1;
-                        g_cursor_x = nx;
-                        cursor_moved = true;
+                        g_cursor_x = nx; cursor_moved = true;
                     } else if (code == REL_Y && delta != 0) {
                         int32_t ny = g_cursor_y + delta;
                         if (ny < 0) ny = 0;
                         if ((uint32_t)ny >= g_fb_height) ny = (int32_t)g_fb_height - 1;
-                        g_cursor_y = ny;
-                        cursor_moved = true;
+                        g_cursor_y = ny; cursor_moved = true;
                     }
                 } else if (type == EV_KEY) {
                     if (code == BTN_LEFT) {
@@ -444,49 +487,33 @@ void poll_input_devices(void) {
                     } else if (code == KEY_LEFTSHIFT) {
                         dev->shift_l = (val != 0);
                         dev->shift_down = (dev->shift_l || dev->shift_r);
+                        route_key_to_focused_window(code, val != 0 ? 1u : 0u, build_mod_mask(dev), 0);
                     } else if (code == KEY_RIGHTSHIFT) {
                         dev->shift_r = (val != 0);
                         dev->shift_down = (dev->shift_l || dev->shift_r);
+                        route_key_to_focused_window(code, val != 0 ? 1u : 0u, build_mod_mask(dev), 0);
                     } else if (code == KEY_LEFTCTRL) {
                         dev->ctrl_l = (val != 0);
                         dev->ctrl_down = (dev->ctrl_l || dev->ctrl_r);
+                        route_key_to_focused_window(code, val != 0 ? 1u : 0u, build_mod_mask(dev), 0);
                     } else if (code == KEY_RIGHTCTRL) {
                         dev->ctrl_r = (val != 0);
                         dev->ctrl_down = (dev->ctrl_l || dev->ctrl_r);
+                        route_key_to_focused_window(code, val != 0 ? 1u : 0u, build_mod_mask(dev), 0);
                     } else if (code == KEY_LEFTALT) {
                         dev->alt_l = (val != 0);
                         dev->alt_down = (dev->alt_l || dev->alt_r);
+                        route_key_to_focused_window(code, val != 0 ? 1u : 0u, build_mod_mask(dev), 0);
                     } else if (code == KEY_RIGHTALT) {
                         dev->alt_r = (val != 0);
                         dev->alt_down = (dev->alt_l || dev->alt_r);
+                        route_key_to_focused_window(code, val != 0 ? 1u : 0u, build_mod_mask(dev), 0);
                     } else if (code == KEY_CAPSLOCK && val == 1) {
                         dev->caps_lock = !dev->caps_lock;
-                    } else if (val == 1 || val == 2) {
-                        const char* esc_seq = NULL;
-                        switch (code) {
-                            case KEY_UP:     esc_seq = "\033[A"; break;
-                            case KEY_DOWN:   esc_seq = "\033[B"; break;
-                            case KEY_RIGHT:  esc_seq = "\033[C"; break;
-                            case KEY_LEFT:   esc_seq = "\033[D"; break;
-                            case KEY_HOME:   esc_seq = "\033[H"; break;
-                            case KEY_END:    esc_seq = "\033[F"; break;
-                            case KEY_DELETE: esc_seq = "\033[3~"; break;
-                            default: break;
-                        }
-                        if (esc_seq != NULL) {
-                            if (login_is_active()) {
-                                login_handle_special_key(code);
-                            } else {
-                                for (size_t si = 0; esc_seq[si] != '\0'; si++) {
-                                    route_key_to_focused_window(esc_seq[si]);
-                                }
-                            }
-                        } else {
-                            int ch = virtio_input_translate_key(code, dev->shift_down, dev->ctrl_down, dev->caps_lock);
-                            if (ch >= 0) {
-                                route_key_to_focused_window((char)ch);
-                            }
-                        }
+                    } else if (val == 0 || val == 1 || val == 2) {
+                        uint32_t mods = build_mod_mask(dev);
+                        int ch = (val != 0) ? virtio_input_translate_key(code, dev->shift_down, dev->ctrl_down, dev->caps_lock) : -1;
+                        route_key_to_focused_window(code, (val != 0) ? 1u : 0u, mods, (ch >= 0) ? (char)ch : 0);
                     }
                 }
             }
@@ -506,17 +533,15 @@ void poll_input_devices(void) {
         }
         uart_unlock();
         if (!has_uch) break;
-        route_key_to_focused_window(uch);
+        route_key_to_focused_window(0u, 1u, 0u, uch);
     }
 
-    /* Update drag state and dirty rects on cursor move */
+    /* Update drag/resize/hover state and dirty rects on cursor move */
     if (cursor_moved) {
         g_cursor_dirty = true;
 
         int32_t max_win_y = (int32_t)g_fb_height - IRIS_TASKBAR_H - IRIS_WIN_TITLEBAR_H;
-        if (g_btn_left_down && taskbar_handle_mouse_move(g_cursor_x, g_cursor_y)) {
-            /* Taskbar dock/Start-Menu drag-and-drop ghost moved */
-        } else if (g_btn_left_down && g_drag_crash && g_crash_dialog_active && g_crash_surface != NULL) {
+        if (g_btn_left_down && g_drag_crash && g_crash_dialog_active && g_crash_surface != NULL) {
             dirty_rect_union_window(&g_crash_win);
             g_crash_win.x = g_cursor_x - g_drag_off_x;
             g_crash_win.y = g_cursor_y - g_drag_off_y;
@@ -550,89 +575,113 @@ void poll_input_devices(void) {
                 if (win->y > max_win_y) win->y = max_win_y;
                 dirty_rect_union_window(win);
             }
+        } else if (g_btn_left_down && s_win_grab_id != 0) {
+            comp_window_t* gw = find_window(s_win_grab_id, NULL);
+            if (gw && gw->is_wayland && !gw->is_minimized) {
+                int32_t lx = g_cursor_x - (gw->x + IRIS_WIN_BORDER_PX);
+                int32_t ly = g_cursor_y - (gw->y + IRIS_WIN_BORDER_PX + IRIS_WIN_TITLEBAR_H);
+                wl_compositor_send_window_pointer(gw, lx, ly, false, false);
+            }
         } else if (login_is_active()) {
             login_handle_hover(g_cursor_x, g_cursor_y, g_fb_width, g_fb_height);
         } else {
             bool over_layer = (g_num_wl_layers > 0) &&
                               wl_compositor_handle_pointer(g_cursor_x, g_cursor_y, false, false);
-            if (!over_layer && g_num_windows > 0) {
-                uint32_t desired_cursor = WL_CURSOR_ARROW;
-                bool handled_win = false;
+            if (over_layer) {
+                clear_win_hover();
+            } else if (g_num_windows > 0 && !g_crash_dialog_active) {
+                bool hit_any = false;
                 for (size_t i = g_num_windows; i > 0; --i) {
                     comp_window_t* top = &g_windows[i - 1];
                     if (g_active_session_id != 0u && top->session_id != g_active_session_id) continue;
-                    if (top->is_minimized) continue;
+                    if (top->is_minimized || top->pending_close || top->anim_kind == 2u || top->anim_kind == 4u) continue;
+
                     uint32_t re = hit_test_resize_edges(top, g_cursor_x, g_cursor_y);
                     if (re != 0u) {
-                        desired_cursor = cursor_for_resize_edges(re);
-                        handled_win = true;
+                        clear_win_hover();
+                        compositor_set_cursor_shape(cursor_for_resize_edges(re));
+                        hit_any = true;
                         break;
                     }
-                    int32_t tb_x = top->x + IRIS_WIN_BORDER_PX;
-                    int32_t tb_y = top->y + IRIS_WIN_BORDER_PX;
-                    if (g_cursor_x >= tb_x + (int32_t)top->client_w - 90 &&
-                        g_cursor_x < tb_x + (int32_t)top->client_w &&
-                        g_cursor_y >= tb_y && g_cursor_y < tb_y + IRIS_WIN_TITLEBAR_H) {
-                        desired_cursor = WL_CURSOR_HAND;
-                        dirty_rect_union(tb_x, tb_y, top->client_w, IRIS_WIN_TITLEBAR_H);
-                        handled_win = true;
-                        break;
-                    }
-                    int32_t cx = top->x + IRIS_WIN_BORDER_PX;
-                    int32_t cy = top->y + IRIS_WIN_BORDER_PX + IRIS_WIN_TITLEBAR_H;
-                    if (top->is_wayland &&
-                        g_cursor_x >= cx && g_cursor_x < cx + (int32_t)top->client_w &&
-                        g_cursor_y >= cy && g_cursor_y < cy + (int32_t)top->client_h) {
-                        wl_compositor_send_window_pointer(top, g_cursor_x - cx, g_cursor_y - cy, false, false);
-                        handled_win = true;
-                        break;
+
+                    uint32_t fw = top->client_w + 2u * (uint32_t)IRIS_WIN_BORDER_PX;
+                    uint32_t fh = top->client_h + (uint32_t)IRIS_WIN_TITLEBAR_H + 2u * (uint32_t)IRIS_WIN_BORDER_PX;
+                    if (g_cursor_x >= top->x && g_cursor_x < top->x + (int32_t)fw &&
+                        g_cursor_y >= top->y && g_cursor_y < top->y + (int32_t)fh) {
+                        hit_any = true;
+                        int32_t tb_x = top->x + IRIS_WIN_BORDER_PX;
+                        int32_t tb_y = top->y + IRIS_WIN_BORDER_PX;
+                        int32_t cx   = top->x + IRIS_WIN_BORDER_PX;
+                        int32_t cy   = top->y + IRIS_WIN_BORDER_PX + IRIS_WIN_TITLEBAR_H;
+
+                        if (g_cursor_y < cy) {
+                            clear_win_hover();
+                            if (g_cursor_x >= tb_x + (int32_t)top->client_w - 90 &&
+                                g_cursor_x < tb_x + (int32_t)top->client_w &&
+                                g_cursor_y >= tb_y && g_cursor_y < tb_y + IRIS_WIN_TITLEBAR_H) {
+                                compositor_set_cursor_shape(WL_CURSOR_HAND);
+                                dirty_rect_union(tb_x + (int32_t)top->client_w - 92, tb_y, 94u, (uint32_t)IRIS_WIN_TITLEBAR_H);
+                            } else {
+                                compositor_set_cursor_shape(WL_CURSOR_ARROW);
+                            }
+                        } else if (top->is_wayland) {
+                            if (s_win_hover_id != top->window_id) {
+                                clear_win_hover();
+                                s_win_hover_id = top->window_id;
+                            }
+                            compositor_set_cursor_shape(top->cursor_shape);
+                            wl_compositor_send_window_pointer(top, g_cursor_x - cx, g_cursor_y - cy, false, false);
+                        }
+                        break; /* Stop at topmost window covering cursor (no bleed-through) */
                     }
                 }
-                if (desired_cursor != WL_CURSOR_ARROW || !handled_win) {
-                    compositor_set_cursor_shape(desired_cursor);
+                if (!hit_any) {
+                    clear_win_hover();
+                    compositor_set_cursor_shape(WL_CURSOR_ARROW);
                 }
-            } else if (!over_layer) {
+            } else {
+                clear_win_hover();
                 compositor_set_cursor_shape(WL_CURSOR_ARROW);
             }
 
-            /* 2. Focused window caption button hover state (only dirties 96x30 strip when hovered button changes) */
+            /* Focused window caption button hover state (dirty only 96x30 strip when changed) */
             static int     s_prev_cap_btn = -1;
             static int32_t s_prev_cap_bx  = 0;
             static int32_t s_prev_cap_by  = 0;
 
             const comp_window_t* top_w = NULL;
-            if (g_num_windows > 0 && !g_windows[g_num_windows - 1].is_minimized) {
-                top_w = &g_windows[g_num_windows - 1];
+            for (size_t i = g_num_windows; i > 0; --i) {
+                if ((g_active_session_id == 0u || g_windows[i - 1].session_id == g_active_session_id) &&
+                    !g_windows[i - 1].is_minimized) {
+                    top_w = &g_windows[i - 1];
+                    break;
+                }
             }
 
             int     cur_cap_btn = -1;
             int32_t cur_cap_bx  = 0;
             int32_t cur_cap_by  = 0;
-            if (top_w && top_w->client_w >= 110u && !taskbar_has_active_flyout()) {
+            if (top_w && top_w->client_w >= 110u && !over_layer && !g_crash_dialog_active) {
                 int32_t tb_x      = top_w->x + IRIS_WIN_BORDER_PX;
                 int32_t tb_y      = top_w->y + IRIS_WIN_BORDER_PX;
-                int32_t btn_min_x = tb_x + (int32_t)top_w->client_w - 88;
-                int32_t btn_max_x = tb_x + (int32_t)top_w->client_w - 58;
-                int32_t btn_cls_x = tb_x + (int32_t)top_w->client_w - 28;
+                int32_t btn_min_x = tb_x + (int32_t)top_w->client_w - 90;
+                int32_t btn_max_x = tb_x + (int32_t)top_w->client_w - 60;
+                int32_t btn_cls_x = tb_x + (int32_t)top_w->client_w - 30;
                 cur_cap_bx        = btn_min_x - 2;
                 cur_cap_by        = tb_y;
                 if (g_cursor_y >= tb_y && g_cursor_y < tb_y + IRIS_WIN_TITLEBAR_H) {
-                    if (g_cursor_x >= btn_min_x - 2 && g_cursor_x < btn_min_x + 28) {
-                        cur_cap_btn = 0;
-                    } else if (g_cursor_x >= btn_max_x - 2 && g_cursor_x < btn_max_x + 28) {
-                        cur_cap_btn = 1;
-                    } else if (g_cursor_x >= btn_cls_x - 2 && g_cursor_x < btn_cls_x + 28) {
-                        cur_cap_btn = 2;
-                    }
+                    if (g_cursor_x >= btn_min_x && g_cursor_x < btn_max_x) cur_cap_btn = 0;
+                    else if (g_cursor_x >= btn_max_x && g_cursor_x < btn_cls_x) cur_cap_btn = 1;
+                    else if (g_cursor_x >= btn_cls_x && g_cursor_x < tb_x + (int32_t)top_w->client_w) cur_cap_btn = 2;
                 }
             }
 
             if (cur_cap_btn != s_prev_cap_btn) {
                 if (s_prev_cap_btn >= 0) {
-                    dirty_rect_union(s_prev_cap_bx, s_prev_cap_by, 96u, IRIS_WIN_TITLEBAR_H);
+                    dirty_rect_union(s_prev_cap_bx, s_prev_cap_by, 96u, (uint32_t)IRIS_WIN_TITLEBAR_H);
                 }
                 if (cur_cap_btn >= 0 && (cur_cap_bx != s_prev_cap_bx || cur_cap_by != s_prev_cap_by || s_prev_cap_btn < 0)) {
-                    dirty_rect_union(cur_cap_bx, cur_cap_by, 96u, IRIS_WIN_TITLEBAR_H);
+                    dirty_rect_union(cur_cap_bx, cur_cap_by, 96u, (uint32_t)IRIS_WIN_TITLEBAR_H);
                 }
                 s_prev_cap_btn = cur_cap_btn;
                 s_prev_cap_bx  = cur_cap_bx;

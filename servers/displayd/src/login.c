@@ -5,7 +5,6 @@
 
 #include "login.h"
 #include "compositor.h"
-#include "taskbar.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -753,10 +752,6 @@ void login_handle_hover(int32_t mx, int32_t my, uint32_t fb_w, uint32_t fb_h) {
 }
 
 bool login_handle_click(int32_t mx, int32_t my, uint32_t fb_w, uint32_t fb_h) {
-    if (taskbar_wake_from_sleep()) {
-        compositor_invalidate_crossfade_target();
-        return true;
-    }
     if (!g_login_active) return false;
     g_hover_btn   = login_hit_test(mx, my, fb_w, fb_h);
     g_pressed_btn = g_hover_btn;
