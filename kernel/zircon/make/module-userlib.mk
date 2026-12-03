@@ -75,7 +75,7 @@ $(MODULE_LIBNAME).so: $(MODULE_OBJS) $(MODULE_EXTRA_OBJS) $(MODULE_ALIBS) $(MODU
 	$(call BUILDECHO,linking userlib $@)
 	$(call BUILDCMD,$(USER_LD),$(_LDFLAGS) -shared $(_SONAME_FLAGS) $(_OBJS) \
 				   --start-group $(_LIBS) --end-group \
-				   $(LIBGCC) -o $@)
+				   $(wildcard $(LIBGCC)) -o $@)
 
 EXTRA_IDFILES += $(MODULE_LIBNAME).so.id
 

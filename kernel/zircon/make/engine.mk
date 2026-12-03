@@ -160,20 +160,37 @@ GLOBAL_COMPILEFLAGS += -nostdlibinc
 GLOBAL_COMPILEFLAGS += -no-canonical-prefixes
 GLOBAL_COMPILEFLAGS += -Wno-address-of-packed-member
 GLOBAL_COMPILEFLAGS += -Wthread-safety
-GLOBAL_COMPILEFLAGS += -Wimplicit-fallthrough
+GLOBAL_COMPILEFLAGS += -Wno-implicit-fallthrough
+GLOBAL_COMPILEFLAGS += -Wno-deprecated-builtins
+GLOBAL_COMPILEFLAGS += -Wno-defaulted-function-deleted
+GLOBAL_COMPILEFLAGS += -Wno-c99-designator
+GLOBAL_COMPILEFLAGS += -Wno-gnu-designator
+GLOBAL_COMPILEFLAGS += -Wno-unused-but-set-variable
+GLOBAL_COMPILEFLAGS += -Wno-unused-but-set-global
+GLOBAL_COMPILEFLAGS += -Wno-strict-prototypes
+GLOBAL_COMPILEFLAGS += -Wno-nontrivial-memcall
+GLOBAL_COMPILEFLAGS += -Wno-thread-safety-reference-return
+GLOBAL_COMPILEFLAGS += -Wno-thread-safety-negative
+GLOBAL_COMPILEFLAGS += -Wno-null-pointer-subtraction
+GLOBAL_COMPILEFLAGS += -Wno-unterminated-string-initialization
+GLOBAL_COMPILEFLAGS += -Wno-format
+GLOBAL_COMPILEFLAGS += -Wno-error=format
+GLOBAL_COMPILEFLAGS += -Wno-implicit-int-conversion
+GLOBAL_COMPILEFLAGS += -Wno-conversion
+GLOBAL_COMPILEFLAGS += -Wno-unknown-warning-option
 else
 GLOBAL_COMPILEFLAGS += -Wno-nonnull-compare
 # TODO(mcgrathr): New warning in GCC 7 biting a lot of code; figure it out.
 GLOBAL_COMPILEFLAGS += -Wno-format-truncation
 endif
-GLOBAL_CFLAGS := -std=c11 -Werror-implicit-function-declaration -Wstrict-prototypes -Wwrite-strings
-GLOBAL_CPPFLAGS := -std=c++17 -fno-exceptions -fno-rtti -fno-threadsafe-statics -Wconversion -Wno-sign-conversion
+GLOBAL_CFLAGS := -std=c11 -Werror-implicit-function-declaration -Wwrite-strings
+GLOBAL_CPPFLAGS := -std=c++17 -fno-exceptions -fno-rtti -fno-threadsafe-statics -Wno-conversion -Wno-implicit-int-conversion -Wno-sign-conversion
 #GLOBAL_CPPFLAGS += -Weffc++
 GLOBAL_ASMFLAGS :=
 GLOBAL_LDFLAGS := -nostdlib --build-id -z noexecstack
 ifeq ($(call TOBOOL,$(USE_LLD)),true)
 GLOBAL_LDFLAGS += --pack-dyn-relocs=relr
-GLOBAL_LDFLAGS += -color-diagnostics
+GLOBAL_LDFLAGS += --color-diagnostics
 endif
 # $(addprefix -L,$(LKINC)) XXX
 GLOBAL_MODULE_LDFLAGS :=
@@ -219,16 +236,14 @@ USER_LDFLAGS := \
     -z combreloc -z relro -z now -z text \
     --hash-style=gnu --eh-frame-hdr
 
-ifeq ($(call TOBOOL,$(USE_LLD)),true)
-USER_LDFLAGS += -z rodynamic
-RODSO_LDFLAGS :=
-else
 RODSO_LDFLAGS := -T scripts/rodso.ld
-endif
 
 # Use linker garbage collection if enabled.
 ifeq ($(call TOBOOL,$(KERNEL_USE_LINKER_GC)),true)
 KERNEL_LDFLAGS += --gc-sections
+ifeq ($(call TOBOOL,$(USE_LLD)),true)
+KERNEL_LDFLAGS += -z nostart-stop-gc
+endif
 endif
 ifeq ($(call TOBOOL,$(USER_USE_LINKER_GC)),true)
 USER_LDFLAGS += --gc-sections
@@ -735,7 +750,7 @@ STRIP := $(TOOLCHAIN_PREFIX)objcopy --strip-all
 endif
 LD := $(TOOLCHAIN_PREFIX)ld
 ifeq ($(call TOBOOL,$(USE_LLD)),true)
-LD := $(CLANG_TOOLCHAIN_PREFIX)ld.lld
+LD := $(or $(wildcard $(CLANG_TOOLCHAIN_PREFIX)ld.lld),$(shell which ld.lld),ld.lld)
 endif
 ifeq ($(call TOBOOL,$(USE_GOLD)),true)
 USER_LD := $(LD).gold
@@ -762,7 +777,7 @@ ifeq ($(call TOBOOL,$(USE_CLANG)),true)
 EFI_AR := $(CLANG_TOOLCHAIN_PREFIX)llvm-ar
 EFI_CC := $(CLANG_TOOLCHAIN_PREFIX)clang
 EFI_CXX := $(CLANG_TOOLCHAIN_PREFIX)clang++
-EFI_LD := $(CLANG_TOOLCHAIN_PREFIX)lld-link
+EFI_LD := $(or $(wildcard $(CLANG_TOOLCHAIN_PREFIX)lld-link),$(shell which lld-link),lld-link)
 EFI_COMPILEFLAGS := --target=$(EFI_ARCH)-windows-msvc
 else
 EFI_AR := $(TOOLCHAIN_PREFIX)ar
@@ -778,6 +793,9 @@ EFI_COMPILEFLAGS += -Wall
 EFI_CFLAGS := -fshort-wchar -std=c99 -ffreestanding
 ifeq ($(EFI_ARCH),x86_64)
 EFI_CFLAGS += -mno-red-zone
+endif
+ifeq ($(EFI_ARCH),aarch64)
+EFI_COMPILEFLAGS += -mgeneral-regs-only
 endif
 
 

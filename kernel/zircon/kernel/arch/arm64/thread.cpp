@@ -53,9 +53,11 @@ void arch_thread_initialize(thread_t* t, vaddr_t entry_point) {
 
     struct context_switch_frame* frame = (struct context_switch_frame*)(stack_top);
     frame--;
+    memset(frame, 0, sizeof(*frame));
 
     // fill in the entry point
     frame->lr = entry_point;
+    frame->tpidr_el0 = (uint64_t)&t->arch.thread_pointer_location;
 
     // This is really a global (boot-time) constant value.
     // But it's stored in each thread struct to satisfy the

@@ -389,7 +389,7 @@ void platform_init_crashlog(void) {
         bootloader.nvram.length = 0;
     }
 
-    if (bootloader.efi_system_table != NULL) {
+    if (bootloader.efi_system_table != NULL && cmdline_get_bool("kernel.efi-crashlog", false)) {
         // Create a linear mapping to use to call UEFI Runtime Services
         efi_aspace = VmAspace::Create(VmAspace::TYPE_LOW_KERNEL, "uefi");
         if (!efi_aspace) {

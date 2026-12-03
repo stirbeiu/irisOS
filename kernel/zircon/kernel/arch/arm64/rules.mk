@@ -81,6 +81,9 @@ ARCH_COMPILEFLAGS += $(ARCH_$(ARCH)_COMPILEFLAGS)
 
 # generate code for the fairly generic cortex-a53
 ARCH_COMPILEFLAGS += -mcpu=cortex-a53
+ifeq ($(call TOBOOL,$(USE_CLANG)),true)
+ARCH_COMPILEFLAGS += -mno-outline-atomics
+endif
 
 CLANG_ARCH := aarch64
 ifeq ($(call TOBOOL,$(USE_CLANG)),true)
@@ -97,15 +100,14 @@ KEEP_FRAME_POINTER_COMPILEFLAGS += -mno-omit-leaf-frame-pointer
 
 KERNEL_COMPILEFLAGS += -fPIE -include kernel/include/hidden.h
 
-# Clang needs -mcmodel=kernel to tell it to use the right safe-stack ABI for
-# the kernel.
+# Clang on AArch64 uses small code model by default; kernel model is x86-only in upstream LLVM
 ifeq ($(call TOBOOL,$(USE_CLANG)),true)
-KERNEL_COMPILEFLAGS += -mcmodel=kernel
+KERNEL_COMPILEFLAGS += -mcmodel=small
 endif
 
 # x18 is reserved in the Fuchsia userland ABI so it can be used
 # for things like -fsanitize=shadow-call-stack.  In the kernel,
 # it's reserved so we can use it to point at the per-CPU structure.
-ARCH_COMPILEFLAGS += -ffixed-x18
+ARCH_COMPILEFLAGS += -ffixed-x18 -fno-sanitize=shadow-call-stack -fno-stack-protector
 
 include make/module.mk

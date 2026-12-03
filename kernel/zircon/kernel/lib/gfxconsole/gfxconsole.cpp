@@ -69,9 +69,58 @@ void gfxconsole_putpixel(unsigned x, unsigned y, unsigned color) {
 
 static const struct gfx_font* font = &font_9x16;
 
+static uint last_cursor_x = 0;
+static uint last_cursor_y = 0;
+
+static void gfxconsole_draw_cursor(void) {
+    gfx_surface* tgt = gfxconsole.hw_surface ? gfxconsole.hw_surface : gfxconsole.surface;
+    if (!tgt || !font) return;
+    if (gfxconsole.x < gfxconsole.columns && gfxconsole.y < gfxconsole.rows) {
+        uint32_t cursor_color = gfxconsole.front_color ? gfxconsole.front_color : 0xffffffff;
+        gfx_fillrect(tgt,
+                     gfxconsole.x * font->width,
+                     gfxconsole.y * font->height,
+                     font->width,
+                     font->height,
+                     cursor_color);
+    }
+}
+
+static void apply_sgr(uint32_t code) {
+    switch (code) {
+    case 0:
+        gfxconsole.front_color = TEXT_COLOR;
+        gfxconsole.back_color = BACK_COLOR;
+        break;
+    case 1: // Bold / Bright
+        break;
+    case 30: gfxconsole.front_color = 0xff000000; break; // Black
+    case 31: gfxconsole.front_color = 0xffff5555; break; // Red
+    case 32: gfxconsole.front_color = 0xff55ff55; break; // Green
+    case 33: gfxconsole.front_color = 0xffffff55; break; // Yellow
+    case 34: gfxconsole.front_color = 0xff5555ff; break; // Blue
+    case 35: gfxconsole.front_color = 0xffff55ff; break; // Magenta
+    case 36: gfxconsole.front_color = 0xff55ffff; break; // Cyan
+    case 37: gfxconsole.front_color = 0xffffffff; break; // White
+    case 39: gfxconsole.front_color = TEXT_COLOR; break; // Default fg
+    case 40: gfxconsole.back_color = 0xff000000; break;  // Black bg
+    case 49: gfxconsole.back_color = BACK_COLOR; break;  // Default bg
+    case 90: gfxconsole.front_color = 0xff555555; break; // Bright Black
+    case 91: gfxconsole.front_color = 0xffff5555; break; // Bright Red
+    case 92: gfxconsole.front_color = 0xff55ff55; break; // Bright Green
+    case 93: gfxconsole.front_color = 0xffffff55; break; // Bright Yellow
+    case 94: gfxconsole.front_color = 0xff5555ff; break; // Bright Blue
+    case 95: gfxconsole.front_color = 0xffff55ff; break; // Bright Magenta
+    case 96: gfxconsole.front_color = 0xff55ffff; break; // Bright Cyan
+    case 97: gfxconsole.front_color = 0xffffffff; break; // Bright White
+    default: break;
+    }
+}
+
 static bool gfxconsole_putc(char c) {
     static enum { NORMAL,
-                  ESCAPE } state = NORMAL;
+                  ESCAPE_START,
+                  CSI } state = NORMAL;
     static uint32_t p_num = 0;
     bool inval = 0;
 
@@ -85,6 +134,7 @@ static bool gfxconsole_putc(char c) {
             inval = 1;
             break;
         case '\b':
+        case 0x7F:
             // back up one character unless we're at the left side
             if (gfxconsole.x > 0) {
                 gfxconsole.x--;
@@ -95,25 +145,34 @@ static bool gfxconsole_putc(char c) {
             break;
         case 0x1b:
             p_num = 0;
-            state = ESCAPE;
+            state = ESCAPE_START;
             break;
         default:
             draw_char(c, font);
             gfxconsole.x++;
             break;
         }
-    } else if (state == ESCAPE) {
+    } else if (state == ESCAPE_START) {
+        if (c == '[') {
+            state = CSI;
+            p_num = 0;
+        } else {
+            state = NORMAL;
+        }
+    } else if (state == CSI) {
         if (c >= '0' && c <= '9') {
             p_num = (p_num * 10) + (c - '0');
+        } else if (c == ';') {
+            apply_sgr(p_num);
+            p_num = 0;
+        } else if (c == 'm') {
+            apply_sgr(p_num);
+            state = NORMAL;
         } else if (c == 'D') {
             if (p_num <= gfxconsole.x)
                 gfxconsole.x -= p_num;
             state = NORMAL;
-        } else if (c == '[') {
-            // eat this character
-        } else {
-            draw_char(c, font);
-            gfxconsole.x++;
+        } else if (c >= '@' && c <= '~') {
             state = NORMAL;
         }
     }
@@ -151,16 +210,24 @@ static void gfxconsole_print_callback(print_callback_t* cb, const char* str, siz
         if (refresh_full_screen) {
             gfx_surface_blend(gfxconsole.hw_surface, gfxconsole.surface, 0, 0);
         } else {
-            // Only re-blit the active console line.
-            // Since blend only works in whole surfaces, configure a sub-surface
-            // to use as the blend source.
-            gfxconsole.line.ptr = ((uint8_t*)gfxconsole.surface->ptr) +
-                                  (gfxconsole.y * gfxconsole.linestride);
-            gfx_surface_blend(gfxconsole.hw_surface, &gfxconsole.line,
-                              0, gfxconsole.y * font->height);
+            uint min_y = (last_cursor_y < gfxconsole.y) ? last_cursor_y : gfxconsole.y;
+            uint max_y = (last_cursor_y > gfxconsole.y) ? last_cursor_y : gfxconsole.y;
+            if (max_y >= gfxconsole.rows) max_y = gfxconsole.rows - 1;
+            for (uint row = min_y; row <= max_y; row++) {
+                gfxconsole.line.ptr = ((uint8_t*)gfxconsole.surface->ptr) +
+                                      (row * gfxconsole.linestride);
+                gfx_surface_blend(gfxconsole.hw_surface, &gfxconsole.line,
+                                  0, row * font->height);
+            }
         }
+        gfxconsole_draw_cursor();
+        last_cursor_x = gfxconsole.x;
+        last_cursor_y = gfxconsole.y;
         gfx_flush(gfxconsole.hw_surface);
     } else {
+        gfxconsole_draw_cursor();
+        last_cursor_x = gfxconsole.x;
+        last_cursor_y = gfxconsole.y;
         gfx_flush(gfxconsole.surface);
     }
 }
@@ -201,6 +268,8 @@ static void gfxconsole_clear(bool crash_console) {
     // start in the upper left
     gfxconsole.x = 0;
     gfxconsole.y = 0;
+    last_cursor_x = 0;
+    last_cursor_y = 0;
 
     if (crash_console) {
         gfxconsole.front_color = CRASH_TEXT_COLOR;
@@ -214,6 +283,12 @@ static void gfxconsole_clear(bool crash_console) {
     gfx_fillrect(gfxconsole.surface, 0, 0, gfxconsole.surface->width, gfxconsole.surface->height,
                  gfxconsole.back_color);
     gfx_flush(gfxconsole.surface);
+
+    if (gfxconsole.hw_surface && gfxconsole.surface != gfxconsole.hw_surface) {
+        gfx_surface_blend(gfxconsole.hw_surface, gfxconsole.surface, 0, 0);
+    }
+    gfxconsole_draw_cursor();
+    gfx_flush(gfxconsole.hw_surface ? gfxconsole.hw_surface : gfxconsole.surface);
 }
 
 /**
@@ -332,8 +407,14 @@ void gfxconsole_bind_display(struct display_info* info, void* raw_sw_fb) {
 void gfxconsole_flush() {
     if (gfxconsole.surface != gfxconsole.hw_surface) {
         gfx_surface_blend(gfxconsole.hw_surface, gfxconsole.surface, 0, 0);
+        gfxconsole_draw_cursor();
+        last_cursor_x = gfxconsole.x;
+        last_cursor_y = gfxconsole.y;
         gfx_flush(gfxconsole.hw_surface);
     } else {
+        gfxconsole_draw_cursor();
+        last_cursor_x = gfxconsole.x;
+        last_cursor_y = gfxconsole.y;
         gfx_flush(gfxconsole.surface);
     }
 }

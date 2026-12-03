@@ -29,6 +29,8 @@
 // NOTE(abdulla): This excludes the top bit, as it is too large for VTCR_EL2.PS.
 #define ID_AA64MMFR0_EL1_PARANGE_MASK   0x07
 
+.arch_extension fp
+
 .section .text.el2,"ax",@progbits
 .align 12
 

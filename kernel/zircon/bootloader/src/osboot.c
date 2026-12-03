@@ -384,22 +384,36 @@ EFIAPI efi_status efi_main(efi_handle img, efi_system_table* sys) {
     //
     // Previously we requested 32MB but that caused issues. When the kernel
     // becomes relocatable this won't be an problem. See ZX-2368.
+#if defined(__aarch64__) || defined(_M_ARM64)
+    kernel_zone_base = 0;
+    kernel_zone_size = 8 * 1024 * 1024;
+    if (gBS->AllocatePages(AllocateAnyPages, EfiLoaderData,
+                          BYTES_TO_PAGES(kernel_zone_size), &kernel_zone_base)) {
+        printf("boot: cannot obtain memory for kernel\n");
+        kernel_zone_size = 0;
+    }
+#else
     kernel_zone_base = 0x100000;
     kernel_zone_size = 6 * 1024 * 1024;
-
     if (gBS->AllocatePages(AllocateAddress, EfiLoaderData,
                           BYTES_TO_PAGES(kernel_zone_size), &kernel_zone_base)) {
         printf("boot: cannot obtain memory for kernel @ %p\n", (void*) kernel_zone_base);
         kernel_zone_size = 0;
     }
-    printf("KALLOC DONE\n");
+#endif
+    printf("KALLOC DONE: kernel_zone_base @ 0x%llx\n", (unsigned long long)kernel_zone_base);
 
-    // Default boot defaults to network
-    const char* defboot = cmdline_get("bootloader.default", "network");
-    const char* nodename = cmdline_get("zircon.nodename", "");
+    // Default boot defaults to local disk boot
+    const char* defboot = cmdline_get("bootloader.default", "local");
+    const char* nodename = cmdline_get("zircon.nodename", "irisOS-dev");
+    cmdline_set("zircon.nodename", nodename);
 
-    // See if there's a network interface
-    bool have_network = netboot_init(nodename) == 0;
+    // See if there's a network interface (skip probing when booting local immediately)
+    uint32_t timeout_val = cmdline_get_uint32("bootloader.timeout", DEFAULT_TIMEOUT);
+    bool have_network = false;
+    if (memcmp(defboot, "local", 5) != 0 || timeout_val != 0) {
+        have_network = netboot_init(nodename) == 0;
+    }
     if (have_network) {
         if (have_fb) {
             draw_nodename(netboot_nodename());
@@ -434,33 +448,62 @@ EFIAPI efi_status efi_main(efi_handle img, efi_system_table* sys) {
         zedboot_size = 0;
     }
 
-    // Look for a kernel image on disk
+    // Look for a kernel image on ESP first (selecting A/B slot from GPT attributes),
+    // falling back to a ZIRCON GPT partition on the boot disk.
     size_t ksz = 0;
     unsigned ktype = IMAGE_INVALID;
     void* kernel = NULL;
 
-    kernel = image_load_from_disk(img, sys, &ksz);
+    char ab_slot = 'a';
+    find_active_ab_slot(img, sys, &ab_slot);
+    cmdline_set("iris.slot", (ab_slot == 'b') ? "b" : "a");
+
+    const char16_t* boot_paths_a[] = {
+        L"iris_a.zbi",
+        L"\\EFI\\BOOT\\iris_a.zbi",
+        L"iris_b.zbi",
+        L"\\EFI\\BOOT\\iris_b.zbi",
+        L"zircon.bin",
+        NULL
+    };
+    const char16_t* boot_paths_b[] = {
+        L"iris_b.zbi",
+        L"\\EFI\\BOOT\\iris_b.zbi",
+        L"iris_a.zbi",
+        L"\\EFI\\BOOT\\iris_a.zbi",
+        L"zircon.bin",
+        NULL
+    };
+    const char16_t** boot_paths = (ab_slot == 'b') ? boot_paths_b : boot_paths_a;
+    for (int i = 0; boot_paths[i]; i++) {
+        kernel = xefi_load_file((char16_t*)boot_paths[i], &ksz, 0);
+        if (kernel) {
+            break;
+        }
+    }
     if (kernel != NULL) {
-        printf("zircon image loaded from zircon partition\n");
-        ktype = IMAGE_COMBO;
-    } else {
-        kernel = xefi_load_file(L"zircon.bin", &ksz, 0);
         switch ((ktype = identify_image(kernel, ksz))) {
         case IMAGE_EMPTY:
             break;
         case IMAGE_KERNEL:
-            printf("zircon.bin is a kernel image\n");
+            printf("boot image is a kernel image\n");
             break;
         case IMAGE_COMBO:
-            printf("zircon.bin is a kernel+ramdisk combo image\n");
+            printf("boot image is a kernel+ramdisk combo image (slot %c)\n", ab_slot);
             break;
         case IMAGE_RAMDISK:
-            printf("zircon.bin is a ramdisk?!\n");
+            printf("boot image is a ramdisk?!\n");
         case IMAGE_INVALID:
-            printf("zircon.bin is not a valid kernel or combo image\n");
+            printf("boot image is not a valid kernel or combo image\n");
             ktype = IMAGE_INVALID;
             ksz = 0;
             kernel = NULL;
+        }
+    } else {
+        kernel = image_load_from_disk(img, sys, &ksz);
+        if (kernel != NULL) {
+            printf("zircon image loaded from zircon partition\n");
+            ktype = IMAGE_COMBO;
         }
     }
 

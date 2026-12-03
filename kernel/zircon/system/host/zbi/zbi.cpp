@@ -388,7 +388,7 @@ public:
                      buffer.iov_len);
     }
 
-    void Write(const std::list<const iovec>& list) {
+    void Write(const std::list<iovec>& list) {
         for (const auto& buffer : list) {
             Write(buffer);
         }
@@ -546,7 +546,7 @@ const size_t Compressor::kMinBufferSize;
 
 constexpr const LZ4F_decompressOptions_t kDecompressOpt{};
 
-std::unique_ptr<std::byte[]> Decompress(const std::list<const iovec>& payload,
+std::unique_ptr<std::byte[]> Decompress(const std::list<iovec>& payload,
                                         uint32_t decompressed_length) {
     auto buffer = std::make_unique<std::byte[]>(decompressed_length);
 
@@ -1387,7 +1387,7 @@ Extracted items use the file names shown below:\n\
 
 private:
     zbi_header_t header_;
-    std::list<const iovec> payload_;
+    std::list<iovec> payload_;
     // The payload_ items might point into these buffers.  They're just
     // stored here to own the buffers until the payload is exhausted.
     std::forward_list<FileContents> files_;

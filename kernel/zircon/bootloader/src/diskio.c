@@ -345,3 +345,173 @@ fail0:
     disk_close(&disk);
     return NULL;
 }
+
+static bool gpt_name_eq_ascii(const uint8_t* utf16_name, const char* ascii) {
+    for (unsigned i = 0; i < GPT_NAME_LEN / 2; i++) {
+        uint16_t c = (uint16_t)utf16_name[i * 2] | ((uint16_t)utf16_name[i * 2 + 1] << 8);
+        if (ascii[i] == '\0') {
+            return c == 0;
+        }
+        if (c != (uint16_t)(uint8_t)ascii[i]) {
+            return false;
+        }
+    }
+    return false;
+}
+
+static uint32_t calc_gpt_crc32(const void* buf, size_t len) {
+    const uint8_t* p = (const uint8_t*)buf;
+    uint32_t crc = 0xFFFFFFFFu;
+    for (size_t i = 0; i < len; ++i) {
+        crc ^= (uint32_t)p[i];
+        for (int b = 0; b < 8; ++b) {
+            if (crc & 1u) {
+                crc = (crc >> 1) ^ 0xEDB88320u;
+            } else {
+                crc >>= 1;
+            }
+        }
+    }
+    return ~crc;
+}
+
+int find_active_ab_slot(efi_handle img, efi_system_table* sys, char* out_slot) {
+    if (out_slot) *out_slot = 'a';
+    efi_boot_services* bs = sys->BootServices;
+
+    size_t sz = 0;
+    efi_handle* list = NULL;
+    efi_status status = bs->LocateHandle(ByProtocol, &BlockIoProtocol, NULL, &sz, NULL);
+    if (status != EFI_BUFFER_TOO_SMALL) {
+        return -1;
+    }
+    if (bs->AllocatePool(EfiLoaderData, sz, (void**)&list) != EFI_SUCCESS) {
+        return -1;
+    }
+    if (bs->LocateHandle(ByProtocol, &BlockIoProtocol, NULL, &sz, list) != EFI_SUCCESS) {
+        bs->FreePool(list);
+        return -1;
+    }
+
+    int found_ab = -1;
+    for (size_t n = 0; n < sz / sizeof(efi_handle); n++) {
+        efi_block_io_protocol* bio = NULL;
+        if (bs->OpenProtocol(list[n], &BlockIoProtocol, (void**)&bio, img, NULL,
+                             EFI_OPEN_PROTOCOL_BY_HANDLE_PROTOCOL) != EFI_SUCCESS) {
+            continue;
+        }
+        if (bio->Media->LogicalPartition || !bio->Media->MediaPresent || bio->Media->BlockSize < 512) {
+            bs->CloseProtocol(list[n], &BlockIoProtocol, img, NULL);
+            continue;
+        }
+
+        efi_disk_io_protocol* dio = NULL;
+        if (bs->OpenProtocol(list[n], &DiskIoProtocol, (void**)&dio, img, NULL,
+                             EFI_OPEN_PROTOCOL_BY_HANDLE_PROTOCOL) != EFI_SUCCESS) {
+            bs->CloseProtocol(list[n], &BlockIoProtocol, img, NULL);
+            continue;
+        }
+
+        gpt_header_t gpt;
+        if (dio->ReadDisk(dio, bio->Media->MediaId, bio->Media->BlockSize, sizeof(gpt), &gpt) == EFI_SUCCESS &&
+            gpt.magic == GPT_MAGIC &&
+            gpt.size == GPT_HEADER_SIZE &&
+            gpt.entries_size == GPT_ENTRY_SIZE &&
+            gpt.entries_count > 0 && gpt.entries_count <= 256) {
+            size_t tsize = gpt.entries_count * gpt.entries_size;
+            gpt_entry_t* table = NULL;
+            if (bs->AllocatePool(EfiLoaderData, tsize, (void**)&table) == EFI_SUCCESS) {
+                if (dio->ReadDisk(dio, bio->Media->MediaId, bio->Media->BlockSize * gpt.entries, tsize, table) == EFI_SUCCESS) {
+                    bool has_a = false, has_b = false;
+                    uint64_t attr_a = 0, attr_b = 0;
+                    unsigned idx_a = 0, idx_b = 0;
+                    for (unsigned i = 0; i < gpt.entries_count; i++) {
+                        if (table[i].first == 0 || table[i].last < table[i].first) continue;
+                        if (gpt_name_eq_ascii(table[i].name, "System_A")) {
+                            has_a = true;
+                            attr_a = table[i].flags;
+                            idx_a = i;
+                        } else if (gpt_name_eq_ascii(table[i].name, "System_B")) {
+                            has_b = true;
+                            attr_b = table[i].flags;
+                            idx_b = i;
+                        }
+                    }
+                    if (has_a && has_b) {
+                        uint32_t prio_a = (uint32_t)((attr_a >> 48) & 0x0Fu);
+                        uint32_t tries_a = (uint32_t)((attr_a >> 52) & 0x07u);
+                        uint32_t ok_a = (uint32_t)((attr_a >> 55) & 0x01u);
+                        bool boot_a = (ok_a != 0) || (tries_a > 0);
+
+                        uint32_t prio_b = (uint32_t)((attr_b >> 48) & 0x0Fu);
+                        uint32_t tries_b = (uint32_t)((attr_b >> 52) & 0x07u);
+                        uint32_t ok_b = (uint32_t)((attr_b >> 55) & 0x01u);
+                        bool boot_b = (ok_b != 0) || (tries_b > 0);
+
+                        char sel = (boot_b && (!boot_a || prio_b > prio_a)) ? 'b' : 'a';
+                        if (out_slot) {
+                            *out_slot = sel;
+                        }
+
+                        /* If selected slot is unconfirmed, decrement tries and commit updated GPT */
+                        bool needs_update = false;
+                        if (sel == 'a' && ok_a == 0 && tries_a > 0) {
+                            tries_a--;
+                            table[idx_a].flags = (table[idx_a].flags & ~(0x7ULL << 52)) | (((uint64_t)tries_a & 0x7ULL) << 52);
+                            needs_update = true;
+                        } else if (sel == 'b' && ok_b == 0 && tries_b > 0) {
+                            tries_b--;
+                            table[idx_b].flags = (table[idx_b].flags & ~(0x7ULL << 52)) | (((uint64_t)tries_b & 0x7ULL) << 52);
+                            needs_update = true;
+                        }
+
+                        if (needs_update && !bio->Media->ReadOnly) {
+                            /* Recompute partition entries array CRC32 */
+                            gpt.entries_crc = calc_gpt_crc32(table, tsize);
+
+                            /* Recompute primary GPT header CRC32 */
+                            gpt.crc32 = 0;
+                            gpt.crc32 = calc_gpt_crc32(&gpt, gpt.size);
+
+                            /* Commit Primary Partition Entries (LBA 2) and Header (LBA 1) */
+                            dio->WriteDisk(dio, bio->Media->MediaId, bio->Media->BlockSize * gpt.entries, tsize, table);
+                            dio->WriteDisk(dio, bio->Media->MediaId, bio->Media->BlockSize * gpt.current, sizeof(gpt), &gpt);
+
+                            /* Commit Backup GPT if present */
+                            if (gpt.backup > 0) {
+                                gpt_header_t backup_gpt;
+                                uint64_t backup_hdr_offset = bio->Media->BlockSize * gpt.backup;
+                                if (dio->ReadDisk(dio, bio->Media->MediaId, backup_hdr_offset, sizeof(backup_gpt), &backup_gpt) == EFI_SUCCESS &&
+                                    backup_gpt.magic == GPT_MAGIC &&
+                                    backup_gpt.size == GPT_HEADER_SIZE) {
+                                    backup_gpt.entries_crc = gpt.entries_crc;
+                                    backup_gpt.crc32 = 0;
+                                    backup_gpt.crc32 = calc_gpt_crc32(&backup_gpt, backup_gpt.size);
+
+                                    if (backup_gpt.entries > 0) {
+                                        dio->WriteDisk(dio, bio->Media->MediaId, bio->Media->BlockSize * backup_gpt.entries, tsize, table);
+                                    }
+                                    dio->WriteDisk(dio, bio->Media->MediaId, backup_hdr_offset, sizeof(backup_gpt), &backup_gpt);
+                                }
+                            }
+
+                            if (bio->FlushBlocks) {
+                                bio->FlushBlocks(bio);
+                            }
+                        }
+
+                        found_ab = 0;
+                    }
+                }
+                bs->FreePool(table);
+            }
+        }
+
+        bs->CloseProtocol(list[n], &DiskIoProtocol, img, NULL);
+        bs->CloseProtocol(list[n], &BlockIoProtocol, img, NULL);
+        if (found_ab == 0) break;
+    }
+
+    bs->FreePool(list);
+    return found_ab;
+}

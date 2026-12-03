@@ -19,9 +19,6 @@ MODULE_SRCS := \
 MODULE_LIBS += \
     system/ulib/zircon
 
-# for stdint.h
-MODULE_HEADER_DEPS += \
-    system/ulib/c
 
 # This code is used in early startup, where safe-stack setup is not ready yet.
 MODULE_COMPILEFLAGS += $(NO_SAFESTACK) $(NO_SANITIZERS)

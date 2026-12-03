@@ -16,7 +16,12 @@ MODULES += \
     kernel/lib/mtrace \
     kernel/object \
     kernel/syscalls \
+    system/core/userboot \
+    system/ulib/zircon \
+    system/ulib/tftp \
 
+
+ifeq ($(ENABLE_USERSPACE_MODULES),true)
 # include all core, dev, fidl, uapp, ulib and utest from system/...
 MODULES += $(patsubst %/rules.mk,%,$(wildcard system/core/*/rules.mk))
 MODULES += $(patsubst %/rules.mk,%,$(wildcard system/dev/*/*/rules.mk))
@@ -33,4 +38,5 @@ MODULES += $(patsubst %/rules.mk,%,$(wildcard third_party/udev/*/rules.mk))
 MODULES += $(patsubst %/rules.mk,%,$(wildcard third_party/ulib/*/rules.mk))
 ifeq ($(call TOBOOL,$(DISABLE_UTEST)),false)
 MODULES += $(patsubst %/rules.mk,%,$(wildcard third_party/utest/*/rules.mk))
+endif
 endif

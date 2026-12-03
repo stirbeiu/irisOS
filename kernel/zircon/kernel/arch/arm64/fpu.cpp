@@ -30,7 +30,8 @@ static void arm64_fpu_load_state(struct thread* t) {
     LTRACEF("cpu %u, thread %s, load fpstate %p\n", arch_curr_cpu_num(), t->name, fpstate);
 
     static_assert(sizeof(fpstate->regs) == 16 * 32, "");
-    __asm__ volatile("ldp     q0, q1, [%0, #(0 * 32)]\n"
+    __asm__ volatile(".arch_extension fp\n"
+                     "ldp     q0, q1, [%0, #(0 * 32)]\n"
                      "ldp     q2, q3, [%0, #(1 * 32)]\n"
                      "ldp     q4, q5, [%0, #(2 * 32)]\n"
                      "ldp     q6, q7, [%0, #(3 * 32)]\n"
@@ -57,7 +58,8 @@ __NO_SAFESTACK static void arm64_fpu_save_state(struct thread* t) {
 
     LTRACEF("cpu %u, thread %s, save fpstate %p\n", arch_curr_cpu_num(), t->name, fpstate);
 
-    __asm__ volatile("stp     q0, q1, [%0, #(0 * 32)]\n"
+    __asm__ volatile(".arch_extension fp\n"
+                     "stp     q0, q1, [%0, #(0 * 32)]\n"
                      "stp     q2, q3, [%0, #(1 * 32)]\n"
                      "stp     q4, q5, [%0, #(2 * 32)]\n"
                      "stp     q6, q7, [%0, #(3 * 32)]\n"
@@ -77,9 +79,11 @@ __NO_SAFESTACK static void arm64_fpu_save_state(struct thread* t) {
     // These are 32-bit values, but the msr instruction always uses a
     // 64-bit destination register.
     uint64_t fpcr, fpsr;
-    __asm__("mrs %0, fpcr\n"
+    __asm__(".arch_extension fp\n"
+            "mrs %0, fpcr\n"
             : "=r"(fpcr));
-    __asm__("mrs %0, fpsr\n"
+    __asm__(".arch_extension fp\n"
+            "mrs %0, fpsr\n"
             : "=r"(fpsr));
     fpstate->fpcr = (uint32_t)fpcr;
     fpstate->fpsr = (uint32_t)fpsr;

@@ -34,7 +34,7 @@
 #endif
 
 #ifndef MMU_IDENT_SIZE_SHIFT
-#define MMU_IDENT_SIZE_SHIFT 42 /* Max size supported by block mappings */
+#define MMU_IDENT_SIZE_SHIFT 39 /* Max size supported by 1GB block mappings (4KB page size) */
 #endif
 
 // See ARM DDI 0487B.b, Table D4-25 for the maximum IPA range that can be used.

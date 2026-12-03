@@ -55,6 +55,7 @@ size_t image_getsize(void* imageheader, size_t sz);
 
 
 void* image_load_from_disk(efi_handle img, efi_system_table* sys, size_t* sz);
+int find_active_ab_slot(efi_handle img, efi_system_table* sys, char* out_slot);
 
 
 // Where to start the kernel from

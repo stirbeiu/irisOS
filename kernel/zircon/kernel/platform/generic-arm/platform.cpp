@@ -41,10 +41,12 @@
 #include <arch/arm64/periphmap.h>
 #include <arch/mp.h>
 
+#include <vm/bootalloc.h>
 #include <vm/bootreserve.h>
 #include <vm/vm_aspace.h>
 
 #include <lib/console.h>
+#include <lib/gfxconsole.h>
 #include <lib/memory_limit.h>
 #include <lib/debuglog.h>
 #if WITH_PANIC_BACKTRACE
@@ -81,6 +83,9 @@ static pmm_arena_info_t mem_arena = {
     /* .base */ 0, // filled in by zbi
     /* .size */ 0, // filled in by zbi
 };
+
+static struct display_info bootloader_display;
+static bool have_display = false;
 
 // boot items to save for mexec
 // TODO(voydanoff): more generic way of doing this that can be shared with PC platform
@@ -277,6 +282,19 @@ static zbi_result_t process_zbi_item(zbi_header_t* item, void* payload, void* co
         save_mexec_zbi(item);
         break;
     }
+    case ZBI_TYPE_FRAMEBUFFER: {
+        if (item->length >= sizeof(zbi_swfb_t)) {
+            zbi_swfb_t* fb = reinterpret_cast<zbi_swfb_t*>(payload);
+            bootloader_display.format = fb->format;
+            bootloader_display.width = fb->width;
+            bootloader_display.height = fb->height;
+            bootloader_display.stride = fb->stride;
+            bootloader_display.flags = DISPLAY_FLAG_HW_FRAMEBUFFER;
+            bootloader_display.framebuffer = paddr_to_physmap(fb->base);
+            have_display = true;
+        }
+        break;
+    }
     }
 
     return ZBI_RESULT_OK;
@@ -335,6 +353,13 @@ void platform_early_init(void) {
     pdev_init(zbi);
 
     // Serial port should be active now
+
+    // Bind early graphical console if framebuffer was provided and requested
+    if (have_display && cmdline_get_bool("gfxconsole.early", false)) {
+        void* bits = boot_alloc_mem(8192 + bootloader_display.height * bootloader_display.stride * 4);
+        bits = (void*)((((uintptr_t)bits) + 4095) & (~4095));
+        gfxconsole_bind_display(&bootloader_display, bits);
+    }
 
     // Read cmdline after processing zbi, which may contain cmdline data.
     halt_on_panic = cmdline_get_bool("kernel.halt-on-panic", false);
@@ -436,8 +461,11 @@ size_t hw_rng_get_entropy(void* buf, size_t len, bool block) {
     return 0;
 }
 
-/* no built in framebuffer */
+/* framebuffer info from bootloader */
 zx_status_t display_get_info(struct display_info* info) {
+    if (have_display) {
+        return gfxconsole_display_get_info(info);
+    }
     return ZX_ERR_NOT_FOUND;
 }
 

@@ -62,14 +62,23 @@ MAKECVAR=$(subst C++,CPP,$(subst -,_,$(subst /,_,$(subst .,_,$1))))
 # inside a string.
 define MAKECONFIGHEADER
 	$(MKDIR); \
-	echo '#pragma once' > $1.tmp; \
+	tmp_file="$1.$$$$.tmp"; \
+	echo '#pragma once' > "$$tmp_file"; \
 	$(foreach var,$($(2)), \
 	  echo \#define \
 	  $(firstword $(subst =,$(SPACE),$(call MAKECVAR,$(call UC,$(var))))) \
 	  $(if $(findstring =,$(var)),$(subst $(firstword $(subst =,$(SPACE),$(var)))=,,$(var))) \
-	  >> $1.tmp;) \
-	echo $3 >> $1.tmp; \
-	$(call TESTANDREPLACEFILE,$1.tmp,$1)
+	  >> "$$tmp_file";) \
+	echo $3 >> "$$tmp_file"; \
+	if [ -f "$1" ]; then \
+		if cmp "$$tmp_file" "$1" >/dev/null 2>&1; then \
+			rm -f "$$tmp_file"; \
+		else \
+			mv "$$tmp_file" "$1"; \
+		fi \
+	else \
+		mv "$$tmp_file" "$1"; \
+	fi
 endef
 
 # invoke a command $(1), using arguments $(2), putting those arguments

@@ -36,7 +36,12 @@ kernel_vaddr            .req x22
 // ignore it if this code were in .text.boot, so don't put it there).
 .text
 FUNCTION(_start)
-    /* Save the Boot info for the primary CPU only */
+    /* Disable MMU if UEFI firmware left it enabled */
+    mrs     x9, sctlr_el1
+    mov     x10, #(1 << 0)
+    bic     x9, x9, x10
+    msr     sctlr_el1, x9
+    isb
     mrs     cpuid, mpidr_el1
     ubfx    cpuid, cpuid, #0, #15 /* mask Aff0 and Aff1 fields */
     cbnz    cpuid, .Lno_save_bootinfo
@@ -237,6 +242,7 @@ FUNCTION(_start)
     // path, which (unlike on x86, e.g.) is enough to get annoying.
     adr_global tmp, boot_cpu_fake_thread_pointer_location
     msr     tpidr_el1, tmp
+    msr     tpidr_el0, tmp
 
     // set the per cpu pointer for cpu 0
     adr_global x18, arm64_percpu_array
@@ -256,6 +262,7 @@ FUNCTION(_start)
     cbz     x0, .Lunsupported_cpu_trap
     mov     sp, x0
     msr     tpidr_el1, x1
+    msr     tpidr_el0, x1
 
     bl      arm64_secondary_entry
 

@@ -161,26 +161,32 @@ void draw_logo() {
         return;
     }
 
-    // Un-RLE the logo
+    // Un-RLE the irisOS RGB logo (count, r, g, b)
     unsigned char* iptr = logo_rle;
     efi_graphics_output_blt_pixel* optr = tmp;
-    unsigned entries = sizeof(logo_rle) / 2;
+    unsigned entries = sizeof(logo_rle) / 4;
     while (entries-- > 0) {
         unsigned count = *iptr++;
-        unsigned alpha = *iptr++;
+        uint8_t r = *iptr++;
+        uint8_t g = *iptr++;
+        uint8_t b = *iptr++;
         efi_graphics_output_blt_pixel px = {
-            .Red = (alpha * 0xFF) / 255,
-            .Green = 0,
-            .Blue = (alpha * 0x80) / 255,
+            .Red = r,
+            .Green = g,
+            .Blue = b,
+            .Reserved = 0,
         };
         while (count-- > 0) {
             *optr++ = px;
         }
     }
 
+    uint32_t logo_x = (h_res > logo_width) ? (h_res - logo_width) / 2 : 0;
+    uint32_t logo_y = (v_res > logo_height + 88) ? (v_res - logo_height) / 2 - 44 : 0;
     gop->Blt(gop, tmp, EfiBltBufferToVideo, 0, 0,
-             h_res - logo_width - (h_res / 75), v_res - logo_height - (v_res / 75),
+             logo_x, logo_y,
              logo_width, logo_height, 0);
+    gBS->FreePool(tmp);
 }
 
 #include <zircon/font/font-9x16.h>
@@ -250,7 +256,7 @@ void draw_version(const char* version) {
         .data = FONT9X16,
         .width = FONT9X16_WIDTH,
         .height = FONT9X16_HEIGHT,
-        .color = &font_fuchsia,
+        .color = &font_white,
     };
 
     draw_text(prefix, prefix_len, &font, 0, 0);

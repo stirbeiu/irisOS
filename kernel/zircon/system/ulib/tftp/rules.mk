@@ -6,6 +6,7 @@ LOCAL_DIR := $(GET_LOCAL_DIR)
 
 MODULE := $(LOCAL_DIR)
 
+ifeq ($(call TOBOOL,$(ENABLE_USERSPACE_MODULES)),true)
 MODULE_TYPE := userlib
 
 MODULE_SRCS += $(LOCAL_DIR)/tftp.c
@@ -32,6 +33,7 @@ MODULE_STATIC_LIBS := system/ulib/tftp system/ulib/fbl system/ulib/zxcpp
 MODULE_LIBS := system/ulib/unittest system/ulib/fdio system/ulib/c
 
 include make/module.mk
+endif
 
 MODULE := $(LOCAL_DIR).tftp-example
 

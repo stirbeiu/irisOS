@@ -47,6 +47,11 @@ static void start_zircon(uint64_t entry, void* bootdata) {
         "jmp *%[entry] \n" ::[entry] "a"(entry),
         [bootdata] "S"(bootdata),
         "b"(0), "D"(0));
+#elif __aarch64__
+    // x0 = bootdata, x1 = 0, x2 = 0, x3 = 0
+    typedef void (*kernel_entry_t)(void* bootdata, uint64_t zero1, uint64_t zero2, uint64_t zero3);
+    kernel_entry_t kernel_entry = (kernel_entry_t)(uintptr_t)entry;
+    kernel_entry(bootdata, 0, 0, 0);
 #else
 #warning "add code for other arches here"
 #endif
@@ -77,6 +82,12 @@ static int add_bootdata(void** ptr, size_t* avail,
     return 0;
 }
 
+#if __aarch64__
+#define ZBI_KERNEL_ARCH_TYPE ZBI_TYPE_KERNEL_ARM64
+#else
+#define ZBI_KERNEL_ARCH_TYPE ZBI_TYPE_KERNEL_X64
+#endif
+
 size_t image_getsize(void* image, size_t sz) {
     if (sz < sizeof(zircon_kernel_t)) {
         return 0;
@@ -84,7 +95,7 @@ size_t image_getsize(void* image, size_t sz) {
     zircon_kernel_t* kernel = image;
     if ((kernel->hdr_file.type != ZBI_TYPE_CONTAINER) ||
         (kernel->hdr_file.magic != ZBI_ITEM_MAGIC) ||
-        (kernel->hdr_kernel.type != ZBI_TYPE_KERNEL_X64) ||
+        (kernel->hdr_kernel.type != ZBI_KERNEL_ARCH_TYPE) ||
         (kernel->hdr_kernel.magic != ZBI_ITEM_MAGIC)) {
         return 0;
     }
@@ -103,7 +114,7 @@ static int header_check(void* image, size_t sz, uint64_t* _entry,
     }
     zircon_kernel_t* kernel = image;
     if ((sz < sizeof(zircon_kernel_t)) ||
-        (kernel->hdr_kernel.type != ZBI_TYPE_KERNEL_X64) ||
+        (kernel->hdr_kernel.type != ZBI_KERNEL_ARCH_TYPE) ||
         ((kernel->hdr_kernel.flags & ZBI_FLAG_VERSION) == 0)) {
         printf("boot: invalid zircon kernel header\n");
         return -1;
@@ -352,7 +363,11 @@ int boot_zircon(efi_handle img, efi_system_table* sys,
     memcpy(bptr, &hdr, sizeof(hdr));
 
     // jump to the kernel
+#if __aarch64__
+    start_zircon(kernel_zone_base + entry, ramdisk - FRONT_BYTES);
+#else
     start_zircon(entry, ramdisk - FRONT_BYTES);
+#endif
 
 fail:
     return -1;

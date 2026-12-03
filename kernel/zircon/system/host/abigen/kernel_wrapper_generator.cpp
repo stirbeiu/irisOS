@@ -5,6 +5,7 @@
 #import "generator.h"
 
 #import <algorithm>
+#import <cassert>
 #import <iterator>
 
 using std::ofstream;

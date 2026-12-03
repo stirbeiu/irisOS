@@ -102,11 +102,8 @@ GENERATED += $(EFI_BOOTLOADER)
 gigaboot: $(EFI_BOOTLOADER)
 
 ifeq ($(call TOBOOL,$(ENABLE_ULIB_ONLY)),false)
-# x86 only by default for now
-ifeq ($(ARCH),x86)
 bootloader: gigaboot
 all:: bootloader
-endif
 endif
 
 -include $(EFI_DEPS)

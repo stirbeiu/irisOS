@@ -18,4 +18,6 @@ MODULE_DEPS := \
 
 include make/module.mk
 
+ifeq ($(ENABLE_MULTIBOOT),true)
 include $(LOCAL_DIR)/multiboot/rules.mk
+endif

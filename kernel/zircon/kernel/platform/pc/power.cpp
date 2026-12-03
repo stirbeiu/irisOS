@@ -33,6 +33,8 @@ static_assert(kQEMUExitCode != 0 && kQEMUExitCode % 2 != 0,
 
 static void reboot(void) {
     x86_get_microarch_config()->reboot_system();
+    // Try Q35 / ICH9 Reset Control Register (CPU + SYS Reset)
+    outp(0xcf9, 0x06);
     // We fell through. Try rebooting via keyboard controller.
     pc_keyboard_reboot();
 }
@@ -92,10 +94,16 @@ void platform_halt(
 
     switch (suggested_action) {
     case HALT_ACTION_SHUTDOWN:
-        if (strcmp("QEMU", manufacturer) == 0) {
-            outp(kQEMUDebugExitPort, (kQEMUExitCode >> 1));
-        }
+        // Try QEMU debug exit port (if isa-debug-exit device is present)
+        outp(kQEMUDebugExitPort, (kQEMUExitCode >> 1));
+        // Try QEMU Q35 ACPI poweroff (PM1a_CNT port 0x604: SLP_TYP = 0, SLP_EN = 1 << 13)
+        outpw(0x604, 0x2000);
+        // Try QEMU PIIX4 ACPI poweroff (port 0xb004)
+        outpw(0xb004, 0x2000);
         printf("Power off failed, halting\n");
+        for (;;) {
+            x86_hlt();
+        }
         break;
     case HALT_ACTION_REBOOT:
         printf("Rebooting...\n");
@@ -110,6 +118,13 @@ void platform_halt(
     case HALT_ACTION_REBOOT_RECOVERY:
         printf("platform_halt: Unsupported halt reason %d\n", suggested_action);
         break;
+    }
+
+    if (suggested_action == HALT_ACTION_SHUTDOWN) {
+        printf("Halted\n");
+        for (;;) {
+            x86_hlt();
+        }
     }
 
     if (reason == HALT_REASON_SW_PANIC) {

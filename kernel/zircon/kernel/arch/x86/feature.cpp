@@ -298,7 +298,7 @@ void x86_feature_debug(void) {
     const char* microarch_string = nullptr;
     switch (x86_microarch) {
     case X86_MICROARCH_UNKNOWN:
-        microarch_string = "unknown";
+        microarch_string = x86_feature_test(X86_FEATURE_HYPERVISOR) ? "QEMU Virtual CPU" : "unknown";
         break;
     case X86_MICROARCH_INTEL_NEHALEM:
         microarch_string = "Nehalem";
@@ -617,8 +617,10 @@ void select_microarch_config(void) {
         x86_microarch_config = &zen_config;
         break;
     case X86_MICROARCH_UNKNOWN: {
-        printf("WARNING: Could not identify microarch.\n");
-        printf("Please file a bug with your boot log and description of hardware.\n");
+        if (!x86_feature_test(X86_FEATURE_HYPERVISOR)) {
+            printf("WARNING: Could not identify microarch.\n");
+            printf("Please file a bug with your boot log and description of hardware.\n");
+        }
         switch (x86_vendor) {
         case X86_VENDOR_INTEL:
             x86_microarch_config = &intel_default_config;
