@@ -115,11 +115,15 @@ extern "C" void iris_set_fshost_channel(zx_handle_t handle) {
     g_fshost_channel = handle;
 }
 
-static zx_handle_t iris_get_fshost_channel(void) {
+extern "C" zx_handle_t iris_get_fshost_channel(void) {
     if (g_fshost_channel == ZX_HANDLE_INVALID) {
         g_fshost_channel = zx_take_startup_handle(PA_HND(PA_NS_DIR, 0));
     }
     return g_fshost_channel;
+}
+
+extern "C" zx_handle_t iris_get_fs_channel(void) {
+    return iris_get_fshost_channel();
 }
 
 extern "C" void iris_set_pty_channel(zx_handle_t handle) {

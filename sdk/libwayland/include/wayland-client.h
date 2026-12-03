@@ -26,8 +26,10 @@ typedef struct wl_client_callbacks {
     void (*on_surface_configure)(void* user, uint32_t surface_id, uint32_t serial, uint32_t width, uint32_t height);
     void (*on_toplevel_close)(void* user, uint32_t surface_id);
     void (*on_pointer_motion)(void* user, uint32_t surface_id, int32_t x, int32_t y);
+    void (*on_pointer_leave)(void* user, uint32_t surface_id);
     void (*on_pointer_button)(void* user, uint32_t surface_id, uint32_t button, uint32_t state, int32_t x, int32_t y);
-    void (*on_keyboard_key)(void* user, uint32_t surface_id, uint32_t key, uint32_t state);
+    void (*on_keyboard_key)(void* user, uint32_t surface_id, uint32_t keycode, uint32_t state, uint32_t mods, uint32_t ch);
+    void (*on_window_list)(void* user, const wl_win_summary_t* windows, uint32_t count);
 } wl_client_callbacks_t;
 
 /* Connection & event loop */
@@ -46,6 +48,8 @@ uint32_t      wl_display_bind_global(wl_display_t* dpy, uint32_t global_name);
 /* Surfaces & SHM buffers (zero-copy VMO via SCM_RIGHTS) */
 uint32_t      wl_compositor_create_surface(wl_display_t* dpy, uint32_t comp_id);
 void          wl_compositor_activate_app(wl_display_t* dpy, uint32_t comp_id, const char* app_name);
+void          wl_compositor_activate_window(wl_display_t* dpy, uint32_t comp_id, uint32_t window_id, uint32_t action);
+void          wl_compositor_list_windows(wl_display_t* dpy, uint32_t comp_id);
 uint32_t      wl_shm_create_pool(wl_display_t* dpy, uint32_t shm_id, int shm_fd, uint32_t size);
 uint32_t      wl_shm_pool_create_buffer(wl_display_t* dpy, uint32_t pool_id,
                                         uint32_t offset, uint32_t width, uint32_t height,
@@ -64,6 +68,8 @@ uint32_t      xdg_wm_base_create_toplevel(wl_display_t* dpy, uint32_t xdg_base_i
                                           uint32_t surface_id, const char* title);
 void          xdg_toplevel_set_caps(wl_display_t* dpy, uint32_t xdg_base_id,
                                     uint32_t surface_id, uint32_t caps);
+void          xdg_toplevel_set_app_id(wl_display_t* dpy, uint32_t xdg_base_id,
+                                      uint32_t surface_id, const char* app_id);
 
 /* zwlr_layer_shell_v1 panels & overlays (used by standalone shell/taskbar) */
 uint32_t      zwlr_layer_shell_create_surface(wl_display_t* dpy, uint32_t layer_shell_id,

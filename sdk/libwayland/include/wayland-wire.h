@@ -24,6 +24,8 @@ typedef struct wl_wire_hdr {
     uint32_t size_opcode; /* (byte_size << 16) | (opcode & 0xFFFF) */
 } wl_wire_hdr_t;
 
+#define WL_WIRE_MAX_PAYLOAD 2048u
+
 static inline uint16_t wl_wire_size(const wl_wire_hdr_t* h)   { return (uint16_t)(h->size_opcode >> 16); }
 static inline uint16_t wl_wire_opcode(const wl_wire_hdr_t* h) { return (uint16_t)(h->size_opcode & 0xFFFFu); }
 static inline uint32_t wl_wire_pack(uint16_t size, uint16_t opcode) {
@@ -65,9 +67,27 @@ static inline uint32_t wl_wire_pack(uint16_t size, uint16_t opcode) {
 #define WL_REGISTRY_EVT_GLOBAL        0u
 #define WL_REGISTRY_EVT_GLOBAL_REMOVE 1u
 
-/* wl_compositor requests */
+/* wl_compositor requests & events */
 #define WL_COMPOSITOR_CREATE_SURFACE  0u
 #define WL_COMPOSITOR_ACTIVATE_APP    1u
+#define WL_COMPOSITOR_ACTIVATE_WINDOW 2u
+#define WL_COMPOSITOR_LIST_WINDOWS    3u
+#define WL_COMPOSITOR_EVT_WINDOW_LIST 0u
+
+/* Window summary entry returned by WL_COMPOSITOR_EVT_WINDOW_LIST */
+#define WL_WIN_FLAG_FOCUSED           (1u << 0)
+#define WL_WIN_FLAG_MINIMIZED         (1u << 1)
+#define WL_WIN_FLAG_UNRESPONSIVE      (1u << 2)
+
+#define WL_ACTIVATE_FOCUS             0u
+#define WL_ACTIVATE_TOGGLE_MINIMIZE   1u
+
+typedef struct wl_win_summary {
+    uint32_t window_id;
+    uint32_t flags;
+    char     app_id[24];
+    char     title[48];
+} wl_win_summary_t;
 
 /* wl_shm requests */
 #define WL_SHM_CREATE_POOL            0u
@@ -97,33 +117,42 @@ static inline uint32_t wl_wire_pack(uint16_t size, uint16_t opcode) {
 #define WL_CURSOR_WAIT                7u
 #define WL_CURSOR_COUNT               8u
 
+/* Keyboard modifier bitmasks */
+#define WL_MOD_SHIFT                  (1u << 0)
+#define WL_MOD_CTRL                   (1u << 1)
+#define WL_MOD_ALT                    (1u << 2)
+#define WL_MOD_CAPS                   (1u << 3)
+
 /* wl_seat requests & events */
 #define WL_SEAT_GET_POINTER           0u
 #define WL_SEAT_GET_KEYBOARD          1u
 #define WL_SEAT_EVT_CAPABILITIES      0u
 
-/* wl_pointer events */
+/* wl_pointer events (sent on WL_GLOBAL_SEAT) */
 #define WL_POINTER_EVT_ENTER          0u
 #define WL_POINTER_EVT_LEAVE          1u
 #define WL_POINTER_EVT_MOTION         2u
 #define WL_POINTER_EVT_BUTTON         3u
 
-/* wl_keyboard events */
-#define WL_KEYBOARD_EVT_KEY           3u
+/* wl_keyboard events (sent on WL_GLOBAL_SEAT) */
+#define WL_KEYBOARD_EVT_KEY           4u
 
-/* wl_output events */
+/* wl_output events (sent on WL_GLOBAL_OUTPUT) */
 #define WL_OUTPUT_EVT_MODE            1u
 
-/* xdg_wm_base / xdg_surface / xdg_toplevel */
+/* xdg_wm_base / xdg_surface / xdg_toplevel (events sent on WL_GLOBAL_XDG_WM_BASE) */
 #define XDG_WM_BASE_GET_XDG_SURFACE   2u
+#define XDG_WM_BASE_PONG              3u
 #define XDG_SURFACE_GET_TOPLEVEL      1u
 #define XDG_SURFACE_ACK_CONFIGURE     4u
 #define XDG_SURFACE_EVT_CONFIGURE     0u
 #define XDG_TOPLEVEL_DESTROY          0u
 #define XDG_TOPLEVEL_SET_TITLE        2u
 #define XDG_TOPLEVEL_SET_CAPS         3u
+#define XDG_TOPLEVEL_SET_APP_ID       4u
 #define XDG_TOPLEVEL_EVT_CONFIGURE    0u
 #define XDG_TOPLEVEL_EVT_CLOSE        1u
+#define XDG_WM_BASE_EVT_PING          2u
 
 /* Window capability bitmask (declared via XDG_TOPLEVEL_SET_CAPS) */
 #define WL_WIN_CAP_RESIZABLE          (1u << 0)
@@ -133,7 +162,7 @@ static inline uint32_t wl_wire_pack(uint16_t size, uint16_t opcode) {
 #define WL_WIN_CAP_ALL                (WL_WIN_CAP_RESIZABLE | WL_WIN_CAP_MINIMIZABLE | \
                                        WL_WIN_CAP_MAXIMIZABLE | WL_WIN_CAP_CLOSABLE)
 
-/* zwlr_layer_shell_v1 / zwlr_layer_surface_v1 */
+/* zwlr_layer_shell_v1 / zwlr_layer_surface_v1 (events sent on WL_GLOBAL_LAYER_SHELL) */
 #define ZWLR_LAYER_SHELL_GET_SURFACE          0u
 #define ZWLR_LAYER_SURFACE_SET_SIZE           0u
 #define ZWLR_LAYER_SURFACE_SET_ANCHOR         1u

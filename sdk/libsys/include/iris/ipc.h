@@ -591,19 +591,15 @@ typedef struct iris_crypt_status_resp {
 #pragma pack(pop)
 
 /**
- * @brief Window Compositor Protocol Opcodes (IRIS_PROTO_COMPOSITOR)
+ * @brief Window Compositor Control Protocol Opcodes (IRIS_PROTO_COMPOSITOR)
+ *        Used exclusively on the init <-> displayd control channel; all windowing
+ *        uses Wayland over /tmp/wayland-0 (xdg_shell + zwlr_layer_shell_v1).
  */
-#define IRIS_COMPOSITOR_OP_CREATE_WINDOW  0x0030u /**< Create new client window surface (transfers shared VMO handle) */
-#define IRIS_COMPOSITOR_OP_DESTROY_WINDOW 0x0031u /**< Destroy client window surface */
-#define IRIS_COMPOSITOR_OP_DAMAGE         0x0032u /**< Post dirty rectangle damage region notification */
-#define IRIS_COMPOSITOR_OP_MOVE_WINDOW    0x0033u /**< Update window desktop coordinates (x, y) */
-#define IRIS_COMPOSITOR_OP_OPEN_CLIENT    0x0034u /**< Request new compositor client channel endpoint */
-#define IRIS_COMPOSITOR_OP_POLL_EVENT     0x0035u /**< Poll pending keyboard or mouse input events */
-#define IRIS_COMPOSITOR_OP_SET_BOOT_STAGE 0x0036u /**< Advance Haiku-style boot splash stage (1..5), optionally attaching fshost handle */
-#define IRIS_COMPOSITOR_OP_COMMIT         0x0037u /**< Async fire-and-forget buffer swap + dirty damage notification */
-#define IRIS_COMPOSITOR_EVT_INPUT         0x0038u /**< Unsolicited push input event sent on window event_channel */
-#define IRIS_COMPOSITOR_OP_SHOW_PANIC     0x0039u /**< Render fatal OS X-style panic curtain overlay with crash collection progress */
-#define IRIS_COMPOSITOR_OP_SHOW_LOGIN     0x003Au /**< Transition compositor back to Light Metro login screen (e.g. on logout) */
+#define IRIS_COMPOSITOR_OP_OPEN_CLIENT    0x0034u /**< Request new compositor control channel endpoint */
+#define IRIS_COMPOSITOR_OP_SET_BOOT_STAGE 0x0036u /**< Advance boot splash stage (1..6), optionally attaching fshost/netd handle */
+#define IRIS_COMPOSITOR_OP_SHOW_PANIC     0x0039u /**< Render fatal panic curtain overlay with crash collection progress */
+#define IRIS_COMPOSITOR_OP_SHOW_LOGIN     0x003Au /**< Transition compositor back to login screen (e.g. on logout/switch user) */
+#define IRIS_COMPOSITOR_OP_SHOW_OOM       0x003Bu /**< Present macOS-style Force Quit Applications OOM dialog */
 
 #pragma pack(push, 4)
 /**
@@ -615,96 +611,13 @@ typedef struct iris_compositor_panic_req {
     int64_t  exit_code;     /**< Process exit/termination code */
     uint32_t progress_pct;  /**< Crash log collection progress (0..100) */
 } iris_compositor_panic_req_t;
+
 /**
  * @brief Request payload for IRIS_COMPOSITOR_OP_SET_BOOT_STAGE.
  */
 typedef struct iris_compositor_boot_stage_req {
-    uint32_t stage; /**< Boot stage 1..5 (Stage 4 may attach fshost client handle at handles[0]) */
+    uint32_t stage; /**< Boot stage 1..6 (Stage 4 attaches fshost handle; Stage 6 attaches netd handle) */
 } iris_compositor_boot_stage_req_t;
-#pragma pack(pop)
-
-/* Window creation flags for iris_compositor_create_window_req_t::flags */
-#define IRIS_WIN_FLAG_DEFAULT         0x00000000u /**< Default opaque window surface (PIXMAN_OP_SRC) */
-#define IRIS_WIN_FLAG_TRANSLUCENT     0x00000001u /**< Premultiplied ARGB translucent surface (PIXMAN_OP_OVER) */
-#define IRIS_WIN_FLAG_DOUBLE_BUFFERED 0x00000002u /**< 2-buffer swapchain VMO (offset 0 and frame_size) */
-
-#pragma pack(push, 4)
-/**
- * @brief Request payload for IRIS_COMPOSITOR_OP_CREATE_WINDOW
- *        (accompanied by duplicated shared surface VMO handle at handles[0] / PA_HND(PA_USER0, 0)).
- */
-typedef struct iris_compositor_create_window_req {
-    uint32_t width;      /**< Client surface width in pixels */
-    uint32_t height;     /**< Client surface height in pixels */
-    uint32_t flags;      /**< Window creation flags (0 = default decorated window) */
-    int32_t  x;          /**< Initial desktop X coordinate (-1 for automatic cascade/centering) */
-    int32_t  y;          /**< Initial desktop Y coordinate (-1 for automatic cascade/centering) */
-    char     title[64];  /**< Null-terminated window title string */
-} iris_compositor_create_window_req_t;
-
-/**
- * @brief Reply payload for IRIS_COMPOSITOR_OP_CREATE_WINDOW.
- */
-typedef struct iris_compositor_create_window_resp {
-    uint32_t window_id;  /**< Assigned compositor window identifier (> 0 on success) */
-} iris_compositor_create_window_resp_t;
-
-/**
- * @brief Request payload for IRIS_COMPOSITOR_OP_DESTROY_WINDOW.
- */
-typedef struct iris_compositor_destroy_window_req {
-    uint32_t window_id;  /**< Target window identifier to destroy */
-} iris_compositor_destroy_window_req_t;
-
-/**
- * @brief Request payload for IRIS_COMPOSITOR_OP_DAMAGE.
- */
-typedef struct iris_compositor_damage_req {
-    uint32_t window_id;  /**< Target window identifier */
-    uint32_t x;          /**< Dirty rectangle top-left X coordinate (client-relative) */
-    uint32_t y;          /**< Dirty rectangle top-left Y coordinate (client-relative) */
-    uint32_t w;          /**< Dirty rectangle width in pixels (0 = full window width) */
-    uint32_t h;          /**< Dirty rectangle height in pixels (0 = full window height) */
-} iris_compositor_damage_req_t;
-
-/**
- * @brief Request payload for async fire-and-forget IRIS_COMPOSITOR_OP_COMMIT.
- */
-typedef struct iris_compositor_commit_req {
-    uint32_t window_id;  /**< Target window identifier */
-    uint32_t buffer_idx; /**< Front buffer index to present (0 or 1) */
-    uint32_t x;          /**< Dirty rectangle top-left X coordinate (client-relative) */
-    uint32_t y;          /**< Dirty rectangle top-left Y coordinate (client-relative) */
-    uint32_t w;          /**< Dirty rectangle width in pixels (0 = full window width) */
-    uint32_t h;          /**< Dirty rectangle height in pixels (0 = full window height) */
-} iris_compositor_commit_req_t;
-
-/**
- * @brief Request payload for IRIS_COMPOSITOR_OP_MOVE_WINDOW.
- */
-typedef struct iris_compositor_move_window_req {
-    uint32_t window_id;  /**< Target window identifier */
-    int32_t  x;          /**< Updated desktop X coordinate */
-    int32_t  y;          /**< Updated desktop Y coordinate */
-} iris_compositor_move_window_req_t;
-
-/**
- * @brief Request payload for IRIS_COMPOSITOR_OP_POLL_EVENT.
- */
-typedef struct iris_compositor_poll_event_req {
-    uint32_t window_id;  /**< Target window identifier */
-} iris_compositor_poll_event_req_t;
-
-/**
- * @brief Reply payload for IRIS_COMPOSITOR_OP_POLL_EVENT.
- */
-typedef struct iris_compositor_poll_event_resp {
-    uint32_t num_chars;  /**< Number of pending keyboard characters returned (0..64) */
-    int32_t  mouse_x;    /**< Current window-relative mouse X coordinate */
-    int32_t  mouse_y;    /**< Current window-relative mouse Y coordinate */
-    uint32_t buttons;    /**< Active mouse button bitmask (bit 0 = left button) */
-    char     chars[64];  /**< Pending translated keyboard input characters */
-} iris_compositor_poll_event_resp_t;
 #pragma pack(pop)
 
 /**

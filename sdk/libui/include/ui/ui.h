@@ -26,8 +26,9 @@ typedef struct ui_window ui_window_t;
 typedef struct ui_callbacks {
     void (*on_draw)(ui_window_t* win, void* user);
     void (*on_pointer)(ui_window_t* win, int32_t x, int32_t y, bool pressed, bool released, void* user);
-    void (*on_key)(ui_window_t* win, uint32_t key, bool pressed, void* user);
+    void (*on_key)(ui_window_t* win, uint32_t keycode, bool pressed, uint32_t mods, char ch, void* user);
     void (*on_tick)(ui_window_t* win, void* user);
+    bool (*on_close)(ui_window_t* win, void* user);
 } ui_callbacks_t;
 
 /* Window capability flags (matches WL_WIN_CAP_*) */
@@ -56,6 +57,11 @@ ui_window_t* ui_window_create(const char* title, uint32_t width, uint32_t height
  * @brief Declare window capabilities (resizable, minimizable, maximizable, closable).
  */
 void ui_window_set_caps(ui_window_t* win, uint32_t caps);
+
+/**
+ * @brief Declare stable application identifier (e.g. "files", "settings", "sysmon") for taskbar grouping.
+ */
+void ui_window_set_app_id(ui_window_t* win, const char* app_id);
 
 /**
  * @brief Set the cursor shape displayed when hovering over this window.

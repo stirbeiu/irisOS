@@ -19,6 +19,7 @@ struct wl_display {
     int                   fd;
     uint32_t              next_id;
     uint32_t              registry_id;
+    uint32_t              xdg_id;
     wl_client_callbacks_t cb;
     void*                 user;
     bool                  sync_done;
@@ -83,48 +84,100 @@ uint32_t wl_display_alloc_id(wl_display_t* dpy) {
 
 static void dispatch_one_event(wl_display_t* dpy, const wl_wire_hdr_t* hdr,
                                const uint8_t* payload, uint16_t plen) {
-    uint16_t op = wl_wire_opcode(hdr);
-    if (hdr->object_id == dpy->sync_cb_id && op == WL_CALLBACK_EVT_DONE) {
+    uint16_t op  = wl_wire_opcode(hdr);
+    uint32_t oid = hdr->object_id;
+
+    if (dpy->sync_cb_id != 0u && oid == dpy->sync_cb_id && op == WL_CALLBACK_EVT_DONE) {
         dpy->sync_done = true;
         return;
     }
-    if (hdr->object_id == WL_GLOBAL_OUTPUT && op == WL_OUTPUT_EVT_MODE && plen >= 12u) {
-        uint32_t args[3];
-        memcpy(args, payload, sizeof(args));
-        if (dpy->cb.on_output_mode) dpy->cb.on_output_mode(dpy->user, args[1], args[2]);
-        return;
-    }
-    if (op == WL_POINTER_EVT_MOTION && plen >= 12u && hdr->object_id == WL_GLOBAL_SEAT) {
-        int32_t args[3];
-        memcpy(args, payload, sizeof(args));
-        if (dpy->cb.on_pointer_motion) dpy->cb.on_pointer_motion(dpy->user, (uint32_t)args[0], args[1], args[2]);
-        return;
-    }
-    if (op == WL_POINTER_EVT_BUTTON && plen >= 20u && hdr->object_id == WL_GLOBAL_SEAT) {
-        int32_t args[5];
-        memcpy(args, payload, sizeof(args));
-        if (dpy->cb.on_pointer_button) {
-            dpy->cb.on_pointer_button(dpy->user, (uint32_t)args[0], (uint32_t)args[1], (uint32_t)args[2], args[3], args[4]);
+
+    if (oid == WL_GLOBAL_OUTPUT) {
+        if (op == WL_OUTPUT_EVT_MODE && plen >= 12u) {
+            uint32_t args[3];
+            memcpy(args, payload, sizeof(args));
+            if (dpy->cb.on_output_mode) dpy->cb.on_output_mode(dpy->user, args[1], args[2]);
         }
         return;
     }
-    if (op == WL_KEYBOARD_EVT_KEY && plen >= 12u && hdr->object_id == WL_GLOBAL_SEAT) {
-        uint32_t args[3];
-        memcpy(args, payload, sizeof(args));
-        if (dpy->cb.on_keyboard_key) dpy->cb.on_keyboard_key(dpy->user, args[0], args[1], args[2]);
+
+    if (oid == WL_GLOBAL_SEAT) {
+        if (op == WL_POINTER_EVT_LEAVE && plen >= 4u) {
+            uint32_t sid = 0;
+            memcpy(&sid, payload, 4);
+            if (dpy->cb.on_pointer_leave) {
+                dpy->cb.on_pointer_leave(dpy->user, sid);
+            } else if (dpy->cb.on_pointer_motion) {
+                dpy->cb.on_pointer_motion(dpy->user, sid, -1, -1);
+            }
+        } else if (op == WL_POINTER_EVT_MOTION && plen >= 12u) {
+            int32_t args[3];
+            memcpy(args, payload, sizeof(args));
+            if (dpy->cb.on_pointer_motion) {
+                dpy->cb.on_pointer_motion(dpy->user, (uint32_t)args[0], args[1], args[2]);
+            }
+        } else if (op == WL_POINTER_EVT_BUTTON && plen >= 20u) {
+            int32_t args[5];
+            memcpy(args, payload, sizeof(args));
+            if (dpy->cb.on_pointer_button) {
+                dpy->cb.on_pointer_button(dpy->user, (uint32_t)args[0], (uint32_t)args[1],
+                                          (uint32_t)args[2], args[3], args[4]);
+            }
+        } else if (op == WL_KEYBOARD_EVT_KEY && plen >= 20u) {
+            uint32_t args[5];
+            memcpy(args, payload, sizeof(args));
+            if (dpy->cb.on_keyboard_key) {
+                dpy->cb.on_keyboard_key(dpy->user, args[0], args[1], args[2], args[3], args[4]);
+            }
+        }
         return;
     }
-    if (op == XDG_TOPLEVEL_EVT_CLOSE && plen >= 4u && hdr->object_id == WL_GLOBAL_XDG_WM_BASE) {
-        uint32_t sid = 0;
-        memcpy(&sid, payload, 4);
-        if (dpy->cb.on_toplevel_close) dpy->cb.on_toplevel_close(dpy->user, sid);
+
+    if (oid == WL_GLOBAL_XDG_WM_BASE) {
+        if (op == XDG_SURFACE_EVT_CONFIGURE && plen >= 16u) {
+            uint32_t args[4];
+            memcpy(args, payload, sizeof(args));
+            if (dpy->cb.on_surface_configure) {
+                dpy->cb.on_surface_configure(dpy->user, args[0], args[1], args[2], args[3]);
+            }
+        } else if (op == XDG_TOPLEVEL_EVT_CLOSE && plen >= 4u) {
+            uint32_t sid = 0;
+            memcpy(&sid, payload, 4);
+            if (dpy->cb.on_toplevel_close) dpy->cb.on_toplevel_close(dpy->user, sid);
+        } else if (op == XDG_WM_BASE_EVT_PING && plen >= 4u) {
+            uint32_t serial = 0;
+            memcpy(&serial, payload, 4);
+            uint32_t target = dpy->xdg_id ? dpy->xdg_id : WL_GLOBAL_XDG_WM_BASE;
+            wl_wire_send(dpy->fd, target, XDG_WM_BASE_PONG, &serial, sizeof(serial), -1);
+        }
         return;
     }
-    if (op == ZWLR_LAYER_SURFACE_EVT_CONFIGURE && plen >= 16u) {
-        uint32_t args[4];
-        memcpy(args, payload, sizeof(args));
-        if (dpy->cb.on_surface_configure) {
-            dpy->cb.on_surface_configure(dpy->user, args[0], args[1], args[2], args[3]);
+
+    if (oid == WL_GLOBAL_LAYER_SHELL) {
+        if (op == ZWLR_LAYER_SURFACE_EVT_CONFIGURE && plen >= 16u) {
+            uint32_t args[4];
+            memcpy(args, payload, sizeof(args));
+            if (dpy->cb.on_surface_configure) {
+                dpy->cb.on_surface_configure(dpy->user, args[0], args[1], args[2], args[3]);
+            }
+        }
+        return;
+    }
+
+    if (oid == WL_GLOBAL_COMPOSITOR) {
+        if (op == WL_COMPOSITOR_EVT_WINDOW_LIST && plen >= 4u) {
+            uint32_t count = 0;
+            memcpy(&count, payload, 4);
+            uint32_t max_entries = (uint32_t)((plen - 4u) / sizeof(wl_win_summary_t));
+            if (count > max_entries) count = max_entries;
+            if (dpy->cb.on_window_list) {
+                wl_win_summary_t list[24];
+                if (count > 24u) count = 24u;
+                if (count > 0) {
+                    memcpy(list, payload + 4, count * sizeof(wl_win_summary_t));
+                }
+                dpy->cb.on_window_list(dpy->user, list, count);
+            }
         }
         return;
     }
@@ -135,7 +188,7 @@ int wl_display_dispatch_nonblock(wl_display_t* dpy) {
     int count = 0;
     for (;;) {
         wl_wire_hdr_t hdr;
-        uint8_t payload[512];
+        uint8_t payload[WL_WIRE_MAX_PAYLOAD];
         int rfd = -1;
         int rc = wl_wire_recv(dpy->fd, &hdr, payload, sizeof(payload), &rfd, true);
         if (rfd >= 0) close(rfd);
@@ -143,6 +196,7 @@ int wl_display_dispatch_nonblock(wl_display_t* dpy) {
         if (rc < 0) return -1;
         uint16_t sz = wl_wire_size(&hdr);
         uint16_t plen = (sz >= sizeof(wl_wire_hdr_t)) ? (uint16_t)(sz - sizeof(wl_wire_hdr_t)) : 0u;
+        if (plen > sizeof(payload)) plen = sizeof(payload);
         dispatch_one_event(dpy, &hdr, payload, plen);
         count++;
     }
@@ -152,35 +206,50 @@ int wl_display_dispatch_nonblock(wl_display_t* dpy) {
 int wl_display_dispatch(wl_display_t* dpy) {
     if (!dpy || dpy->fd < 0) return -1;
     wl_wire_hdr_t hdr;
-    uint8_t payload[512];
+    uint8_t payload[WL_WIRE_MAX_PAYLOAD];
     int rfd = -1;
     int rc = wl_wire_recv(dpy->fd, &hdr, payload, sizeof(payload), &rfd, false);
     if (rfd >= 0) close(rfd);
     if (rc <= 0) return -1;
     uint16_t sz = wl_wire_size(&hdr);
     uint16_t plen = (sz >= sizeof(wl_wire_hdr_t)) ? (uint16_t)(sz - sizeof(wl_wire_hdr_t)) : 0u;
+    if (plen > sizeof(payload)) plen = sizeof(payload);
     dispatch_one_event(dpy, &hdr, payload, plen);
     return 1;
 }
 
 int wl_display_roundtrip(wl_display_t* dpy) {
     if (!dpy || dpy->fd < 0) return -1;
+    uint32_t prev_cb = dpy->sync_cb_id;
+    bool prev_done   = dpy->sync_done;
+
     dpy->sync_done  = false;
     dpy->sync_cb_id = wl_display_alloc_id(dpy);
     if (wl_wire_send(dpy->fd, WL_OBJ_DISPLAY, WL_DISPLAY_SYNC,
                      &dpy->sync_cb_id, sizeof(dpy->sync_cb_id), -1) != 0) {
+        dpy->sync_cb_id = prev_cb;
+        dpy->sync_done  = prev_done;
         return -1;
     }
+    int ret = 0;
     while (!dpy->sync_done) {
-        if (wl_display_dispatch(dpy) < 0) return -1;
+        if (wl_display_dispatch(dpy) < 0) {
+            ret = -1;
+            break;
+        }
     }
-    return 0;
+    dpy->sync_cb_id = prev_cb;
+    dpy->sync_done  = prev_done;
+    return ret;
 }
 
 uint32_t wl_display_bind_global(wl_display_t* dpy, uint32_t global_name) {
     if (!dpy) return 0;
     uint32_t new_id = wl_display_alloc_id(dpy);
     uint32_t args[2] = { global_name, new_id };
+    if (global_name == WL_GLOBAL_XDG_WM_BASE) {
+        dpy->xdg_id = new_id;
+    }
     wl_wire_send(dpy->fd, dpy->registry_id, WL_REGISTRY_BIND, args, sizeof(args), -1);
     return new_id;
 }
@@ -197,6 +266,17 @@ void wl_compositor_activate_app(wl_display_t* dpy, uint32_t comp_id, const char*
     memset(buf, 0, sizeof(buf));
     snprintf(buf, sizeof(buf), "%s", app_name);
     wl_wire_send(dpy->fd, comp_id, WL_COMPOSITOR_ACTIVATE_APP, buf, (uint16_t)(strlen(buf) + 1u), -1);
+}
+
+void wl_compositor_activate_window(wl_display_t* dpy, uint32_t comp_id, uint32_t window_id, uint32_t action) {
+    if (!dpy || window_id == 0) return;
+    uint32_t args[2] = { window_id, action };
+    wl_wire_send(dpy->fd, comp_id, WL_COMPOSITOR_ACTIVATE_WINDOW, args, sizeof(args), -1);
+}
+
+void wl_compositor_list_windows(wl_display_t* dpy, uint32_t comp_id) {
+    if (!dpy) return;
+    wl_wire_send(dpy->fd, comp_id, WL_COMPOSITOR_LIST_WINDOWS, NULL, 0, -1);
 }
 
 uint32_t wl_shm_create_pool(wl_display_t* dpy, uint32_t shm_id, int shm_fd, uint32_t size) {
@@ -260,6 +340,15 @@ void xdg_toplevel_set_caps(wl_display_t* dpy, uint32_t xdg_base_id,
                            uint32_t surface_id, uint32_t caps) {
     uint32_t args[2] = { surface_id, caps };
     wl_wire_send(dpy->fd, xdg_base_id, XDG_TOPLEVEL_SET_CAPS, args, sizeof(args), -1);
+}
+
+void xdg_toplevel_set_app_id(wl_display_t* dpy, uint32_t xdg_base_id,
+                             uint32_t surface_id, const char* app_id) {
+    if (!dpy || !app_id) return;
+    uint8_t buf[96];
+    memcpy(buf, &surface_id, 4);
+    size_t slen = wl_wire_pack_str(buf + 4, sizeof(buf) - 4, app_id);
+    wl_wire_send(dpy->fd, xdg_base_id, XDG_TOPLEVEL_SET_APP_ID, buf, (uint16_t)(4u + slen), -1);
 }
 
 uint32_t zwlr_layer_shell_create_surface(wl_display_t* dpy, uint32_t layer_shell_id,

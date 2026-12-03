@@ -94,7 +94,7 @@
 
 #define UI_BORDER_PX             1u
 #define UI_RADIUS_NONE           0u
-#define UI_TITLEBAR_H            32u
+#define UI_TITLEBAR_H            30u
 #define UI_TASKBAR_H             44u
 #define UI_BUTTON_H              32u
 #define UI_ACCENT_BAR_H          2u

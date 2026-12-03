@@ -9,6 +9,7 @@
 
 #include <wayland-wire.h>
 #include <sys/socket.h>
+#include <unistd.h>
 #include <errno.h>
 #include <string.h>
 
@@ -60,8 +61,8 @@ int wl_wire_recv(int fd, wl_wire_hdr_t* out_hdr,
     if (out_fd) *out_fd = -1;
     if (fd < 0 || !out_hdr) return -1;
 
-    uint8_t raw[sizeof(wl_wire_hdr_t) + 512];
-    uint16_t cap = (max_payload > 512u) ? 512u : max_payload;
+    uint8_t raw[sizeof(wl_wire_hdr_t) + WL_WIRE_MAX_PAYLOAD];
+    uint16_t cap = (max_payload > WL_WIRE_MAX_PAYLOAD) ? WL_WIRE_MAX_PAYLOAD : max_payload;
     struct iovec iov;
     iov.iov_base = raw;
     iov.iov_len  = sizeof(wl_wire_hdr_t) + cap;
@@ -95,15 +96,26 @@ int wl_wire_recv(int fd, wl_wire_hdr_t* out_hdr,
         memcpy(payload_buf, raw + sizeof(wl_wire_hdr_t), plen);
     }
 
-    if (out_fd && msg.msg_controllen >= sizeof(struct cmsghdr)) {
+    /* Extract first SCM_RIGHTS FD (if requested) and close any extra FDs to prevent leaks */
+    bool took_fd = false;
+    if (msg.msg_controllen >= sizeof(struct cmsghdr)) {
         for (struct cmsghdr* cmsg = CMSG_FIRSTHDR(&msg);
              cmsg != NULL;
              cmsg = CMSG_NXTHDR(&msg, cmsg)) {
             if (cmsg->cmsg_level == SOL_SOCKET && cmsg->cmsg_type == SCM_RIGHTS) {
-                int rfd = -1;
-                memcpy(&rfd, CMSG_DATA(cmsg), sizeof(int));
-                *out_fd = rfd;
-                break;
+                size_t data_len = (cmsg->cmsg_len > CMSG_LEN(0)) ? (cmsg->cmsg_len - CMSG_LEN(0)) : 0;
+                size_t n_fds = data_len / sizeof(int);
+                for (size_t k = 0; k < n_fds; ++k) {
+                    int rfd = -1;
+                    memcpy(&rfd, CMSG_DATA(cmsg) + k * sizeof(int), sizeof(int));
+                    if (rfd < 0) continue;
+                    if (!took_fd && out_fd != NULL) {
+                        *out_fd = rfd;
+                        took_fd = true;
+                    } else {
+                        close(rfd);
+                    }
+                }
             }
         }
     }

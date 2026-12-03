@@ -21,6 +21,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
+#include <sys/stat.h>
 #include <unistd.h>
 #include <zircon/types.h>
 #include <zircon/syscalls.h>
@@ -135,6 +136,12 @@ static void on_wl_pointer_motion(void* user, uint32_t sid, int32_t x, int32_t y)
     if (win->cb.on_pointer) win->cb.on_pointer(win, x, y, false, false, win->user);
 }
 
+static void on_wl_pointer_leave(void* user, uint32_t sid) {
+    ui_window_t* win = (ui_window_t*)user;
+    if (!win || sid != win->surface_id) return;
+    if (win->cb.on_pointer) win->cb.on_pointer(win, -1, -1, false, false, win->user);
+}
+
 static void on_wl_pointer_button(void* user, uint32_t sid, uint32_t button, uint32_t state,
                                  int32_t x, int32_t y) {
     (void)button;
@@ -142,6 +149,14 @@ static void on_wl_pointer_button(void* user, uint32_t sid, uint32_t button, uint
     if (!win || sid != win->surface_id) return;
     if (win->cb.on_pointer) {
         win->cb.on_pointer(win, x, y, state == 1u, state == 0u, win->user);
+    }
+}
+
+static void on_wl_close(void* user, uint32_t sid) {
+    ui_window_t* win = (ui_window_t*)user;
+    if (!win || sid != win->surface_id) return;
+    if (!win->cb.on_close || win->cb.on_close(win, win->user)) {
+        win->running = false;
     }
 }
 
@@ -196,15 +211,20 @@ void ui_window_set_caps(ui_window_t* win, uint32_t caps) {
     xdg_toplevel_set_caps(win->dpy, win->xdg_id, win->surface_id, caps);
 }
 
+void ui_window_set_app_id(ui_window_t* win, const char* app_id) {
+    if (!win || !win->dpy || win->xdg_id == 0 || win->surface_id == 0 || !app_id) return;
+    xdg_toplevel_set_app_id(win->dpy, win->xdg_id, win->surface_id, app_id);
+}
+
 void ui_window_set_cursor(ui_window_t* win, uint32_t cursor_shape) {
     if (!win || !win->dpy || win->surface_id == 0) return;
     wl_surface_set_cursor(win->dpy, win->surface_id, cursor_shape);
 }
 
-static void on_wl_key(void* user, uint32_t sid, uint32_t key, uint32_t state) {
+static void on_wl_key(void* user, uint32_t sid, uint32_t keycode, uint32_t state, uint32_t mods, uint32_t ch) {
     ui_window_t* win = (ui_window_t*)user;
     if (!win || sid != win->surface_id) return;
-    if (win->cb.on_key) win->cb.on_key(win, key, state == 1u, win->user);
+    if (win->cb.on_key) win->cb.on_key(win, keycode, state != 0u, mods, (char)(ch & 0xFFu), win->user);
 }
 
 ui_window_t* ui_window_create(const char* title, uint32_t width, uint32_t height) {
@@ -226,7 +246,9 @@ ui_window_t* ui_window_create(const char* title, uint32_t width, uint32_t height
     wl_client_callbacks_t wcb;
     memset(&wcb, 0, sizeof(wcb));
     wcb.on_surface_configure = on_wl_configure;
+    wcb.on_toplevel_close    = on_wl_close;
     wcb.on_pointer_motion    = on_wl_pointer_motion;
+    wcb.on_pointer_leave     = on_wl_pointer_leave;
     wcb.on_pointer_button    = on_wl_pointer_button;
     wcb.on_keyboard_key      = on_wl_key;
     wl_display_set_callbacks(win->dpy, &wcb, win);
@@ -471,12 +493,23 @@ uint32_t ui_theme_darken(uint32_t argb, uint32_t pct) {
 }
 
 bool ui_theme_refresh(void) {
+    static time_t s_last_mtime = -1;
+    static off_t  s_last_size  = -1;
+    static char   s_last_path[128] = "";
+
     ui_ensure_home_dir();
     g_ui_theme_init = true;
     uint32_t prev = g_ui_accent;
     if (g_ui_home_dir[0] == '\0') return false;
     char path[128];
     snprintf(path, sizeof(path), "%s/.theme.conf", g_ui_home_dir);
+
+    struct stat st;
+    if (stat(path, &st) != 0) return false;
+    if (strcmp(path, s_last_path) == 0 && st.st_mtime == s_last_mtime && st.st_size == s_last_size) {
+        return false;
+    }
+
     FILE* f = fopen(path, "r");
     if (!f) return false;
     char line[64];
@@ -487,6 +520,9 @@ bool ui_theme_refresh(void) {
         }
     }
     fclose(f);
+    snprintf(s_last_path, sizeof(s_last_path), "%s", path);
+    s_last_mtime = st.st_mtime;
+    s_last_size  = st.st_size;
     return g_ui_accent != prev;
 }
 
