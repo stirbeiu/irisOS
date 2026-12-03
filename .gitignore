@@ -2,9 +2,8 @@
 out/
 build/out/
 
-# Fetched kernel tree (managed via scripts/fetch_zircon.sh)
-kernel/zircon/*
-!kernel/zircon/.gitkeep
+# Zircon fork build outputs (source is committed under kernel/)
+kernel/zircon/build-*/
 
 # Fetched third-party submodules (managed via scripts/fetch_*.sh)
 vendor/mlibc/*
